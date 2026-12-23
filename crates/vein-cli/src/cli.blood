@@ -25,6 +25,8 @@ commands:
                            --token is visible in ps; VEIN_SERVE_TOKEN is safer
   toolchain prime          hash the compiler's toolchain now and save the summary,
                            so that the next build does not have to
+  daemon <start|stop|status>
+                           manage the shared resident vein-blood-driver daemon
   watch [--poll-ms N] -- <blood args...>
                            pre-warm the store after each settled edit. This really
                            runs the build in the workspace: it writes the -o file
@@ -66,6 +68,7 @@ pub enum Command {
     Serve { bind: Bind, dir: Option<str>, token: Option<str> }
     Blood { args: Vec<str> }
     Prime
+    Daemon { action: str }
     Watch { poll_ms: u64, args: Vec<str>, supervised: bool }
     Bench { supervised: bool }
 }
@@ -79,6 +82,7 @@ pub enum UsageError {
     BadSize { origin: str, detail: str }
     BadBind { value: str }
     Toolchain
+    Daemon
     NoBuildArguments
     BadPoll { value: str }
 }
@@ -93,6 +97,7 @@ pub fn UsageError.render(e: UsageError) -> str {
         .BadSize { origin, detail } => "bad size in $origin: $detail",
         .BadBind { value } => "bad --bind address '$value', expected HOST:PORT",
         .Toolchain => "usage: vein toolchain prime (see vein --help)",
+        .Daemon => "usage: vein daemon <start|stop|status> (see vein --help)",
         .NoBuildArguments => "usage: vein watch [--poll-ms N] -- <blood args...>",
         .BadPoll { value } => "bad --poll-ms '$value', expected 1 to 60000",
     }
@@ -257,6 +262,14 @@ priv fn parse_watch(args: [str]) -> Command fails { UsageError } {
     fail UsageError.NoBuildArguments
 }
 
+priv fn parse_daemon(args: [str]) -> Command fails { UsageError } {
+    if args.len() == 2 && asks_help(args[1]) { return .Help }
+    if args.len() != 2 { fail UsageError.Daemon }
+    let action: str = args[1].clone()
+    if action != "start" && action != "stop" && action != "status" { fail UsageError.Daemon }
+    .Daemon { action }
+}
+
 priv fn parse_bench(args: [str]) -> Command fails { UsageError } {
     if args.len() == 2 && args[1] == SUPERVISED_FLAG { return .Bench { supervised: true } }
     parse_bare(args, "bench", .Bench { supervised: false })?
@@ -274,6 +287,7 @@ pub fn parse(args: [str]) -> Command fails { UsageError } {
         "verify" => parse_bare(args, "verify", .Verify)?,
         "bench" => parse_bench(args)?,
         "toolchain" => parse_toolchain(args)?,
+        "daemon" => parse_daemon(args)?,
         "watch" => parse_watch(args)?,
         "gc" => parse_gc(args)?,
         "serve" => parse_serve(args)?,
@@ -323,6 +337,17 @@ priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, st
         }
         .Blood { args } => run_passthrough(args.view_of(), root, "."),
         .Prime => prime_report(root).emit(),
+        .Daemon { action } => {
+            try {
+                let code = vein_runtime.run_daemon_command(action)?
+                if code < 0 { 1 } else if code > 255 { 1 } else { code.to_u8() }
+            } catch {
+                e => {
+                    complain(e.render())
+                    1
+                }
+            }
+        }
         .Watch { poll_ms, args, supervised } => {
             if supervised {
                 run_watch(args.view_of(), ".", root, poll_ms)

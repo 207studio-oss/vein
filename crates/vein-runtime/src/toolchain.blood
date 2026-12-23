@@ -21,7 +21,33 @@ priv fn leaf_name(path: str) -> str {
     parts[parts.len() - 1].clone()
 }
 
+pub fn Compiler.is_vein_driver(c: Compiler) -> bool {
+    leaf_name(c.path) == "vein-blood-driver"
+}
+
+priv fn sibling_driver() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("VEIN_DRIVER") == .Some("0") { return .None }
+    if std.sys.Env.var("VEIN_BLOOD_BIN") is .Some(v) && !v.is_empty() { return .None }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let candidates: Vec<str> = ["./vein-blood-driver"]
+    if !home.is_empty() {
+        candidates.push("$home/.local/bin/vein-blood-driver")
+    }
+    for cand in candidates {
+        let ok = try { vein_sys.is_executable_file(cand)? } catch { std.sys.IoError { .. } => false }
+        if ok {
+            if (try std.sys.Fs.resolve(cand)) is .Ok(resolved) {
+                return .Some(resolved)
+            }
+        }
+    }
+    .None
+}
+
 pub fn Compiler.locate() -> Compiler needs { std.sys.Env, std.sys.Fs } fails { DriverError } {
+    if sibling_driver() is .Some(driver_path) {
+        return Compiler { path: driver_path }
+    }
     let named: str = std.sys.Env.var("VEIN_BLOOD_BIN") ?? "blood"
     let found = try {
         vein_sys.find_program(named)?

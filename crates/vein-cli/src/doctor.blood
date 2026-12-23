@@ -51,15 +51,18 @@ priv fn version_of(path: str) -> str needs { std.sys.Process, std.sys.Env, std.s
 }
 
 priv fn compiler_into(mut report: Report) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let path: str = try {
-        vein_runtime.Compiler.locate()?.path.clone()
+    let compiler_opt = try {
+        Option.Some(vein_runtime.Compiler.locate()?)
     } catch {
         e => {
             report.fail("compiler: UNUSABLE, ${e.render()}")
             return
         }
     }
-    report.line("compiler: $path")
+    let .Some(compiler) = compiler_opt else { return }
+    let path: str = compiler.path.clone()
+    let mode: str = if compiler.is_vein_driver() { " (vein-blood-driver)" } else { "" }
+    report.line("compiler: $path$mode")
     try {
         report.line("compiler version: ${version_of(path)?}")
     } catch {

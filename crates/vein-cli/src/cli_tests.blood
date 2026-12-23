@@ -23,6 +23,7 @@ priv fn check_shape(args: [str]) -> str {
             }
             .Blood { args } => "blood ${std.text.join(args, "|")}",
             .Prime => "toolchain prime",
+            .Daemon { action } => "daemon $action",
             .Watch { poll_ms, args, supervised } => {
                 let mode: str = if supervised { " supervised" } else { "" }
                 "watch poll=$poll_ms$mode ${std.text.join(args, "|")}"
@@ -169,4 +170,11 @@ test "vein_cli help describes the new commands and the log line" {
     for text in ["toolchain prime", "watch [--poll-ms N] -- <blood args...>", "runs the build in the workspace", "writes the -o file", "uses CPU after each edit", "toolchain=", "inputs=", "admit=", "compile=", "publish="] {
         assert USAGE.contains(text)
     }
+}
+
+test "cli parses daemon subcommands" {
+    assert check_line("daemon start") == "daemon start"
+    assert check_line("daemon status") == "daemon status"
+    assert check_line("daemon stop") == "daemon stop"
+    assert check_line("daemon bogus").starts_with("error: usage: vein daemon")
 }

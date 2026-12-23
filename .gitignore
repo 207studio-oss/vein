@@ -1,6 +1,8 @@
 .blood/
 .swarm-logs/
 vein
+vein-blood-driver
+std-store/
 *.o
 *.dSYM/
 .DS_Store

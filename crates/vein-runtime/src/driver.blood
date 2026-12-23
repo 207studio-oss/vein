@@ -422,13 +422,47 @@ priv fn replayed_outcome(found: Replayed, disposition: Disposition) -> RunOutcom
     }
 }
 
-priv fn compiler_command(compiler: Compiler, args: [str], cwd: str) -> vein_sys.CommandSpec {
+priv fn daemon_mode_active(compiler: Compiler) -> bool needs { std.sys.Env } {
+    if std.sys.Env.var("VEIN_DAEMON") == .Some("0") || std.sys.Env.var("VEIN_DAEMON") == .Some("off") {
+        return false
+    }
+    if std.sys.Env.var("VEIN_DAEMON") == .Some("1") || std.sys.Env.var("VEIN_DAEMON") == .Some("on") {
+        return true
+    }
+    compiler.is_vein_driver()
+}
+
+priv fn compiler_command(compiler: Compiler, args: [str], cwd: str) -> vein_sys.CommandSpec needs { std.sys.Env } {
     let spec = vein_sys.CommandSpec.new(compiler.path)
     for arg in args {
         spec.arg(arg)
     }
     spec.cwd = cwd.clone()
+    if daemon_mode_active(compiler) {
+        spec.env("BLOOD_DAEMON", "1")
+        spec.env("VEIN_DAEMON_SHARED", "1")
+    }
     spec
+}
+
+pub fn run_daemon_command(action: str) -> i32 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { DriverError } {
+    let compiler = Compiler.locate()?
+    let spec = vein_sys.CommandSpec.new(compiler.path)
+    spec.arg("daemon")
+    spec.arg(action)
+    spec.env("BLOOD_DAEMON", "1")
+    spec.env("VEIN_DAEMON_SHARED", "1")
+    let out = try {
+        vein_sys.run_command(spec)?
+    } catch {
+        e => fail DriverError.Execution { detail: process_detail(e) },
+    }
+    let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(out.stdout.view_of())
+    if !out.stderr.is_empty() {
+        let err_text = std.text.from_utf8_slice(out.stderr.view_of()) ?? ""
+        std.sys.Stdio.eprintln(err_text.trim())
+    }
+    out.exit_code
 }
 
 priv fn inherit_child(compiler: Compiler, args: [str], cwd: str) -> i32 needs { std.sys.Process, std.sys.Env } fails { DriverError } {
@@ -776,7 +810,7 @@ priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locke
     let recorded = record_miss(job, prepared, out, locks, locked, mut index)
     if recorded.digest is .Some(digest) { push_remote(store, prepared, mut remote, digest) }
     let note: str = if remote.note.is_empty() { recorded.note.clone() } else { "${recorded.note} remote: ${remote.note}" }
-    if out.max_rss_bytes is .Some(peak) {
+    if !daemon_mode_active(job.compiler) && out.max_rss_bytes is .Some(peak) {
         let _: Result<(), StoreError> = try RssStore.open(store).record(rss_key(prepared), peak)
     }
     index.save()
@@ -1037,7 +1071,7 @@ priv fn overlap_miss(job: Job, mut prepared: Prepared, move cold: Cold, move run
     } else {
         record_miss(job, prepared, out, locks, locked, mut index)
     }
-    if identified && out.max_rss_bytes is .Some(peak) {
+    if identified && !daemon_mode_active(job.compiler) && out.max_rss_bytes is .Some(peak) {
         let _: Result<(), StoreError> = try RssStore.open(job.store).record(rss_key(prepared), peak)
     }
     timings.publish_ms = elapsed_ms(publishing)
