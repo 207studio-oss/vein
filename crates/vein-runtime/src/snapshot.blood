@@ -1,0 +1,168 @@
+namespace vein_runtime
+
+pub struct WalkRules {
+    pub names: Vec<str>
+    pub hidden: Vec<str>
+    pub untraced: Vec<str>
+    pub volatile_dirs: Vec<str>
+    pub sources_only: bool = false
+    pub workspace: bool = true
+    pub trust_ctime: bool = true
+}
+
+struct ManifestFile {
+    path: str
+    text: str
+    fault: str
+}
+
+pub struct WorkspaceSnapshot {
+    pub root: str
+    pub reads: Vec<vein_core.Read>
+    pub sources: Vec<vein_core.SourceFile>
+    pub manifests: Vec<ManifestFile>
+    pub tree: vein_core.Digest
+    pub files: Map<str, vein_core.Digest>
+    pub marks: Vec<str>
+}
+
+priv struct Walk {
+    hasher: vein_core.CanonicalHasher
+    reads: Vec<vein_core.Read>
+    sources: Vec<vein_core.SourceFile>
+    manifests: Vec<ManifestFile>
+    files: Map<str, vein_core.Digest>
+    marks: Vec<str>
+}
+
+priv fn is_manifest_name(name: str) -> bool { name == "package.blood" || name == "workspace.blood" }
+
+priv fn mark_line(rel: str, mark: FileMark, trust_ctime: bool) -> str {
+    "$rel|${mark.mode}|${mark_key(mark, trust_ctime)}"
+}
+
+priv fn manifest_entry(path: str, rel: str, mut walk: Walk) needs { std.sys.Fs } {
+    let mark: str = try {
+        match follow_mark(path)? {
+            .Some(found) => mark_line(rel, found, true),
+            .None => "$rel|dangling",
+        }
+    } catch {
+        std.sys.IoError { .. } => "$rel|unreadable",
+    }
+    let (text, fault) = try {
+        (std.sys.Fs.read_text(path)?, "")
+    } catch {
+        std.sys.IoError { .. } => ("", "cannot read"),
+        std.Malformed { .. } => ("", "manifest is not UTF-8"),
+    }
+    let seen: str = if fault.is_empty() { digest_of_text(text).to_hex() } else { fault.clone() }
+    walk.marks.push("manifest|$mark|$seen")
+    walk.manifests.push(ManifestFile { path: path.clone(), text: text.clone(), fault: fault.clone() })
+}
+
+priv fn manifest_digest(walk: Walk, path: str) -> Option<vein_core.Digest> {
+    for manifest in walk.manifests {
+        if manifest.path == path && manifest.fault.is_empty() { return .Some(digest_of_text(manifest.text)) }
+    }
+    .None
+}
+
+priv fn member_digest(mut index: DigestIndex, walk: Walk, path: str, mark: FileMark, trust_ctime: bool) -> vein_core.Digest needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    if manifest_digest(walk, path) is .Some(digest) { return digest }
+    let .Some(digest) = index_digest(mut index, path, mark, trust_ctime)? else { fail PathError { path: path.clone() } }
+    digest
+}
+
+priv fn ws_path(root: str, rel: str) -> vein_core.RPath fails { PathError } {
+    try {
+        vein_core.RPath.new(.Ws, rel)?
+    } catch {
+        _ => fail PathError { path: std.path.join(root, rel) },
+    }
+}
+
+priv fn add_source(rules: WalkRules, rel: str, root: str, digest: vein_core.Digest, mut walk: Walk) fails { PathError } {
+    if !rules.workspace { return }
+    let at = ws_path(root, rel)?
+    walk.reads.push(.File { path: at.clone(), digest })
+    walk.sources.push(vein_core.SourceFile { path: at, digest })
+}
+
+priv fn walk_dir(rules: WalkRules, mut index: DigestIndex, root: str, dir: str, prefix: str, traced: bool, mut walk: Walk) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    let listing = std.sys.Fs.list_lossless(dir)?
+    if !listing.invalid.is_empty() { fail PathError { path: dir.clone() } }
+    let names = [entry.name.clone() for entry in listing.entries]
+    names.sort()
+    for name in names {
+        if rules.names.contains(name) { continue }
+        let path = std.path.join(dir, name)
+        if rules.hidden.contains(path) { continue }
+        let relative: str = if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
+        let meta = std.sys.Fs.lstat(path)?
+        let mark = mark_of(meta)
+        let wanted = traced && !rules.untraced.contains(path)
+        if meta.kind is .Dir {
+            let held = walk.files.len()
+            walk_dir(rules, mut index, root, path, relative, wanted, mut walk)?
+            if wanted && walk.files.len() > held {
+                if rules.volatile_dirs.contains(path) {
+                    walk.marks.push("dir|$relative|${mark.mode}")
+                } else {
+                    walk.marks.push("dir|${mark_line(relative, mark, rules.trust_ctime)}")
+                }
+            }
+            continue
+        }
+        if rules.workspace && is_manifest_name(name) { manifest_entry(path, relative, mut walk) }
+        if !wanted { continue }
+        let source = is_source_name(name)
+        if meta.kind is .File {
+            if rules.sources_only && !source { continue }
+            let digest = member_digest(mut index, walk, path, mark, rules.trust_ctime)?
+            walk.hasher.str("file")
+            walk.hasher.str(relative)
+            walk.hasher.bool(mark.mode & EXEC_MASK != 0)
+            walk.hasher.digest(digest)
+            walk.files.insert(relative.clone(), digest)
+            walk.marks.push("file|${mark_line(relative, mark, rules.trust_ctime)}|${digest.to_hex()}")
+            if source { add_source(rules, relative, root, digest, mut walk)? }
+        } else if meta.kind is .Symlink {
+            if rules.sources_only && !source && !is_directory(path) { continue }
+            let target = std.sys.Fs.read_link(path)?
+            walk.hasher.str("link")
+            walk.hasher.str(relative)
+            walk.hasher.str(target)
+            let followed = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+            if !(followed.kind is .File) { fail PathError { path: path.clone() } }
+            let reached = mark_of(followed)
+            let digest = member_digest(mut index, walk, path, reached, rules.trust_ctime)?
+            walk.hasher.bool(reached.mode & EXEC_MASK != 0)
+            walk.hasher.digest(digest)
+            walk.files.insert(relative.clone(), digest)
+            walk.marks.push("link|${mark_line(relative, mark, rules.trust_ctime)}|$target|${mark_line(relative, reached, rules.trust_ctime)}|${digest.to_hex()}")
+            if source { add_source(rules, relative, root, digest, mut walk)? }
+        } else {
+            fail PathError { path: path.clone() }
+        }
+    }
+}
+
+pub fn WorkspaceSnapshot.take(mut index: DigestIndex, root: str, rules: WalkRules) -> WorkspaceSnapshot needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    let walk = Walk {
+        hasher: vein_core.CanonicalHasher.new("tree"),
+        reads: [],
+        sources: [],
+        manifests: [],
+        files: Map.new(),
+        marks: [],
+    }
+    walk_dir(rules, mut index, root, root, "", true, mut walk)?
+    let Walk { hasher, reads, sources, manifests, files, marks } = move walk
+    let tree = hasher.finish()
+    reads.sort()
+    sources.sort()
+    if rules.workspace { reads.push(.Tree { path: ws_path(root, "")?, digest: tree }) }
+    manifests.sort_by { a, b => a.path.cmp(b.path) }
+    WorkspaceSnapshot { root: root.clone(), reads, sources, manifests, tree, files, marks }
+}

@@ -68,7 +68,7 @@ priv fn check_admit(table: LeaseTable, name: str, bytes: u64, timeout_ms: u64) -
     try {
         let (guard, admission) = table.admit_with(check_request(name, bytes), timeout_ms) { check_budget(1000) }?
         LeaseGuard.release(move guard)
-        if admission.oversized { "oversized" } else { "admitted" }
+        if admission.oversized == .Some(true) { "oversized" } else { "admitted" }
     } catch {
         other => other.render(),
     }
@@ -91,7 +91,7 @@ priv fn check_second(table: LeaseTable) -> str needs { std.sys.Fs, std.sys.Proce
         let second = check_admit(table, "other", 600, 100)
         let live = check_live(table)
         LeaseGuard.release(move guard)
-        "${admission.oversized} $second $live ${check_live(table)}"
+        "${admission.oversized ?? false} $second $live ${check_live(table)}"
     } catch {
         other => other.render(),
     }

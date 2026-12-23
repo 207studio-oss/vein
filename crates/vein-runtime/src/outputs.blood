@@ -1,0 +1,131 @@
+namespace vein_runtime
+
+pub linear struct OutputLocks {
+    priv held: std.Vec<vein_sys.FileLock>
+    priv keys: Vec<str>
+}
+
+@derive(Copy, Eq, Show)
+pub enum LockState { Ready, Waited, TimedOut }
+
+pub fn OutputLocks.none() -> OutputLocks { OutputLocks { held: std.Vec.new_linear(), keys: [] } }
+
+priv fn lowered(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    std.text.from_utf8_slice(out.view_of()) ?? text.clone()
+}
+
+priv fn resolved_or_same(path: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.resolve(path)?
+    } catch {
+        std.sys.IoError { .. } => path.clone(),
+    }
+}
+
+priv fn placed_key(path: str) -> str needs { std.sys.Fs } {
+    lowered(std.path.join(resolved_or_same(parent_of(path)), leaf_of(path)))
+}
+
+priv fn output_keys(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let keys: Vec<str> = []
+    for path in paths {
+        let placed = placed_key(path)
+        if !keys.contains(placed) { keys.push(placed) }
+        if path_exists(path) {
+            let target = lowered(resolved_or_same(path))
+            if !keys.contains(target) { keys.push(target.clone()) }
+        }
+    }
+    keys.sort()
+    keys
+}
+
+priv fn output_lock_path(store: CasStore, key: str) -> str {
+    store.path("locks/output-${digest_of_text(key).to_hex()}")
+}
+
+priv fn drop_locks(move held: std.Vec<vein_sys.FileLock>) needs { std.sys.Fs } {
+    std.Vec.drain_with(move held) { move lock => vein_sys.FileLock.release(move lock) }
+}
+
+priv fn unlock_all(mut locks: OutputLocks) needs { std.sys.Fs } {
+    drop_locks(std.mem.replace(mut locks.held, std.Vec.new_linear()))
+    locks.keys.clear()
+}
+
+pub fn OutputLocks.release(move locks: OutputLocks) needs { std.sys.Fs } {
+    let OutputLocks { held, keys: _ } = move locks
+    drop_locks(move held)
+}
+
+pub fn OutputLocks.covers(locks: OutputLocks, path: str) -> bool needs { std.sys.Fs } {
+    locks.keys.contains(placed_key(path))
+}
+
+pub fn OutputLocks.ensure(mut locks: OutputLocks, store: CasStore, paths: Vec<str>, timeout_ms: u64) -> LockState needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let wanted = output_keys(paths)
+    let missing: Vec<str> = [k.clone() for k in wanted if !locks.keys.contains(k)]
+    if missing.is_empty() { return .Ready }
+    for key in locks.keys {
+        if !wanted.contains(key) { wanted.push(key.clone()) }
+    }
+    wanted.sort()
+    unlock_all(mut locks)
+    let waited = false
+    let started = std.sys.Clock.now()
+    for key in wanted {
+        let path = output_lock_path(store, key)
+        let taken = try {
+            match vein_sys.FileLock.try_acquire(path)? {
+                .Some(lock) => Option.Some(lock),
+                .None => {
+                    waited = true
+                    let spent = (std.sys.Clock.now() - started) / 1_000_000
+                    let left: u64 = if spent >= timeout_ms { 0 } else { timeout_ms - spent }
+                    Option.Some(vein_sys.FileLock.acquire(path, left)?)
+                }
+            }
+        } catch {
+            vein_sys.LockError.Timeout { .. } | vein_sys.LockError.Io { .. } => Option<vein_sys.FileLock>.None,
+        }
+        match move taken {
+            .Some(lock) => {
+                std.Vec.push_linear(mut locks.held, move lock)
+                locks.keys.push(key.clone())
+            }
+            .None => {
+                unlock_all(mut locks)
+                return .TimedOut
+            }
+        }
+    }
+    if waited { .Waited } else { .Ready }
+}
+
+priv fn default_output_stem(entry: str) -> Option<str> {
+    let trimmed = entry.trim()
+    if trimmed.is_empty() || trimmed.contains("/") || trimmed.contains("\\") { return .None }
+    let base: str = if trimmed.ends_with(".main") && trimmed.len() > 5 { trimmed[0..trimmed.len() - 5].clone() } else { trimmed.clone() }
+    let parts = base.split(".")
+    for back in 0..parts.len() {
+        let segment = parts[parts.len() - 1 - back].trim()
+        if !segment.is_empty() { return .Some(segment.clone()) }
+    }
+    .None
+}
+
+pub fn default_output_names(entry: str, emit: vein_core.EmitKind) -> Option<Vec<str>> {
+    let stem = default_output_stem(entry)?
+    let names: Vec<str> = match emit {
+        .Exe => ["$stem"],
+        .Dylib | .Cdylib => ["lib$stem.dylib", "lib$stem.so"],
+        .Staticlib => ["lib$stem.a"],
+        .None | .Ir => [],
+    }
+    .Some(names)
+}

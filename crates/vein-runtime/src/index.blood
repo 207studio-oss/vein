@@ -1,0 +1,224 @@
+namespace vein_runtime
+
+const INDEX_MAGIC: str = "VEIN-INDEX-1"
+const ABSENT_KEY: str = "absent"
+
+struct IndexEntry {
+    key: str
+    digest: vein_core.Digest
+}
+
+pub struct DigestIndex {
+    priv file: str
+    priv window_ns: i64
+    priv entries: Map<str, IndexEntry>
+    priv touched: Set<str>
+    priv loaded: vein_core.Digest
+    priv dirty: bool = false
+    priv hashed: u64 = 0
+    priv unsettled: u64 = 0
+}
+
+pub struct FileMark {
+    pub size: u64
+    pub modified_ns: i64
+    pub changed_ns: i64
+    pub ino: u64
+    pub dev: u64
+    pub mode: u16
+}
+
+priv fn mark_of(st: std.sys.Stat) -> FileMark {
+    FileMark { size: st.len, modified_ns: st.modified.ns, changed_ns: st.changed.ns, ino: st.inode, dev: st.dev, mode: st.mode }
+}
+
+priv fn follow_mark(path: str) -> Option<FileMark> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        Option.Some(mark_of(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?))
+    } catch {
+        std.sys.IoError { kind, path: at } => if kind is .NotFound { Option<FileMark>.None } else { fail std.sys.io(kind, at) },
+    }
+}
+
+priv fn mark_key(mark: FileMark, trust_ctime: bool) -> str {
+    let content = "${mark.size} ${mark.modified_ns} ${mark.ino} ${mark.dev}"
+    if trust_ctime { "$content ${mark.changed_ns}" } else { content }
+}
+
+priv fn mark_is_settled(mark: FileMark, now_ns: i64, window_ns: i64, trust_ctime: bool) -> bool {
+    let newest = if trust_ctime && mark.changed_ns > mark.modified_ns { mark.changed_ns } else { mark.modified_ns }
+    now_ns - newest >= window_ns
+}
+
+priv fn index_path(cache: DigestCache, kind: str, name: str) -> str {
+    "${cache.dir}/$kind/${digest_of_text(name).to_hex()}"
+}
+
+priv fn push_field(mut into: std.bytes.Bytes, text: str) {
+    into.push_u64_le(text.len())
+    into.push_str(text)
+}
+
+priv fn take_u64(bytes: [u8], mut at: u64) -> u64 fails { std.Malformed } {
+    if at + 8 > bytes.len() { fail std.Malformed { at } }
+    let value: u64 = 0
+    for i in 0..8 {
+        value = value | (bytes[at + i].to_u64() << (i * 8))
+    }
+    at += 8
+    value
+}
+
+priv fn take_field(bytes: [u8], mut at: u64) -> str fails { std.Malformed } {
+    let len = take_u64(bytes, mut at)?
+    if len > bytes.len() - at { fail std.Malformed { at } }
+    let text = std.text.from_utf8_slice(bytes[at..at + len])?
+    at += len
+    text
+}
+
+priv fn take_digest(bytes: [u8], mut at: u64) -> vein_core.Digest fails { std.Malformed } {
+    if at + 32 > bytes.len() { fail std.Malformed { at } }
+    let raw: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        raw[i] = bytes[at + i]
+    }
+    at += 32
+    vein_core.Digest.from_bytes(raw)
+}
+
+priv fn encode_index(index: DigestIndex, final_digest: vein_core.Digest) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    push_field(mut out, INDEX_MAGIC)
+    out.push_bytes(final_digest.as_bytes())
+    let paths: Vec<str> = []
+    index.entries.for_each { path, _entry => paths.push(path.clone()) }
+    paths.sort()
+    out.push_u64_le(paths.len())
+    for path in paths {
+        if index.entries.get_view(path) is .Some(entry) {
+            push_field(mut out, path)
+            push_field(mut out, entry.key)
+            out.push_bytes(entry.digest.as_bytes())
+        }
+    }
+    let seal = vein_core.Digest.hash_bytes(out.view_of())
+    out.push_bytes(seal.as_bytes())
+    out
+}
+
+priv fn decode_index(bytes: [u8], mut index: DigestIndex) fails { std.Malformed } {
+    if bytes.len() < 32 { fail std.Malformed { at: 0 } }
+    let body = bytes[0..bytes.len() - 32]
+    let seal_at = body.len()
+    if take_digest(bytes, mut seal_at)? != vein_core.Digest.hash_bytes(body) { fail std.Malformed { at: body.len() } }
+    let at: u64 = 0
+    if take_field(body, mut at)? != INDEX_MAGIC { fail std.Malformed { at: 0 } }
+    let final_digest = take_digest(body, mut at)?
+    let count = take_u64(body, mut at)?
+    for _ in 0..count {
+        let path = take_field(body, mut at)?
+        let key = take_field(body, mut at)?
+        let digest = take_digest(body, mut at)?
+        index.entries.insert(path, IndexEntry { key, digest })
+    }
+    index.loaded = final_digest
+}
+
+priv fn empty_index(file: str, window_ns: i64) -> DigestIndex {
+    DigestIndex { file: file.clone(), window_ns, entries: Map.new(), touched: Set.new(), loaded: digest_of_text("") }
+}
+
+pub fn DigestIndex.load(cache: DigestCache, kind: str, name: str) -> DigestIndex needs { std.sys.Fs } {
+    let file = index_path(cache, kind, name)
+    let index = empty_index(file, cache.window_ns)
+    let intact = try {
+        let bytes = std.sys.Fs.read(file)?
+        decode_index(bytes.view_of(), mut index)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+        std.Malformed { .. } => false,
+    }
+    if intact { index } else { empty_index(file, cache.window_ns) }
+}
+
+priv fn record_entry(mut index: DigestIndex, path: str, key: str, digest: vein_core.Digest) {
+    let same = match index.entries.get_view(path) {
+        .Some(entry) => entry.key == key && entry.digest == digest,
+        .None => false,
+    }
+    if same { return }
+    index.entries.insert(path.clone(), IndexEntry { key: key.clone(), digest })
+    index.dirty = true
+}
+
+priv fn forget_entry(mut index: DigestIndex, path: str) {
+    if index.entries.remove(path).is_some() { index.dirty = true }
+}
+
+priv fn known_digest(index: DigestIndex, path: str, key: str) -> Option<vein_core.Digest> {
+    let entry = index.entries.get_view(path)?
+    if entry.key == key { .Some(entry.digest) } else { .None }
+}
+
+priv fn index_digest(mut index: DigestIndex, path: str, before: FileMark, trust_ctime: bool) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let key = mark_key(before, trust_ctime)
+    let _ = index.touched.insert(path.clone())
+    if known_digest(index, path, key) is .Some(known) { return .Some(known) }
+    let started_ns = std.sys.Clock.wall().ns
+    let digest = hash_file(path)?
+    index.hashed += 1
+    let .Some(after) = follow_mark(path)? else { return .None }
+    if mark_key(after, trust_ctime) == key && mark_is_settled(before, started_ns, index.window_ns, trust_ctime) {
+        record_entry(mut index, path, key, digest)
+    } else {
+        index.unsettled += 1
+        forget_entry(mut index, path)
+    }
+    .Some(digest)
+}
+
+priv fn index_absent(mut index: DigestIndex, path: str) {
+    record_entry(mut index, path, ABSENT_KEY, digest_of_text(""))
+}
+
+priv fn write_index(mut index: DigestIndex, final_digest: vein_core.Digest) -> bool needs { std.sys.Fs } {
+    if !index.dirty && index.loaded == final_digest { return true }
+    let written = try vein_sys.atomic_write(index.file, encode_index(index, final_digest).view_of())
+    match written {
+        .Ok(_) => {
+            index.dirty = false
+            index.loaded = final_digest
+            true
+        }
+        .Err(_) => false,
+    }
+}
+
+priv fn drop_vanished(mut index: DigestIndex) needs { std.sys.Fs } {
+    let untouched: Vec<str> = []
+    index.entries.for_each { path, _entry =>
+        if !index.touched.contains(path) { untouched.push(path.clone()) }
+    }
+    for path in untouched {
+        if !path_exists(path) { forget_entry(mut index, path) }
+    }
+}
+
+pub fn DigestIndex.save(mut index: DigestIndex) needs { std.sys.Fs } {
+    if !index.dirty { return }
+    drop_vanished(mut index)
+    let loaded = index.loaded
+    let _ = write_index(mut index, loaded)
+}
+
+priv fn index_keep(mut index: DigestIndex, seen: Set<str>) {
+    let stale: Vec<str> = []
+    index.entries.for_each { path, _entry =>
+        if !seen.contains(path) { stale.push(path.clone()) }
+    }
+    for path in stale {
+        forget_entry(mut index, path)
+    }
+}

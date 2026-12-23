@@ -188,3 +188,25 @@ pub layer FsOracle(move store: CasStore, move roots: RootMap, move excluded: Exc
     }
     fn has_blob(digest: vein_core.Digest) -> bool { store.has_blob(digest) }
 }
+
+priv fn snapshot_read(cache: DigestCache, roots: RootMap, p: vein_core.RPath, files: Map<str, vein_core.Digest>) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } {
+    if p.root() == .Ws && files.get_view(p.rel()) is .Some(known) { return .Some(known.to_owned()) }
+    read_digest(cache, roots, p)
+}
+
+priv fn snapshot_tree(cache: DigestCache, roots: RootMap, p: vein_core.RPath, excluded: Exclusions, tree: vein_core.Digest) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } {
+    if p.root() == .Ws && p.rel().is_empty() { return .Some(tree) }
+    read_tree(cache, roots, p, excluded)
+}
+
+pub layer SnapshotOracle(move store: CasStore, move roots: RootMap, move excluded: Exclusions, move files: Map<str, vein_core.Digest>, tree: vein_core.Digest): vein_core.InputOracle needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    fn read_file(path: vein_core.RPath) -> Option<vein_core.Digest> { snapshot_read(store.digest_cache(), roots, path, files) }
+    fn exists(path: vein_core.RPath) -> bool { may_exist(roots, path) }
+    fn env_digest(name: str) -> Option<vein_core.Digest> { current_env(name) }
+    fn tree_digest(path: vein_core.RPath) -> Option<vein_core.Digest> { snapshot_tree(store.digest_cache(), roots, path, excluded, tree) }
+    fn root_value_digest(root: vein_core.Root) -> Option<vein_core.Digest> {
+        let path = roots.lookup(root)?
+        .Some(root_value_of(path))
+    }
+    fn has_blob(digest: vein_core.Digest) -> bool { store.has_blob(digest) }
+}

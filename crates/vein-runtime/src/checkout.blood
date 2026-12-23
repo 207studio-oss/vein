@@ -39,14 +39,26 @@ pub fn Checkout.discover(cwd: str) -> Checkout needs { std.sys.Fs } fails { Decl
     Checkout { root: root.clone(), cwd_rel }
 }
 
-priv fn ancestor_inputs(cache: DigestCache, root: str, mut into: Vec<vein_core.EnvInput>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn ancestor_inputs(mut index: DigestIndex, root: str, mut into: Vec<vein_core.EnvInput>, mut marks: Vec<str>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     loop (dir: str = root.clone(), depth: u64 = 1) {
         let up = parent_of(dir)
         if up == dir || up == "." { break }
         for name in ["blood-lint.json", "workspace.blood", "package.blood", "package.lock"] {
             let path = std.path.join(up, name)
             if path_exists(path) {
-                into.push(vein_core.EnvInput { name: "@ancestor/$depth/$name", value: cache.digest(path)? })
+                let input = "@ancestor/$depth/$name"
+                let value: Option<vein_core.Digest> = match follow_mark(path)? {
+                    .Some(mark) => {
+                        let digest = index_digest(mut index, path, mark, true)?
+                        marks.push("$input|${mark_line(path, mark, true)}|${(digest ?? digest_of_text("")).to_hex()}")
+                        digest
+                    }
+                    .None => {
+                        marks.push("$input|dangling")
+                        .None
+                    }
+                }
+                into.push(vein_core.EnvInput { name: input, value })
             }
         }
         continue(up, depth + 1)
@@ -169,42 +181,47 @@ pub fn manifest_objection(root: str, manifest: str, text: str, compiler_version:
     .None
 }
 
-priv fn refuse_manifests(root: str, manifests: Vec<str>, compiler: Compiler) needs { std.sys.Fs, std.sys.Env } fails { Declined } {
+priv fn refuse_manifests(root: str, manifests: Vec<ManifestFile>, compiler: Compiler) needs { std.sys.Env } fails { Declined } {
     let choice = std.sys.Env.var("BLOOD_TOOLCHAIN")
     let ignored = choice.is_some()
     if choice is .Some(wanted) && wanted != "local" && !wanted.is_empty() && !pin_matches(wanted, compiler.version()) {
         fail Declined { why: "BLOOD_TOOLCHAIN names another version" }
     }
     for manifest in manifests {
-        let text = try {
-            std.sys.Fs.read_text(manifest)?
-        } catch {
-            std.sys.IoError { .. } => fail Declined { why: "cannot read $manifest" },
-            std.Malformed { .. } => fail Declined { why: "manifest is not UTF-8: $manifest" },
-        }
-        if manifest_objection(root, manifest, text, compiler.version(), ignored) is .Some(why) {
+        if !manifest.fault.is_empty() { fail Declined { why: "${manifest.fault}: ${manifest.path}" } }
+        if manifest_objection(root, manifest.path, manifest.text, compiler.version(), ignored) is .Some(why) {
             fail Declined { why: why.clone() }
         }
     }
 }
 
-priv fn package_family(manifests: Vec<str>) -> str needs { std.sys.Fs } {
+priv fn manifest_field(text: str, field: str) -> Option<str> {
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.starts_with(field) && quoted_strings(line).len() == 1 {
+            return .Some(quoted_strings(line)[0].clone())
+        }
+    }
+    .None
+}
+
+priv fn package_family(manifests: Vec<ManifestFile>) -> str {
     let names: Vec<str> = []
     for manifest in manifests {
-        let text = try {
-            std.sys.Fs.read_text(manifest)?
-        } catch {
-            std.sys.IoError { .. } => continue,
-            std.Malformed { .. } => continue,
-        }
-        for raw in text.split("\n") {
-            let line = raw.trim()
-            if line.starts_with("name:") && quoted_strings(line).len() == 1 {
-                names.push(quoted_strings(line)[0].clone())
-                break
-            }
-        }
+        if manifest_field(manifest.text, "name:") is .Some(name) { names.push(name.clone()) }
     }
     names.sort()
     std.text.join(names, ",")
+}
+
+priv fn declared_entry(manifests: Vec<ManifestFile>, root: str, here: str) -> Option<str> {
+    loop (dir: str = here.clone()) {
+        let wanted = std.path.join(dir, "package.blood")
+        for manifest in manifests {
+            if manifest.path == wanted { return manifest_field(manifest.text, "entry:") }
+        }
+        let up = parent_of(dir)
+        if dir == root || up == dir || up == "." { return .None }
+        continue(up)
+    }
 }

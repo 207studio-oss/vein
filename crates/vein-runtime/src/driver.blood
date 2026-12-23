@@ -21,6 +21,10 @@ pub struct Timings {
     pub compile_ms: u64 = 0
     pub hydrate_ms: u64 = 0
     pub snapshot_ms: u64 = 0
+    pub toolchain_ms: u64 = 0
+    pub inputs_ms: u64 = 0
+    pub admit_ms: u64 = 0
+    pub publish_ms: u64 = 0
 }
 
 pub struct RunOutcome {
@@ -45,6 +49,12 @@ pub fn DriverError.render(e: DriverError) -> str {
     }
 }
 
+struct Evidence {
+    toolchain: ToolchainState
+    snapshot: WorkspaceSnapshot
+    ancestors: Vec<str>
+}
+
 struct Prepared {
     invocation: Invocation
     checkout: Checkout
@@ -52,11 +62,26 @@ struct Prepared {
     session_unit: vein_core.UnitId
     probe: vein_core.ProbeId
     excluded_paths: Vec<str>
+    evidence: Evidence
 }
 
 struct Replayed {
     stdout: Vec<u8>
     stderr: Vec<u8>
+}
+
+enum Looked {
+    Found(Replayed)
+    Absent
+    Stale
+}
+
+struct Job {
+    store: CasStore
+    compiler: Compiler
+    args: Vec<str>
+    cwd: str
+    checkout: Checkout
 }
 
 priv fn elapsed_ms(since: u64) -> u64 needs { std.sys.Clock } {
@@ -74,6 +99,36 @@ priv fn roots_for(prepared: Prepared) -> RootMap {
     roots
 }
 
+priv fn parents_within(root: str, path: str, mut into: Vec<str>) {
+    loop (dir: str = parent_of(path)) {
+        if dir == root || below(root, dir).is_none() { break }
+        into.push(dir.clone())
+        continue(parent_of(dir))
+    }
+}
+
+priv fn walk_rules(store: CasStore, checkout: Checkout, kind: vein_core.UnitKind, excluded_paths: Vec<str>) -> WalkRules {
+    let here = working_dir(checkout)
+    let untraced: Vec<str> = []
+    let volatile_dirs: Vec<str> = [here.clone()]
+    parents_within(checkout.root, here, mut volatile_dirs)
+    for i in 1..excluded_paths.len() {
+        untraced.push(excluded_paths[i].clone())
+        parents_within(checkout.root, excluded_paths[i], mut volatile_dirs)
+    }
+    WalkRules {
+        names: [".git", ".blood", ".swarm-logs"],
+        hidden: [store.root()],
+        untraced,
+        volatile_dirs,
+        sources_only: kind != .Test,
+    }
+}
+
+priv fn take_snapshot(job: Job, prepared: Prepared, mut index: DigestIndex) -> WorkspaceSnapshot needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    let rules = walk_rules(job.store, job.checkout, prepared.invocation.kind, prepared.excluded_paths)
+    WorkspaceSnapshot.take(mut index, job.checkout.root, rules)?
+}
 
 priv fn path_token(checkout: Checkout, value: str) -> Option<vein_core.ArgToken> {
     if !value.starts_with("/") { return .None }
@@ -119,11 +174,22 @@ priv fn working_dir(checkout: Checkout) -> str {
     if checkout.cwd_rel.is_empty() { checkout.root.clone() } else { std.path.join(checkout.root, checkout.cwd_rel) }
 }
 
-priv fn prepare(invocation: Invocation, args: [str], cwd: str, store: CasStore, compiler: Compiler) -> Prepared needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Declined } {
-    if untrackable_env() is .Some(name) { fail Declined { why: "$name points at inputs VEIN cannot trace" } }
-    let checkout = Checkout.discover(cwd)?
+priv fn invocation_copy(found: Invocation) -> Invocation {
+    Invocation {
+        kind: found.kind,
+        emit: found.emit,
+        entry: found.entry.clone(),
+        target: found.target.clone(),
+        output: found.output.clone(),
+        header: found.header.clone(),
+        json: found.json,
+    }
+}
+
+priv fn prepare(job: Job, invocation: Invocation, mut index: DigestIndex, mut timings: Timings) -> Prepared needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Declined } {
+    let checkout = job.checkout
     let here = working_dir(checkout)
-    let excluded_paths: Vec<str> = [store.root()]
+    let excluded_paths: Vec<str> = [job.store.root()]
     for named in [invocation.output.clone(), invocation.header.clone()] {
         if named is .Some(value) {
             let target = output_path(checkout.root, here, value)?
@@ -131,20 +197,27 @@ priv fn prepare(invocation: Invocation, args: [str], cwd: str, store: CasStore, 
         }
     }
     try {
-        let cache = store.digest_cache()
-        let toolchain = compiler.identity(cache)?
-        let listing_rules = Exclusions { names: [".git", ".blood", ".swarm-logs"], paths: [store.root()] }
-        let manifests = find_manifests(checkout.root, listing_rules)?
-        refuse_outside_operands(checkout.root, here, args)?
-        refuse_manifests(checkout.root, manifests, compiler)?
-        let family = package_family(manifests)
+        let hashing = std.sys.Clock.now()
+        let toolchain = measure_toolchain(job.store.digest_cache(), job.compiler)?
+        timings.toolchain_ms += elapsed_ms(hashing)
+        let walking = std.sys.Clock.now()
+        let rules = walk_rules(job.store, checkout, invocation.kind, excluded_paths)
+        let snapshot = try {
+            WorkspaceSnapshot.take(mut index, checkout.root, rules)?
+        } catch {
+            std.sys.IoError { .. } => fail Declined { why: "cannot trace inputs" },
+            PathError { .. } => fail Declined { why: "cannot trace inputs" },
+        }
+        refuse_outside_operands(checkout.root, here, job.args.view_of())?
+        refuse_manifests(checkout.root, snapshot.manifests, job.compiler)?
+        let family = package_family(snapshot.manifests)
         let unit = vein_core.UnitSpec {
             package: "$family@${checkout.cwd_rel}",
             kind: invocation.kind,
             emit: invocation.emit,
             entry: invocation.entry.clone(),
             target: invocation.target.clone(),
-            toolchain,
+            toolchain: toolchain.digest,
         }.id()
         let session_unit = vein_core.UnitSpec {
             package: family,
@@ -152,23 +225,18 @@ priv fn prepare(invocation: Invocation, args: [str], cwd: str, store: CasStore, 
             emit: .None,
             entry: "",
             target: "session",
-            toolchain,
+            toolchain: toolchain.digest,
         }.id()
         let env = compile_env()
-        ancestor_inputs(cache, checkout.root, mut env)?
-        let tokens = key_tokens(checkout, args)
+        let ancestors: Vec<str> = []
+        ancestor_inputs(mut index, checkout.root, mut env, mut ancestors)?
+        let tokens = key_tokens(checkout, job.args.view_of())
         if invocation.kind == .Test { tokens.push(.Literal(TEST_REPLAY_RULE)) }
-        let probe = vein_core.ProbeSpec { unit, args: tokens, env, toolchain }.id()
-        let kept = Invocation {
-            kind: invocation.kind,
-            emit: invocation.emit,
-            entry: invocation.entry.clone(),
-            target: invocation.target.clone(),
-            output: invocation.output.clone(),
-            header: invocation.header.clone(),
-            json: invocation.json,
-        }
-        Prepared { invocation: kept, checkout, unit, session_unit, probe, excluded_paths }
+        let probe = vein_core.ProbeSpec { unit, args: tokens, env, toolchain: toolchain.digest }.id()
+        timings.inputs_ms += elapsed_ms(walking)
+        let held = Checkout { root: checkout.root.clone(), cwd_rel: checkout.cwd_rel.clone() }
+        let evidence = Evidence { toolchain, snapshot, ancestors }
+        Prepared { invocation: invocation_copy(invocation), checkout: held, unit, session_unit, probe, excluded_paths, evidence }
     } catch {
         Declined { why } => fail Declined { why: why.clone() },
         std.sys.IoError { kind, path } => fail Declined { why: "${std.sys.IoKind.message(kind)}: $path" },
@@ -176,9 +244,22 @@ priv fn prepare(invocation: Invocation, args: [str], cwd: str, store: CasStore, 
     }
 }
 
-priv fn inputs_hold(store: CasStore, prepared: Prepared, move generation: vein_core.Generation, with_blobs: bool) -> Option<vein_core.Generation> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let oracle_store = store.duplicate()
-    provide { FsOracle(oracle_store, roots_for(prepared), exclusions_for(prepared)) } {
+priv fn evidence_changed(job: Job, prepared: Prepared, mut index: DigestIndex) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    if take_snapshot(job, prepared, mut index)?.marks != prepared.evidence.snapshot.marks { return .Some("inputs changed while the compiler ran") }
+    let toolchain = measure_toolchain(job.store.digest_cache(), job.compiler)?
+    if toolchain.digest != prepared.evidence.toolchain.digest || toolchain.marks != prepared.evidence.toolchain.marks {
+        return .Some("the toolchain changed while the compiler ran")
+    }
+    let env: Vec<vein_core.EnvInput> = []
+    let ancestors: Vec<str> = []
+    ancestor_inputs(mut index, prepared.checkout.root, mut env, mut ancestors)?
+    if ancestors != prepared.evidence.ancestors { return .Some("a file above the workspace changed while the compiler ran") }
+    .None
+}
+
+priv fn holds_against(store: CasStore, prepared: Prepared, snapshot: WorkspaceSnapshot, move generation: vein_core.Generation, with_blobs: bool) -> Option<vein_core.Generation> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let files = snapshot.files.clone()
+    provide { SnapshotOracle(store.duplicate(), roots_for(prepared), exclusions_for(prepared), files, snapshot.tree) } {
         try {
             if with_blobs {
                 .Some(vein_core.validate(generation)?.into_inner())
@@ -226,40 +307,69 @@ priv fn commit_outputs(staged: Vec<(str, str)>) -> bool needs { std.sys.Fs } {
     true
 }
 
-priv fn replay_generation(store: CasStore, prepared: Prepared, digest: vein_core.Digest) -> Option<Replayed> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+priv fn output_timeout_ms() -> u64 needs { std.sys.Env } {
+    let text = std.sys.Env.var("VEIN_OUTPUT_LOCK_MS") ?? return DEFAULT_FLIGHT_TIMEOUT_MS
+    try {
+        std.num.parse_u64(text)?
+    } catch {
+        std.Malformed { .. } => DEFAULT_FLIGHT_TIMEOUT_MS,
+        std.Overflow { .. } => DEFAULT_FLIGHT_TIMEOUT_MS,
+    }
+}
+
+priv fn replayed_destinations(prepared: Prepared, outputs: Vec<vein_core.OutputArtifact>) -> Option<Vec<str>> {
+    let roots = roots_for(prepared)
+    let found: Vec<str> = []
+    for output in outputs {
+        if output.path.root() != .Ws { return .None }
+        let dest = roots.resolve(output.path)?
+        if !expected_output(prepared, dest) { return .None }
+        found.push(dest.clone())
+    }
+    .Some(found)
+}
+
+priv fn replay_generation(job: Job, prepared: Prepared, digest: vein_core.Digest, mut locks: OutputLocks) -> Looked needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let store = job.store
     let staged: Vec<(str, str)> = []
-    let replayed: Option<Replayed> = try {
+    let replayed: Looked = try {
         let loaded = store.load_generation(digest)?
-        if loaded.probe != prepared.probe || loaded.exit_code != 0 { return .None }
-        let generation = inputs_hold(store, prepared, move loaded, true)?
+        if loaded.probe != prepared.probe || loaded.exit_code != 0 { return .Absent }
+        let .Some(generation) = holds_against(store, prepared, prepared.evidence.snapshot, move loaded, true) else { return .Absent }
         let stdout = store.get_blob(generation.stdout)?
         let stderr = store.get_blob(generation.stderr)?
+        let .Some(dests) = replayed_destinations(prepared, generation.outputs) else { return .Absent }
+        match locks.ensure(store, dests, output_timeout_ms()) {
+            .Waited => return .Stale,
+            .TimedOut => return .Absent,
+            .Ready => {}
+        }
         if stage_outputs(store, prepared, generation.outputs, mut staged)? && commit_outputs(staged) {
-            .Some(Replayed { stdout, stderr })
+            .Found(Replayed { stdout, stderr })
         } else {
-            .None
+            .Absent
         }
     } catch {
-        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => .None,
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => .Absent,
     }
-    if replayed.is_none() {
+    if replayed is .Found(_) {
+        store.touch_generation(digest)
+    } else {
         for pair in staged {
             remove_quiet(pair.0)
         }
-    } else {
-        store.touch_generation(digest)
     }
     replayed
 }
 
-priv fn lookup(store: CasStore, prepared: Prepared) -> Option<Replayed> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    for digest in store.probe_generations(prepared.probe) {
-        match replay_generation(store, prepared, digest) {
-            .Some(found) => return .Some(Replayed { stdout: found.stdout.clone(), stderr: found.stderr.clone() }),
-            .None => {}
+priv fn lookup(job: Job, prepared: Prepared, mut locks: OutputLocks) -> Looked needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    for digest in job.store.probe_generations(prepared.probe) {
+        match replay_generation(job, prepared, digest, mut locks) {
+            .Absent => {}
+            other => return move other,
         }
     }
-    .None
+    .Absent
 }
 
 priv fn replayed_outcome(found: Replayed, disposition: Disposition) -> RunOutcome {
@@ -388,9 +498,12 @@ priv fn capture_outputs(store: CasStore, prepared: Prepared, stdout: [u8], needl
     tainted
 }
 
-priv fn publish(store: CasStore, prepared: Prepared, before: Inputs, out: vein_sys.ProcessOutput) -> vein_core.Digest needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Declined, StoreError, std.sys.IoError, PathError } {
-    let after = trace_inputs(store.digest_cache(), prepared.checkout.root, exclusions_for(prepared))?
-    if after.reads != before.reads { fail Declined { why: "inputs changed while the compiler ran" } }
+priv fn publish(job: Job, prepared: Prepared, out: vein_sys.ProcessOutput, locks: OutputLocks, mut index: DigestIndex) -> vein_core.Digest needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Declined, StoreError, std.sys.IoError, PathError } {
+    let store = job.store
+    if evidence_changed(job, prepared, mut index)? is .Some(why) { fail Declined { why: why.clone() } }
+    for path in produced_paths(prepared, out.stdout.view_of())? {
+        if !locks.covers(path) { fail Declined { why: "not stored: the output was not locked during the compile" } }
+    }
     let needles = checkout_needles(prepared.checkout.root)
     let outputs: Vec<vein_core.OutputArtifact> = []
     let tainted = capture_outputs(store, prepared, out.stdout.view_of(), needles.view_of(), mut outputs)?
@@ -400,7 +513,7 @@ priv fn publish(store: CasStore, prepared: Prepared, before: Inputs, out: vein_s
             tainted = true
         }
     }
-    let reads: Vec<vein_core.Read> = [r.clone() for r in before.reads]
+    let reads: Vec<vein_core.Read> = [r.clone() for r in prepared.evidence.snapshot.reads]
     if tainted { reads.push(.RootValue { root: .Ws, digest: root_value_of(prepared.checkout.root) }) }
     let generation = vein_core.Generation {
         unit: prepared.unit,
@@ -426,13 +539,14 @@ struct Recorded {
 
 priv fn unrecorded(note: str) -> Recorded { Recorded { digest: .None, note: note.clone() } }
 
-priv fn record_miss(store: CasStore, prepared: Prepared, args: [str], before: Inputs, out: vein_sys.ProcessOutput) -> Recorded needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn record_miss(job: Job, prepared: Prepared, out: vein_sys.ProcessOutput, locks: OutputLocks, locked: bool, mut index: DigestIndex) -> Recorded needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     if out.exit_code != 0 { return unrecorded("failure is not cached") }
-    if prepared.invocation.kind == .Test && !vouches_every_verdict(args, out.stdout.view_of()) {
+    if prepared.invocation.kind == .Test && !vouches_every_verdict(job.args.view_of(), out.stdout.view_of()) {
         return unrecorded("not every test verdict was reused, so the run is not replayable")
     }
+    if !locked { return unrecorded("not stored: the output could not be locked before the compile") }
     try {
-        Recorded { digest: .Some(publish(store, prepared, before, out)?), note: "" }
+        Recorded { digest: .Some(publish(job, prepared, out, locks, mut index)?), note: "" }
     } catch {
         Declined { why } => unrecorded(why),
         StoreError.Io { detail } => unrecorded("not stored: $detail"),
@@ -457,8 +571,8 @@ priv fn configured_remote() -> Remote needs { std.sys.Env } {
 }
 
 priv fn inputs_still_match(store: CasStore, prepared: Prepared, generation: vein_core.Generation) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let oracle_store = store.duplicate()
-    provide { FsOracle(oracle_store, roots_for(prepared), exclusions_for(prepared)) } {
+    let files = prepared.evidence.snapshot.files.clone()
+    provide { SnapshotOracle(store.duplicate(), roots_for(prepared), exclusions_for(prepared), files, prepared.evidence.snapshot.tree) } {
         try {
             vein_core.validate_inputs(generation)?
             true
@@ -516,7 +630,19 @@ priv fn rss_key(prepared: Prepared) -> vein_core.RssKey {
     vein_core.RssKey { unit: prepared.unit, phase: .Back, warmth: .Cold }
 }
 
-priv fn run_admitted(store: CasStore, prepared: Prepared, spec: vein_sys.CommandSpec) -> vein_sys.ProcessOutput needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { vein_sys.ProcessError } {
+priv fn release_admission(move admitted: Option<LeaseGuard>) needs { std.sys.Fs } {
+    match move admitted {
+        .Some(guard) => LeaseGuard.release(move guard),
+        .None => {}
+    }
+}
+
+struct Admitted {
+    guard: Option<LeaseGuard>
+    waited: bool
+}
+
+priv fn admit(store: CasStore, prepared: Prepared) -> Admitted needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let request = vein_core.AdmissionRequest {
         unit: prepared.unit,
         family: prepared.checkout.cwd_rel.clone(),
@@ -525,59 +651,109 @@ priv fn run_admitted(store: CasStore, prepared: Prepared, spec: vein_sys.Command
         cpu_slots: 1,
         priority: false,
     }
-    let slots = host_cpu_slots()
-    let admitted = try {
-        let (guard, _) = LeaseTable.open(store).admit_with(request, ADMISSION_TIMEOUT_MS) { live_host_budget(slots) }?
-        Option.Some(guard)
+    try {
+        let (guard, admission) = LeaseTable.open(store).admit(request, ADMISSION_TIMEOUT_MS) { live_host_budget(host_cpu_slots()) }?
+        Admitted { guard: .Some(guard), waited: admission.oversized.is_some() }
     } catch {
-        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => Option<LeaseGuard>.None,
-    }
-    defer release_admission(move admitted)
-    vein_sys.run_command(spec)?
-}
-
-priv fn release_admission(move admitted: Option<LeaseGuard>) needs { std.sys.Fs } {
-    match move admitted {
-        .Some(guard) => LeaseGuard.release(move guard),
-        .None => {}
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => Admitted { guard: .None, waited: true },
     }
 }
 
-priv fn execute_miss(store: CasStore, prepared: Prepared, compiler: Compiler, args: [str], cwd: str, mut remote: Remote) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
-    let before = try {
-        let found = trace_inputs(store.digest_cache(), prepared.checkout.root, exclusions_for(prepared))?
-        Option.Some(found)
-    } catch {
-        std.sys.IoError { .. } => Option<Inputs>.None,
-        PathError { .. } => Option<Inputs>.None,
+linear struct Compiling {
+    command: vein_sys.RunningCommand
+    lease: Option<LeaseGuard>
+}
+
+priv fn start_compile(spec: vein_sys.CommandSpec, move lease: Option<LeaseGuard>) -> Compiling needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+    let started = try vein_sys.start_command(spec)
+    match move started {
+        .Ok(command) => Compiling { command, lease },
+        .Err(e) => {
+            release_admission(move lease)
+            fail DriverError.Execution { detail: process_detail(e) }
+        }
     }
-    let .Some(inputs) = move before else { return bypass(compiler, args, cwd, "cannot trace inputs")? }
-    let hydrating = std.sys.Clock.now()
-    let policy = fork_policy()
-    let forked = policy != .Never && hydrate_quietly(store, prepared, inputs.sources)
-    let hydrate_ms = elapsed_ms(hydrating)
-    let started = std.sys.Clock.now()
+}
+
+priv fn finish_compile(move running: Compiling, mut timings: Timings) -> vein_sys.ProcessOutput needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+    let Compiling { command, lease } = move running
+    defer release_admission(move lease)
+    let started = command.started_ns()
     let out = try {
-        run_admitted(store, prepared, compiler_command(compiler, args, cwd))?
+        vein_sys.RunningCommand.finish(move command)?
     } catch {
         e => fail DriverError.Execution { detail: process_detail(e) },
     }
-    let compile_ms = elapsed_ms(started)
-    let recorded = record_miss(store, prepared, args, inputs, out)
+    timings.compile_ms = elapsed_ms(started)
+    out
+}
+
+priv fn planned_outputs(prepared: Prepared) -> Option<Vec<str>> {
+    let paths: Vec<str> = []
+    if prepared.invocation.kind != .Build { return .Some(paths) }
+    for i in 1..prepared.excluded_paths.len() {
+        paths.push(prepared.excluded_paths[i].clone())
+    }
+    if prepared.invocation.output.is_some() { return .Some(paths) }
+    let here = working_dir(prepared.checkout)
+    let entry: str = if prepared.invocation.entry.is_empty() {
+        declared_entry(prepared.evidence.snapshot.manifests, prepared.checkout.root, here)?.clone()
+    } else {
+        prepared.invocation.entry.clone()
+    }
+    for name in default_output_names(entry, prepared.invocation.emit)? {
+        paths.push(std.path.join(here, name))
+    }
+    .Some(paths)
+}
+
+priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locked: bool, mut index: DigestIndex, mut remote: Remote, mut timings: Timings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, Declined } {
+    let store = job.store
+    let hydrating = std.sys.Clock.now()
+    let policy = fork_policy()
+    let forked = policy != .Never && hydrate_quietly(store, prepared, prepared.evidence.snapshot.sources)
+    timings.hydrate_ms = elapsed_ms(hydrating)
+    let admitting = std.sys.Clock.now()
+    let admitted = admit(store, prepared)
+    let Admitted { guard, waited } = move admitted
+    timings.admit_ms = elapsed_ms(admitting)
+    if waited {
+        let refreshed = try prepare(job, prepared.invocation, mut index, mut timings)
+        match move refreshed {
+            .Ok(fresh) => prepared = fresh,
+            .Err(declined) => {
+                release_admission(move guard)
+                fail declined
+            }
+        }
+    }
+    let running = start_compile(compiler_command(job.compiler, job.args.view_of(), job.cwd), move guard)?
+    let out = finish_compile(move running, mut timings)?
+    let publishing = std.sys.Clock.now()
+    let recorded = record_miss(job, prepared, out, locks, locked, mut index)
     if recorded.digest is .Some(digest) { push_remote(store, prepared, mut remote, digest) }
     let note: str = if remote.note.is_empty() { recorded.note.clone() } else { "${recorded.note} remote: ${remote.note}" }
-    let snapshotting = std.sys.Clock.now()
-    if out.exit_code == 0 && snapshot_due(policy, out.duration_ms) { snapshot_quietly(store, prepared, inputs.sources) }
-    let snapshot_ms = elapsed_ms(snapshotting)
     if out.max_rss_bytes is .Some(peak) {
         let _: Result<(), StoreError> = try RssStore.open(store).record(rss_key(prepared), peak)
+    }
+    index.save()
+    timings.publish_ms = elapsed_ms(publishing)
+    let snapshotting = std.sys.Clock.now()
+    if out.exit_code == 0 && snapshot_due(policy, out.duration_ms) { snapshot_quietly(store, prepared, prepared.evidence.snapshot.sources) }
+    timings.snapshot_ms = elapsed_ms(snapshotting)
+    let done = Timings {
+        compile_ms: timings.compile_ms,
+        hydrate_ms: timings.hydrate_ms,
+        snapshot_ms: timings.snapshot_ms,
+        admit_ms: timings.admit_ms,
+        publish_ms: timings.publish_ms,
     }
     RunOutcome {
         exit_code: out.exit_code,
         stdout: out.stdout.clone(),
         stderr: out.stderr.clone(),
         disposition: .Miss,
-        timings: Timings { compile_ms, hydrate_ms, snapshot_ms },
+        timings: done,
         forked,
         note,
     }
@@ -605,19 +781,53 @@ priv fn followed(flight: Option<Flight>) -> bool {
     }
 }
 
-priv fn serve_or_execute(store: CasStore, prepared: Prepared, compiler: Compiler, args: [str], cwd: str) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
-    if lookup(store, prepared) is .Some(found) { return replayed_outcome(found, .Hit) }
-    let flight = join_or_none(store, prepared.probe)
+priv fn settled_lookup(job: Job, mut prepared: Prepared, mut locks: OutputLocks, mut index: DigestIndex, mut timings: Timings) -> Option<Replayed> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Declined } {
+    loop {
+        let searching = std.sys.Clock.now()
+        let looked = lookup(job, prepared, mut locks)
+        timings.inputs_ms += elapsed_ms(searching)
+        match move looked {
+            .Found(found) => return .Some(Replayed { stdout: found.stdout.clone(), stderr: found.stderr.clone() }),
+            .Absent => return .None,
+            .Stale => prepared = prepare(job, prepared.invocation, mut index, mut timings)?,
+        }
+    }
+}
+
+priv fn serve_or_execute(job: Job, mut prepared: Prepared, mut index: DigestIndex, mut timings: Timings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, Declined } {
+    {
+        let early = OutputLocks.none()
+        defer OutputLocks.release(move early)
+        if settled_lookup(job, mut prepared, mut early, mut index, mut timings)? is .Some(found) { return replayed_outcome(found, .Hit) }
+    }
+    let flight = join_or_none(job.store, prepared.probe)
     let waited = followed(flight)
     defer release_flight(move flight)
-    if lookup(store, prepared) is .Some(found) {
-        return replayed_outcome(found, if waited { .Coalesced } else { .Hit })
+    if waited { prepared = prepare(job, prepared.invocation, mut index, mut timings)? }
+    let locks = OutputLocks.none()
+    defer OutputLocks.release(move locks)
+    let reused: Disposition = if waited { .Coalesced } else { .Hit }
+    if settled_lookup(job, mut prepared, mut locks, mut index, mut timings)? is .Some(found) {
+        return replayed_outcome(found, reused)
     }
     let remote = configured_remote()
-    if pull_remote(store, prepared, mut remote) && lookup(store, prepared) is .Some(found) {
+    if pull_remote(job.store, prepared, mut remote) && settled_lookup(job, mut prepared, mut locks, mut index, mut timings)? is .Some(found) {
         return replayed_outcome(found, .RemoteHit)
     }
-    execute_miss(store, prepared, compiler, args, cwd, mut remote)?
+    let locked = loop {
+        let .Some(planned) = planned_outputs(prepared) else { break false }
+        match locks.ensure(job.store, planned, output_timeout_ms()) {
+            .Ready => break true,
+            .TimedOut => break false,
+            .Waited => {
+                prepared = prepare(job, prepared.invocation, mut index, mut timings)?
+                if settled_lookup(job, mut prepared, mut locks, mut index, mut timings)? is .Some(found) {
+                    return replayed_outcome(found, .Coalesced)
+                }
+            }
+        }
+    }
+    execute_miss(job, mut prepared, locks, locked, mut index, mut remote, mut timings)?
 }
 
 priv fn release_lease(move lease: Option<StoreLease>) needs { std.sys.Fs } {
@@ -625,6 +835,21 @@ priv fn release_lease(move lease: Option<StoreLease>) needs { std.sys.Fs } {
         .Some(held) => StoreLease.release(move held),
         .None => {}
     }
+}
+
+priv fn open_checkout(cwd: str) -> Checkout needs { std.sys.Fs, std.sys.Env } fails { Declined } {
+    if untrackable_env() is .Some(name) { fail Declined { why: "$name points at inputs VEIN cannot trace" } }
+    Checkout.discover(cwd)?
+}
+
+priv fn cached_run(job: Job, invocation: Invocation, mut timings: Timings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, Declined } {
+    let index = DigestIndex.load(job.store.digest_cache(), "index", job.checkout.root)
+    let prepared = prepare(job, invocation, mut index, mut timings)?
+    let outcome = serve_or_execute(job, mut prepared, mut index, mut timings)?
+    index.save()
+    outcome.timings.toolchain_ms = timings.toolchain_ms
+    outcome.timings.inputs_ms = timings.inputs_ms
+    outcome
 }
 
 priv fn dispatch(args: [str], cwd: str, store: CasStore, compiler: Compiler) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
@@ -642,17 +867,21 @@ priv fn dispatch(args: [str], cwd: str, store: CasStore, compiler: Compiler) -> 
         return bypass(compiler, args, cwd, "store lease unavailable")?
     }
     defer release_lease(move lease)
-    let prepared = try {
-        prepare(invocation, args, cwd, store, compiler)?
+    try {
+        let checkout = open_checkout(cwd)?
+        let job = Job { store: store.duplicate(), compiler: Compiler { path: compiler.path.clone() }, args: [a.clone() for a in args], cwd: cwd.clone(), checkout }
+        let timings = Timings {}
+        cached_run(job, invocation, mut timings)?
     } catch {
-        Declined { why } => return bypass(compiler, args, cwd, why)?,
+        Declined { why } => bypass(compiler, args, cwd, why)?,
+        _ => ?,
     }
-    serve_or_execute(store, prepared, compiler, args, cwd)?
 }
 
 priv fn log_line(outcome: RunOutcome) -> str {
     let fork: str = if outcome.forked { " forked" } else { "" }
-    let line = "vein: ${outcome.disposition.name()}$fork total=${outcome.timings.total_ms}ms compile=${outcome.timings.compile_ms}ms hydrate=${outcome.timings.hydrate_ms}ms snapshot=${outcome.timings.snapshot_ms}ms exit=${outcome.exit_code}"
+    let t = outcome.timings
+    let line = "vein: ${outcome.disposition.name()}$fork total=${t.total_ms}ms toolchain=${t.toolchain_ms}ms inputs=${t.inputs_ms}ms admit=${t.admit_ms}ms compile=${t.compile_ms}ms publish=${t.publish_ms}ms hydrate=${t.hydrate_ms}ms snapshot=${t.snapshot_ms}ms exit=${outcome.exit_code}"
     if outcome.note.is_empty() { line } else { "$line (${outcome.note})" }
 }
 

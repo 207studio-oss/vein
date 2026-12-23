@@ -16,8 +16,13 @@ pub struct LeaseTable {
 }
 
 pub struct Admission {
-    pub oversized: bool
+    pub oversized: Option<bool>
     pub waited_ms: u64
+}
+
+pub linear enum SoloAdmission {
+    Acquired(LeaseGuard, Admission)
+    Contended
 }
 
 pub fn LeaseTable.open(store: CasStore) -> LeaseTable {
@@ -128,15 +133,46 @@ priv fn try_admit(dir: str, budget: vein_core.Budget, request: vein_core.Admissi
         .AdmitOversizedSolo => true,
         .Wait(_) => return .None,
     }
-    let lease = vein_core.Lease {
+    .Some((create_lease(fresh_stem(dir), lease_of(request))?, oversized))
+}
+
+priv fn lease_of(request: vein_core.AdmissionRequest) -> vein_core.Lease {
+    vein_core.Lease {
         unit: request.unit,
         family: request.family.clone(),
         phase: request.phase,
         bytes: request.predicted_bytes,
         cpu_slots: request.cpu_slots,
     }
+}
+
+priv fn fresh_stem(dir: str) -> str needs { std.sys.Fs, std.sys.Clock } {
     let (pid, nonce) = std.sys.Fs.temp_seed("vein-lease")
-    .Some((create_lease("$dir/$pid-$nonce-${std.sys.Clock.now()}", lease)?, oversized))
+    "$dir/$pid-$nonce-${std.sys.Clock.now()}"
+}
+
+priv fn claim_solo(dir: str, request: vein_core.AdmissionRequest) -> Option<LeaseGuard> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, vein_sys.LockError } {
+    let held = vein_sys.FileLock.acquire(coordination_path(dir), COORDINATION_TIMEOUT_MS)?
+    defer vein_sys.FileLock.release(move held)
+    let live = scan_leases(dir)?
+    match vein_core.admit_solo(live.view_of()) {
+        .AdmittedSizeUnclassified => .Some(create_lease(fresh_stem(dir), lease_of(request))?),
+        .Contended => .None,
+    }
+}
+
+pub fn LeaseTable.try_admit_solo(table: LeaseTable, request: vein_core.AdmissionRequest) -> SoloAdmission needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+    let claimed = try {
+        claim_solo(table.dir, request)?
+    } catch {
+        vein_sys.LockError.Timeout { path, .. } => fail StoreError.Lock { detail: "timed out on $path" },
+        vein_sys.LockError.Io { path, detail } => fail StoreError.Lock { detail: "$path: $detail" },
+        std.sys.IoError { kind, path } => fail store_io(std.sys.io(kind, path)),
+    }
+    match move claimed {
+        .Some(guard) => .Acquired(guard, Admission { oversized: .None, waited_ms: 0 }),
+        .None => .Contended,
+    }
 }
 
 pub fn LeaseTable.admit_with(
@@ -157,12 +193,24 @@ pub fn LeaseTable.admit_with(
         }
         let waited = (std.sys.Clock.now() - started) / 1_000_000
         match move attempt {
-            .Some((guard, oversized)) => return (guard, Admission { oversized, waited_ms: waited }),
+            .Some((guard, oversized)) => return (guard, Admission { oversized: .Some(oversized), waited_ms: waited }),
             .None => {}
         }
         if waited >= timeout_ms { fail StoreError.Lock { detail: "timed out waiting for memory admission" } }
         std.sys.Clock.sleep(std.time.millis(nap.to_i64()))
         continue(if nap >= LONGEST_ADMISSION_BACKOFF_MS { nap } else { nap * 2 })
+    }
+}
+
+pub fn LeaseTable.admit(
+    table: LeaseTable,
+    request: vein_core.AdmissionRequest,
+    timeout_ms: u64,
+    budget_now: () -> vein_core.Budget fails E,
+) -> (LeaseGuard, Admission) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError, E } {
+    match table.try_admit_solo(request)? {
+        .Acquired(guard, admission) => (guard, admission),
+        .Contended => table.admit_with(request, timeout_ms) { budget_now()? }?,
     }
 }
 
