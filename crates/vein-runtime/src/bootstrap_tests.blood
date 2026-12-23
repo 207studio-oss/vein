@@ -1,0 +1,288 @@
+namespace vein_runtime
+
+const PROBE_COMPILER: str = "#!/bin/sh\ntools=$(cd \"$(dirname \"$0\")\" && pwd)\necho \"$$*\" >> \"$$tools/calls\"\necho $$$$ > \"$$tools/pid\"\nif [ -e \"$$tools/summary\" ]; then\n  dir=$(cat \"$$tools/summary\")\n  if [ -n \"$(ls \"$$dir\" 2>/dev/null)\" ]; then echo late > \"$$tools/overlap\"; else\n    echo never > \"$$tools/overlap\"\n    i=0\n    while [ $$i -lt 2000 ]; do\n      if [ -n \"$(ls \"$$dir\" 2>/dev/null)\" ]; then echo during > \"$$tools/overlap\"; break; fi\n      sleep 0.01; i=$((i+1))\n    done\n  fi\nfi\nif [ -e \"$$tools/swap\" ]; then echo 'clang two' > \"$$tools/developer/usr/bin/clang\"; fi\nif [ -e \"$$tools/mutate\" ]; then rm \"$$tools/mutate\"; echo '// touched by the run' >> src/main.blood; fi\n: > \"$$tools/started\"\nwhile [ -e \"$$tools/hold\" ]; do sleep 0.01; done\n: > \"$$tools/finished\"\nif grep -q BROKEN src/main.blood; then echo 'error: broken' >&2; exit 7; fi\nif [ \"$$1\" = build ]; then echo built > tiny; echo 'ok: built tiny.main -> tiny'; else echo 'ok: check'; fi\n"
+
+priv fn check_probe_compiler(tools: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let compiler = std.path.join(tools, "fake-blood")
+    check_write(compiler, PROBE_COMPILER)?
+    set_file_bits(compiler, true)?
+    check_write(std.path.join(tools, "blood-dev"), "tool one")?
+    std.sys.Fs.make_dir_all(std.path.join(tools, "developer"))?
+    compiler
+}
+
+priv fn check_heavy_tool(tools: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { vein_sys.ProcessError, CheckFailed } {
+    let spec = vein_sys.CommandSpec.new("/usr/bin/truncate")
+    for a in ["-s", "512m", "blood-dev"] {
+        spec.arg(a)
+    }
+    spec.cwd = tools.clone()
+    let out = vein_sys.run_command(spec)?
+    check_that(out.exit_code == 0, "truncate")?
+}
+
+priv fn check_patch(compiler: str) -> std.sys.EnvPatch fails { std.Malformed } {
+    std.sys.EnvPatch.new().set("VEIN_BLOOD_BIN", compiler)?.set("VEIN_FORK", "0")?.set("DEVELOPER_DIR", std.path.join(parent_of(compiler), "developer"))?
+}
+
+priv fn check_outcome(store: CasStore, ws: str, compiler: str, command: str) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed } {
+    provide { std.sys.Env.Overlay(check_patch(compiler)?) } {
+        let args = command.split(" ")
+        let outcome = run_blood(args.view_of(), ws, store)?
+        std.sys.Stdio.eprintln("$command: ${log_line(outcome)}")
+        outcome
+    }
+}
+
+priv fn check_calls(tools: str) -> u64 needs { std.sys.Fs } {
+    try {
+        check_read(std.path.join(tools, "calls"))?.trim().split("\n").len()
+    } catch {
+        std.sys.IoError { .. } => 0,
+        std.Malformed { .. } => 0,
+    }
+}
+
+priv fn check_generations(store: CasStore) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    store.usage()?.generations.count
+}
+
+priv fn check_stored_generation(store: CasStore) -> vein_core.Generation needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, StoreError, CheckFailed } {
+    let entries = std.sys.Fs.list(store.path("generations"))?
+    check_that(entries.len() == 1, "exactly one generation")?
+    store.load_generation(digest_from_name(entries[0].name))?
+}
+
+test "vein_runtime bootstrap stores the ids of the normal path and the next run hits" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-boot-ids")?
+        defer std.test.TempDir.close_quiet(move t)
+        let outer = std.sys.Fs.resolve(t.path())?
+        let ws = std.path.join(outer, "ws")
+        check_fixture(ws)?
+        check_write(std.path.join(outer, "blood-lint.json"), "{}")?
+        let store = CasStore.open(std.path.join(outer, "home"))?
+        std.sys.Fs.make_dir_all(store.path("locks"))?
+        std.sys.Fs.make_dir_all(store.path("rss"))?
+        std.sys.Fs.make_dir_all(store.path("digest_cache/toolchain"))?
+        check_write(store.path("locks/gc.lock"), "99999")?
+        check_write(store.path("rss/leftover"), "123456\n")?
+        check_write(store.path("digest_cache/toolchain/leftover"), "not an index")?
+
+        let cold = check_run(store, ws, "build")?
+        check_that(cold.disposition == .Miss && cold.exit_code == 0 && cold.note == "", "cold miss is stored")?
+        check_that(cold.timings.overlap_ms > 0, "the toolchain was hashed beside the compiler")?
+        check_that(cold.timings.toolchain_ms + cold.timings.compile_ms + cold.timings.inputs_ms + cold.timings.publish_ms <= cold.timings.total_ms, "phases do not count time twice")?
+        let generation = check_stored_generation(store)?
+
+        let args: Vec<str> = ["build"]
+        let job = Job { store: store.duplicate(), compiler: Compiler.locate()?, args, cwd: ws.clone(), checkout: Checkout.discover(ws)? }
+        let found = match classify(job.args.view_of()) {
+            .Cacheable(invocation) => invocation,
+            .Bypass(why) => fail Declined { why: why.clone() },
+        }
+        let index = DigestIndex.load(job.store.digest_cache(), "index", job.checkout.root)
+        let timings = Timings {}
+        let prepared = prepare(job, found, mut index, mut timings)?
+        check_that(generation.unit == prepared.unit && generation.probe == prepared.probe, "same ids as prepare")?
+        let (unit, probe) = check_reference_probe(job, found)?
+        check_that(generation.unit == unit && generation.probe == probe, "same ids as the uncached reference")?
+
+        let warm = check_run(store, ws, "build")?
+        check_that(warm.disposition == .Hit && warm.stdout == cold.stdout, "second run hits")?
+    }
+}
+
+test "vein_runtime bootstrap is skipped for a valid toolchain summary or a remote" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-boot-skip")?
+        defer std.test.TempDir.close_quiet(move t)
+        let ws = std.path.join(t.path(), "ws")
+        check_fixture(ws)?
+        let primed = CasStore.open(std.path.join(t.path(), "primed"))?
+        check_that(prime_toolchain(primed, Compiler.locate()?)?.saved, "summary saved")?
+        let warm_summary = check_run(primed, ws, "check")?
+        check_that(warm_summary.disposition == .Miss && warm_summary.timings.overlap_ms == 0 && check_generations(primed)? == 1, "normal path with a summary")?
+        let remote = CasStore.open(std.path.join(t.path(), "remote"))?
+        let patch = std.sys.EnvPatch.new().set("VEIN_REMOTE_URL", "http://127.0.0.1:1")?
+        let outcome = provide { std.sys.Env.Overlay(patch) } { check_run(remote, ws, "check")? }
+        check_that(outcome.disposition == .Miss && outcome.timings.overlap_ms == 0, "normal path with a remote")?
+    }
+}
+
+test "vein_runtime bootstrap runs the compiler while the toolchain is being hashed" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-boot-overlap")?
+        defer std.test.TempDir.close_quiet(move t)
+        let ws = std.path.join(t.path(), "ws")
+        let tools = std.path.join(t.path(), "tools")
+        check_fixture(ws)?
+        let compiler = check_probe_compiler(tools)?
+        check_heavy_tool(tools)?
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        check_write(std.path.join(tools, "summary"), store.path("digest_cache/toolchain"))?
+        check_settle()
+        let cold = check_outcome(store, ws, compiler, "build")?
+        check_that(cold.disposition == .Miss && cold.note == "", "stored: ${cold.note}")?
+        check_that(check_read(std.path.join(tools, "overlap"))?.trim() == "during", "compiler saw the summary appear while it ran")?
+        check_that(check_generations(store)? == 1, "one generation")?
+    }
+}
+
+test "vein_runtime bootstrap reports the compiler time when hashing outlasts it" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-boot-time")?
+        defer std.test.TempDir.close_quiet(move t)
+        let ws = std.path.join(t.path(), "ws")
+        let tools = std.path.join(t.path(), "tools")
+        check_fixture(ws)?
+        let compiler = check_probe_compiler(tools)?
+        check_heavy_tool(tools)?
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        check_settle()
+        let cold = check_outcome(store, ws, compiler, "build")?
+        let spent = cold.timings
+        check_that(spent.compile_ms < spent.toolchain_ms, "compile=${spent.compile_ms} toolchain=${spent.toolchain_ms} overlap=${spent.overlap_ms}")?
+        check_that(spent.overlap_ms <= spent.compile_ms + 1, "only the shared time is overlap")?
+        check_that(spent.compile_ms + spent.toolchain_ms <= spent.total_ms, "phases fit in the total")?
+        check_that(check_stored_generation(store)?.duration_ms == spent.compile_ms, "stored duration is the compiler's")?
+    }
+}
+
+priv fn check_seal(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 0)?
+}
+
+test "vein_runtime bootstrap reaps the compiler and keeps its exit code when hashing fails" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-boot-fault")?
+        defer std.test.TempDir.close_quiet(move t)
+        let ws = std.path.join(t.path(), "ws")
+        let tools = std.path.join(t.path(), "tools")
+        check_fixture(ws)?
+        check_write(std.path.join(ws, "src/main.blood"), "BROKEN")?
+        let compiler = check_probe_compiler(tools)?
+        check_seal(std.path.join(tools, "blood-dev"))?
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let outcome = check_outcome(store, ws, compiler, "build")?
+        check_that(outcome.disposition == .Miss && outcome.exit_code == 7, "exit code is the compiler's")?
+        check_that(check_text(outcome.stderr.clone()) == "error: broken\n", "output is the compiler's")?
+        check_that(outcome.note.starts_with("not stored: cannot hash the toolchain"), outcome.note)?
+        let pid = std.num.parse_u64(check_read(std.path.join(tools, "pid"))?.trim())?
+        check_that(!vein_sys.pid_alive(pid.to_u32()), "compiler was reaped")?
+        check_that(check_generations(store)? == 0 && check_calls(tools) == 1, "ran once, stored nothing")?
+    }
+}
+
+test "vein_runtime bootstrap stores nothing when a tool changes between stamping and hashing" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-boot-swap")?
+        defer std.test.TempDir.close_quiet(move t)
+        let ws = std.path.join(t.path(), "ws")
+        let tools = std.path.join(t.path(), "tools")
+        check_fixture(ws)?
+        let compiler = check_probe_compiler(tools)?
+        check_heavy_tool(tools)?
+        check_write(std.path.join(tools, "developer/usr/bin/clang"), "clang one")?
+        check_write(std.path.join(tools, "swap"), "")?
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        check_settle()
+        let outcome = check_outcome(store, ws, compiler, "build")?
+        check_that(outcome.exit_code == 0 && outcome.note == "the toolchain changed while the compiler ran", outcome.note)?
+        check_that(check_generations(store)? == 0, "nothing stored")?
+    }
+}
+
+test "vein_runtime bootstrap returns a compile failure and stores nothing" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-boot-red")?
+        defer std.test.TempDir.close_quiet(move t)
+        let ws = std.path.join(t.path(), "ws")
+        let tools = std.path.join(t.path(), "tools")
+        check_fixture(ws)?
+        check_write(std.path.join(ws, "src/main.blood"), "BROKEN")?
+        let compiler = check_probe_compiler(tools)?
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let outcome = check_outcome(store, ws, compiler, "build")?
+        check_that(outcome.exit_code == 7 && outcome.note == "failure is not cached", outcome.note)?
+        check_that(check_generations(store)? == 0, "nothing stored")?
+    }
+}
+
+const RELEASE_SCRIPT: str = "sleep 2; rm \"$$1\""
+
+priv fn check_report_of(store: CasStore, ws: str, compiler: str, mode: str) -> str needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        let outcome: RunOutcome = provide { std.sys.Env.Overlay(check_patch(compiler)?) } {
+            let args: Vec<str> = ["check"]
+            if mode == "prewarm" { prewarm_once(args.view_of(), ws, store)? } else { run_blood(args.view_of(), ws, store)? }
+        }
+        "${outcome.disposition.name()} exit=${outcome.exit_code} note=${outcome.note}"
+    } catch {
+        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+        WatchError.NotCacheable { why } | WatchError.Refused { why } => why.clone(),
+        WatchError.Failed { detail } => detail.clone(),
+        std.Malformed { .. } => "bad environment",
+    }
+}
+
+priv fn check_end_process(pid: i32) needs { std.sys.ProcSys } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    let _ = std.sys.ProcSys.kill(pid, 9)
+    let _: Result<i32, std.os.Errno> = try std.sys.ProcSys.wait(pid, mut status, 0)
+}
+
+priv fn check_two_processes(mode: str, summary: str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, std.os.Errno, CheckFailed, DriverError } {
+    let t = std.test.TempDir.with_prefix("vein-race")?
+    defer std.test.TempDir.close_quiet(move t)
+    let ws = std.path.join(t.path(), "ws")
+    let tools = std.path.join(t.path(), "tools")
+    check_fixture(ws)?
+    let compiler = check_probe_compiler(tools)?
+    if summary == "never-saved" {
+        vein_sys.set_mtime(std.path.join(tools, "blood-dev"), vein_sys.now_unix().to_i64() + 3600)?
+    }
+    let store = CasStore.open(std.path.join(t.path(), "home"))?
+    check_settle()
+    let hold = std.path.join(tools, "hold")
+    check_write(hold, "")?
+    let said = std.path.join(t.path(), "first")
+    provide { std.sys.ProcSys, std.test.TrapChild } {
+        let pid = std.r#test.TrapChild.fork()?
+        if pid == 0 {
+            let _: Result<(), std.sys.IoError> = try check_write(said, check_report_of(store, ws, compiler, mode))
+            std.sys.ProcSys._exit(0)
+        }
+        defer check_end_process(pid)
+        check_that(check_appears(std.path.join(tools, "started"), 3000), "first compiler started")?
+        let release: Vec<str> = [hold.clone()]
+        let releaser = check_actor(RELEASE_SCRIPT, release.view_of())?
+        defer check_reap(move releaser)
+        let second = check_outcome(store, ws, compiler, "check")?
+        check_that(second.disposition == .Coalesced, "second is ${second.disposition.name()} ${second.note}")?
+        check_that(check_text(second.stdout.clone()) == "ok: check\n", "second replays the first")?
+        check_that(check_appears(said, 3000), "first process finished")?
+    }
+    check_that(check_read(said)? == "miss exit=0 note=", check_read(said)?)?
+    check_that(check_calls(tools) == 1 && check_generations(store)? == 1, "compiler ran ${check_calls(tools)} times")?
+}
+
+test "vein_runtime bootstrap runs the compiler once for two concurrent first builds" {
+    provide { std.os.Libc, std.sys.Host } {
+        check_two_processes("run", "never-saved")?
+    }
+}
+
+test "vein_runtime bootstrap coalesces a second build that already sees the summary" {
+    provide { std.os.Libc, std.sys.Host } {
+        check_two_processes("run", "saved")?
+    }
+}
+
+test "vein_runtime watch lets a user build coalesce with a pre-warm" {
+    provide { std.os.Libc, std.sys.Host } {
+        check_two_processes("prewarm", "saved")?
+    }
+}

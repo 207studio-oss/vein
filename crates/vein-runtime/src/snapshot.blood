@@ -166,3 +166,25 @@ pub fn WorkspaceSnapshot.take(mut index: DigestIndex, root: str, rules: WalkRule
     manifests.sort_by { a, b => a.path.cmp(b.path) }
     WorkspaceSnapshot { root: root.clone(), reads, sources, manifests, tree, files, marks }
 }
+
+priv fn stamp_tree(rules: WalkRules, dir: str, prefix: str, visit: (str, FileMark) -> ()) needs { std.sys.Fs } fails { std.sys.IoError, PathError } {
+    let listing = std.sys.Fs.list_lossless(dir)?
+    if !listing.invalid.is_empty() { fail PathError { path: dir.clone() } }
+    let names = [entry.name.clone() for entry in listing.entries]
+    names.sort()
+    for name in names {
+        if rules.names.contains(name) { continue }
+        let path = std.path.join(dir, name)
+        if rules.hidden.contains(path) || rules.untraced.contains(path) { continue }
+        let relative: str = if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
+        let meta = std.sys.Fs.lstat(path)?
+        if meta.kind is .Dir {
+            stamp_tree(rules, path, relative, visit)?
+            continue
+        }
+        let manifest = rules.workspace && is_manifest_name(name)
+        if rules.sources_only && !manifest && !is_source_name(name) && !(meta.kind is .Symlink && is_directory(path)) { continue }
+        let reached: Option<FileMark> = if meta.kind is .Symlink { follow_mark(path)? } else { .None }
+        visit(relative, reached ?? mark_of(meta))
+    }
+}

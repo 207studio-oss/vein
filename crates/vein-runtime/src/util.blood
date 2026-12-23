@@ -42,6 +42,10 @@ priv fn read_chunk(fd: std.os.Fd, at: u64, mut into: std.bytes.Bytes) -> u64 nee
 }
 
 priv fn hash_file(path: str) -> vein_core.Digest needs { std.sys.Fs } fails { std.sys.IoError } {
+    hash_chunks(path) { => }?
+}
+
+priv fn hash_chunks(path: str, after_chunk: () -> ()) -> vein_core.Digest needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Read)?
     defer std.sys.close_quiet(move fd)
     let hasher = std.hash.Blake3.new()
@@ -50,6 +54,7 @@ priv fn hash_file(path: str) -> vein_core.Digest needs { std.sys.Fs } fails { st
         let got = read_chunk(fd, at, mut chunk)?
         if got == 0 { break }
         hasher.update(chunk.view_of())
+        after_chunk()
         continue(at + got)
     }
     vein_core.Digest.from_bytes(hasher.finish())

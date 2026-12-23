@@ -69,11 +69,22 @@ priv fn check_actor(script: str, args: [str]) -> std.sys.IoChild needs { std.sys
     })?
 }
 
+priv fn check_take_ordinary_path(store: CasStore) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(store.path("generations/seed"))?
+}
+
 priv fn check_change_during_compile(change: str, expected: str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, CheckFailed } {
+    for ordinary in [false, true] {
+        check_change_on_path(change, expected, ordinary)?
+    }
+}
+
+priv fn check_change_on_path(change: str, expected: str, ordinary: bool) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, CheckFailed } {
     let t = std.test.TempDir.with_prefix("vein-during")?
     defer std.test.TempDir.close_quiet(move t)
     let home = std.path.join(t.path(), "home")
     let store = check_store(home)?
+    if ordinary { check_take_ordinary_path(store)? }
     let outer = std.path.join(t.path(), "outer")
     let ws = std.path.join(outer, "ws")
     let tools = std.path.join(t.path(), "tools")
@@ -194,33 +205,40 @@ priv fn check_intruder(args: [str]) -> std.sys.IoChild needs { std.sys.Process }
     })?
 }
 
+priv fn check_output_lock_held(ordinary: bool) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, CheckFailed } {
+    let t = std.test.TempDir.with_prefix("vein-same-output")?
+    defer std.test.TempDir.close_quiet(move t)
+    let home = std.path.join(t.path(), "home")
+    let store = check_store(home)?
+    if ordinary { check_take_ordinary_path(store)? }
+    let ws = std.path.join(t.path(), "ws")
+    let tools = std.path.join(t.path(), "tools")
+    check_fixture(ws)?
+    let compiler = check_compiler(tools)?
+    let hold = std.path.join(tools, "hold")
+    check_write(hold, "")?
+    let out = std.path.join(std.sys.Fs.resolve(ws)?, "out")
+    let lock = output_lock_path(store, output_keys([out.clone()])[0])
+    let seen = std.path.join(t.path(), "seen")
+    let first: str = {
+        let other = check_intruder([lock.clone(), std.path.join(tools, "started-dev"), hold.clone(), out.clone(), seen.clone()])?
+        defer check_reap(move other)
+        check_fake(home, ws, compiler, "build -o out", "60000")
+    }
+    check_that(check_read(seen)? == "held", "the output was unlocked during the compile")?
+    check_that(first.starts_with("miss exit=0"), first)?
+    check_that(check_fake(home, ws, compiler, "build --release -o out", "60000").starts_with("miss exit=0"), "release builds")?
+    check_that(store.usage()?.generations.count == 2, "two generations")?
+    check_that(check_stored_bytes(store, "dev")? == 1 && check_stored_bytes(store, "release")? == 1, "each stored its own bytes")?
+    check_that(check_fake(home, ws, compiler, "build -o out", "60000").starts_with("hit exit=0"), "first replays")?
+    check_that(check_read(out)? == "built with dev\n", "first bytes restored")?
+}
+
 test "vein_runtime output lock is held from spawn through ingest" {
     provide { std.os.Libc, std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("vein-same-output")?
-        defer std.test.TempDir.close_quiet(move t)
-        let home = std.path.join(t.path(), "home")
-        let store = check_store(home)?
-        let ws = std.path.join(t.path(), "ws")
-        let tools = std.path.join(t.path(), "tools")
-        check_fixture(ws)?
-        let compiler = check_compiler(tools)?
-        let hold = std.path.join(tools, "hold")
-        check_write(hold, "")?
-        let out = std.path.join(std.sys.Fs.resolve(ws)?, "out")
-        let lock = output_lock_path(store, output_keys([out.clone()])[0])
-        let seen = std.path.join(t.path(), "seen")
-        let first: str = {
-            let other = check_intruder([lock.clone(), std.path.join(tools, "started-dev"), hold.clone(), out.clone(), seen.clone()])?
-            defer check_reap(move other)
-            check_fake(home, ws, compiler, "build -o out", "60000")
+        for ordinary in [false, true] {
+            check_output_lock_held(ordinary)?
         }
-        check_that(check_read(seen)? == "held", "the output was unlocked during the compile")?
-        check_that(first.starts_with("miss exit=0"), first)?
-        check_that(check_fake(home, ws, compiler, "build --release -o out", "60000").starts_with("miss exit=0"), "release builds")?
-        check_that(store.usage()?.generations.count == 2, "two generations")?
-        check_that(check_stored_bytes(store, "dev")? == 1 && check_stored_bytes(store, "release")? == 1, "each stored its own bytes")?
-        check_that(check_fake(home, ws, compiler, "build -o out", "60000").starts_with("hit exit=0"), "first replays")?
-        check_that(check_read(out)? == "built with dev\n", "first bytes restored")?
     }
 }
 

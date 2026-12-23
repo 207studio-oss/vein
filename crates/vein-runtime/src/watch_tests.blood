@@ -1,0 +1,155 @@
+namespace vein_runtime
+
+struct Sandbox {
+    ws: str
+    tools: str
+    compiler: str
+    source: str
+}
+
+priv fn check_sandbox(root: str) -> Sandbox needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ws = std.path.join(root, "ws")
+    let tools = std.path.join(root, "tools")
+    check_fixture(ws)?
+    let compiler = check_probe_compiler(tools)?
+    Sandbox { ws: ws.clone(), tools: tools.clone(), compiler, source: std.path.join(ws, "src/main.blood") }
+}
+
+priv fn check_put(path: str, text: str) needs { std.sys.Fs } {
+    let _: Result<(), std.sys.IoError> = try check_write(path, text)
+}
+
+priv fn check_drop(path: str) needs { std.sys.Fs } {
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(path)
+}
+
+priv fn check_line(report: WatchReport) -> str {
+    match report.outcome {
+        .Some(outcome) => "${outcome.disposition.name()} ${outcome.exit_code}",
+        .None => report.refusal.clone(),
+    }
+}
+
+priv fn check_watch(on: Sandbox, store: CasStore, command: str, cycles: u64, seen: WatchReport -> ()) -> WatchSummary needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { WatchError, std.Malformed } {
+    provide { std.sys.Env.Overlay(check_patch(on.compiler)?) } {
+        let args = command.split(" ")
+        watch_workspace(args.view_of(), on.ws, store, 30, cycles, seen)?
+    }
+}
+
+test "vein_runtime watch pre-warms so that the next build hits" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-prewarm")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_sandbox(t.path())?
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let patch = check_patch(on.compiler)?
+        let warmed = provide { std.sys.Env.Overlay(patch) } {
+            let args: Vec<str> = ["build"]
+            prewarm_once(args.view_of(), on.ws, store)?
+        }
+        check_that(warmed.disposition == .Miss && warmed.exit_code == 0 && warmed.note == "", "pre-warm stores")?
+        let built = check_outcome(store, on.ws, on.compiler, "build")?
+        check_that(built.disposition == .Hit && check_calls(on.tools) == 1, "the build hits")?
+    }
+}
+
+test "vein_runtime watch runs once per settled edit and never without one" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-watch-edit")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_sandbox(t.path())?
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+
+        let quiet: Vec<str> = []
+        let idle = check_watch(on, store, "build", 25) { report => quiet.push(check_line(report)) }?
+        check_that(idle.cycles == 25 && idle.runs == 1 && quiet == ["miss 0"] && check_calls(on.tools) == 1, "no edit, only the first run")?
+
+        let seen: Vec<str> = []
+        let edited = check_watch(on, store, "build", 40) { report =>
+            seen.push(check_line(report))
+            if seen.len() == 1 { check_put(on.source, "namespace tiny\n\npub fn main() -> u8 { 1 }\n") }
+        }?
+        check_that(edited.runs == 2 && seen == ["hit 0", "miss 0"] && check_calls(on.tools) == 2, std.text.join(seen, ","))?
+    }
+}
+
+test "vein_runtime watch tries a failing source once until it changes" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-watch-red")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_sandbox(t.path())?
+        check_write(on.source, "BROKEN")?
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+
+        let seen: Vec<str> = []
+        let stuck = check_watch(on, store, "build", 25) { report => seen.push(check_line(report)) }?
+        check_that(stuck.runs == 1 && seen == ["miss 7"] && check_calls(on.tools) == 1, std.text.join(seen, ","))?
+
+        let fixed: Vec<str> = []
+        let _ = check_watch(on, store, "build", 40) { report =>
+            fixed.push(check_line(report))
+            if fixed.len() == 1 { check_put(on.source, FIXTURE_MAIN) }
+        }?
+        check_that(fixed == ["miss 7", "miss 0"] && check_calls(on.tools) == 3, std.text.join(fixed, ","))?
+    }
+}
+
+test "vein_runtime watch runs again after sources change during a run" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-watch-during")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_sandbox(t.path())?
+        check_write(std.path.join(on.tools, "mutate"), "")?
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let seen: Vec<str> = []
+        let summary = check_watch(on, store, "build", 40) { report =>
+            seen.push(if report.outcome is .Some(outcome) { outcome.note.clone() } else { report.refusal.clone() })
+        }?
+        check_that(summary.runs == 2 && seen == ["inputs changed while the compiler ran", ""], std.text.join(seen, ","))?
+    }
+}
+
+test "vein_runtime watch survives deleted and half-written files" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-watch-gone")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_sandbox(t.path())?
+        let manifest = std.path.join(on.ws, "package.blood")
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let seen: Vec<str> = []
+        let summary = check_watch(on, store, "build", 80) { report =>
+            seen.push(check_line(report))
+            if seen.len() == 1 { check_drop(manifest) }
+            if seen.len() == 2 {
+                check_put(manifest, FIXTURE_MANIFEST)
+                check_put(on.source, "BROKEN")
+            }
+            if seen.len() == 3 { check_drop(on.source) }
+            if seen.len() == 4 { check_put(on.source, "namespace tiny\n\npub fn main() -> u8 { 2 }\n") }
+        }?
+        check_that(summary.cycles == 80 && summary.runs == 5, std.text.join(seen, ","))?
+        check_that(seen[0] == "miss 0" && seen[1].starts_with("pre-warm refused: ") && seen[2] == "miss 7" && seen[4] == "miss 0", std.text.join(seen, ","))?
+    }
+}
+
+test "vein_runtime watch refuses what it cannot cache" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-watch-refuse")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_sandbox(t.path())?
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let refusals: Vec<str> = []
+        for command in ["run", "build --wat"] {
+            try {
+                let _ = check_watch(on, store, command, 3) { _report => refusals.push("ran") }?
+            } catch {
+                WatchError.NotCacheable { why } => refusals.push(why.clone()),
+                WatchError.Refused { why } => refusals.push(why.clone()),
+                WatchError.Failed { detail } => refusals.push(detail.clone()),
+                std.Malformed { .. } => refusals.push("malformed"),
+            }
+        }
+        check_that(refusals == ["not a cacheable subcommand", "unsupported flag: --wat"] && check_calls(on.tools) == 0, std.text.join(refusals, ","))?
+    }
+}

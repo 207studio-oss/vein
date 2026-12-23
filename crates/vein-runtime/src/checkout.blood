@@ -9,6 +9,7 @@ pub struct Declined {
     pub why: str
 }
 
+priv const ANCESTOR_FILES: str = "blood-lint.json workspace.blood package.blood package.lock"
 priv const UNBOUNDED_LINK_FIELDS: str = "c_sources: include_dirs: lib_dirs: ld_flags: c_flags: libs: frameworks:"
 
 priv fn has_file(dir: str, name: str) -> bool needs { std.sys.Fs } {
@@ -43,7 +44,7 @@ priv fn ancestor_inputs(mut index: DigestIndex, root: str, mut into: Vec<vein_co
     loop (dir: str = root.clone(), depth: u64 = 1) {
         let up = parent_of(dir)
         if up == dir || up == "." { break }
-        for name in ["blood-lint.json", "workspace.blood", "package.blood", "package.lock"] {
+        for name in ANCESTOR_FILES.split(" ") {
             let path = std.path.join(up, name)
             if path_exists(path) {
                 let input = "@ancestor/$depth/$name"

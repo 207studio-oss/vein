@@ -25,6 +25,7 @@ pub struct Timings {
     pub inputs_ms: u64 = 0
     pub admit_ms: u64 = 0
     pub publish_ms: u64 = 0
+    pub overlap_ms: u64 = 0
 }
 
 pub struct RunOutcome {
@@ -186,57 +187,95 @@ priv fn invocation_copy(found: Invocation) -> Invocation {
     }
 }
 
-priv fn prepare(job: Job, invocation: Invocation, mut index: DigestIndex, mut timings: Timings) -> Prepared needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Declined } {
-    let checkout = job.checkout
-    let here = working_dir(checkout)
+struct Gathered {
+    snapshot: WorkspaceSnapshot
+    ancestors: Vec<str>
+    env: Vec<vein_core.EnvInput>
+    tokens: Vec<vein_core.ArgToken>
+    family: str
+    excluded_paths: Vec<str>
+}
+
+struct Identity {
+    unit: vein_core.UnitId
+    session_unit: vein_core.UnitId
+    probe: vein_core.ProbeId
+}
+
+priv fn exclusion_paths(job: Job, invocation: Invocation) -> Vec<str> fails { Declined } {
+    let here = working_dir(job.checkout)
     let excluded_paths: Vec<str> = [job.store.root()]
     for named in [invocation.output.clone(), invocation.header.clone()] {
         if named is .Some(value) {
-            let target = output_path(checkout.root, here, value)?
+            let target = output_path(job.checkout.root, here, value)?
             excluded_paths.push(target)
         }
     }
+    excluded_paths
+}
+
+priv fn gather_facts(job: Job, invocation: Invocation, excluded_paths: Vec<str>, mut index: DigestIndex) -> Gathered needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Declined, std.sys.IoError, PathError } {
+    let checkout = job.checkout
+    let here = working_dir(checkout)
+    let rules = walk_rules(job.store, checkout, invocation.kind, excluded_paths)
+    let snapshot = try {
+        WorkspaceSnapshot.take(mut index, checkout.root, rules)?
+    } catch {
+        std.sys.IoError { .. } => fail Declined { why: "cannot trace inputs" },
+        PathError { .. } => fail Declined { why: "cannot trace inputs" },
+    }
+    refuse_outside_operands(checkout.root, here, job.args.view_of())?
+    refuse_manifests(checkout.root, snapshot.manifests, job.compiler)?
+    let family = package_family(snapshot.manifests)
+    let env = compile_env()
+    let ancestors: Vec<str> = []
+    ancestor_inputs(mut index, checkout.root, mut env, mut ancestors)?
+    let tokens = key_tokens(checkout, job.args.view_of())
+    if invocation.kind == .Test { tokens.push(.Literal(TEST_REPLAY_RULE)) }
+    Gathered { snapshot, ancestors, env, tokens, family, excluded_paths: [p.clone() for p in excluded_paths] }
+}
+
+priv fn identify(checkout: Checkout, invocation: Invocation, family: str, env: Vec<vein_core.EnvInput>, tokens: Vec<vein_core.ArgToken>, toolchain: vein_core.Digest) -> Identity {
+    let unit = vein_core.UnitSpec {
+        package: "$family@${checkout.cwd_rel}",
+        kind: invocation.kind,
+        emit: invocation.emit,
+        entry: invocation.entry.clone(),
+        target: invocation.target.clone(),
+        toolchain,
+    }.id()
+    let session_unit = vein_core.UnitSpec {
+        package: family.clone(),
+        kind: .Build,
+        emit: .None,
+        entry: "",
+        target: "session",
+        toolchain,
+    }.id()
+    let args: Vec<vein_core.ArgToken> = [t.clone() for t in tokens]
+    let inputs: Vec<vein_core.EnvInput> = [e.clone() for e in env]
+    let probe = vein_core.ProbeSpec { unit, args, env: inputs, toolchain }.id()
+    Identity { unit, session_unit, probe }
+}
+
+priv fn assemble(checkout: Checkout, invocation: Invocation, identity: Identity, move gathered: Gathered, move toolchain: ToolchainState) -> Prepared {
+    let Gathered { snapshot, ancestors, env: _, tokens: _, family: _, excluded_paths } = move gathered
+    let held = Checkout { root: checkout.root.clone(), cwd_rel: checkout.cwd_rel.clone() }
+    let evidence = Evidence { toolchain, snapshot, ancestors }
+    Prepared { invocation: invocation_copy(invocation), checkout: held, unit: identity.unit, session_unit: identity.session_unit, probe: identity.probe, excluded_paths, evidence }
+}
+
+priv fn prepare(job: Job, invocation: Invocation, mut index: DigestIndex, mut timings: Timings) -> Prepared needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Declined } {
+    let excluded_paths = exclusion_paths(job, invocation)?
     try {
         let hashing = std.sys.Clock.now()
         let toolchain = measure_toolchain(job.store.digest_cache(), job.compiler)?
         timings.toolchain_ms += elapsed_ms(hashing)
         let walking = std.sys.Clock.now()
-        let rules = walk_rules(job.store, checkout, invocation.kind, excluded_paths)
-        let snapshot = try {
-            WorkspaceSnapshot.take(mut index, checkout.root, rules)?
-        } catch {
-            std.sys.IoError { .. } => fail Declined { why: "cannot trace inputs" },
-            PathError { .. } => fail Declined { why: "cannot trace inputs" },
-        }
-        refuse_outside_operands(checkout.root, here, job.args.view_of())?
-        refuse_manifests(checkout.root, snapshot.manifests, job.compiler)?
-        let family = package_family(snapshot.manifests)
-        let unit = vein_core.UnitSpec {
-            package: "$family@${checkout.cwd_rel}",
-            kind: invocation.kind,
-            emit: invocation.emit,
-            entry: invocation.entry.clone(),
-            target: invocation.target.clone(),
-            toolchain: toolchain.digest,
-        }.id()
-        let session_unit = vein_core.UnitSpec {
-            package: family,
-            kind: .Build,
-            emit: .None,
-            entry: "",
-            target: "session",
-            toolchain: toolchain.digest,
-        }.id()
-        let env = compile_env()
-        let ancestors: Vec<str> = []
-        ancestor_inputs(mut index, checkout.root, mut env, mut ancestors)?
-        let tokens = key_tokens(checkout, job.args.view_of())
-        if invocation.kind == .Test { tokens.push(.Literal(TEST_REPLAY_RULE)) }
-        let probe = vein_core.ProbeSpec { unit, args: tokens, env, toolchain: toolchain.digest }.id()
+        let gathered = gather_facts(job, invocation, excluded_paths, mut index)?
+        let identity = identify(job.checkout, invocation, gathered.family, gathered.env, gathered.tokens, toolchain.digest)
         timings.inputs_ms += elapsed_ms(walking)
-        let held = Checkout { root: checkout.root.clone(), cwd_rel: checkout.cwd_rel.clone() }
-        let evidence = Evidence { toolchain, snapshot, ancestors }
-        Prepared { invocation: invocation_copy(invocation), checkout: held, unit, session_unit, probe, excluded_paths, evidence }
+        assemble(job.checkout, invocation, identity, move gathered, move toolchain)
     } catch {
         Declined { why } => fail Declined { why: why.clone() },
         std.sys.IoError { kind, path } => fail Declined { why: "${std.sys.IoKind.message(kind)}: $path" },
@@ -642,8 +681,8 @@ struct Admitted {
     waited: bool
 }
 
-priv fn admit(store: CasStore, prepared: Prepared) -> Admitted needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let request = vein_core.AdmissionRequest {
+priv fn admission_request(store: CasStore, prepared: Prepared) -> vein_core.AdmissionRequest needs { std.sys.Fs } {
+    vein_core.AdmissionRequest {
         unit: prepared.unit,
         family: prepared.checkout.cwd_rel.clone(),
         phase: .Back,
@@ -651,6 +690,10 @@ priv fn admit(store: CasStore, prepared: Prepared) -> Admitted needs { std.os.Li
         cpu_slots: 1,
         priority: false,
     }
+}
+
+priv fn admit(store: CasStore, prepared: Prepared) -> Admitted needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let request = admission_request(store, prepared)
     try {
         let (guard, admission) = LeaseTable.open(store).admit(request, ADMISSION_TIMEOUT_MS) { live_host_budget(host_cpu_slots()) }?
         Admitted { guard: .Some(guard), waited: admission.oversized.is_some() }
@@ -794,11 +837,12 @@ priv fn settled_lookup(job: Job, mut prepared: Prepared, mut locks: OutputLocks,
     }
 }
 
-priv fn serve_or_execute(job: Job, mut prepared: Prepared, mut index: DigestIndex, mut timings: Timings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, Declined } {
+priv fn serve_or_execute(job: Job, mut prepared: Prepared, followed_first: bool, mut index: DigestIndex, mut timings: Timings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, Declined } {
     {
         let early = OutputLocks.none()
         defer OutputLocks.release(move early)
-        if settled_lookup(job, mut prepared, mut early, mut index, mut timings)? is .Some(found) { return replayed_outcome(found, .Hit) }
+        let first: Disposition = if followed_first { .Coalesced } else { .Hit }
+        if settled_lookup(job, mut prepared, mut early, mut index, mut timings)? is .Some(found) { return replayed_outcome(found, first) }
     }
     let flight = join_or_none(job.store, prepared.probe)
     let waited = followed(flight)
@@ -806,7 +850,7 @@ priv fn serve_or_execute(job: Job, mut prepared: Prepared, mut index: DigestInde
     if waited { prepared = prepare(job, prepared.invocation, mut index, mut timings)? }
     let locks = OutputLocks.none()
     defer OutputLocks.release(move locks)
-    let reused: Disposition = if waited { .Coalesced } else { .Hit }
+    let reused: Disposition = if waited || followed_first { .Coalesced } else { .Hit }
     if settled_lookup(job, mut prepared, mut locks, mut index, mut timings)? is .Some(found) {
         return replayed_outcome(found, reused)
     }
@@ -830,6 +874,215 @@ priv fn serve_or_execute(job: Job, mut prepared: Prepared, mut index: DigestInde
     execute_miss(job, mut prepared, locks, locked, mut index, mut remote, mut timings)?
 }
 
+priv fn no_generations(store: CasStore) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.list(store.path("generations"))?.is_empty()
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn bootstrap_possible(store: CasStore) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if !no_generations(store) { return false }
+    let remote = configured_remote()
+    remote.config.is_none() && remote.note.is_empty()
+}
+
+enum Bootstrapped {
+    Ran(RunOutcome)
+    Ordinary(bool)
+}
+
+struct KeyFacts {
+    env: Vec<vein_core.EnvInput>
+    tokens: Vec<vein_core.ArgToken>
+    family: str
+}
+
+struct Cold {
+    key: KeyFacts
+    stamps: Vec<str>
+    stamped_ms: u64
+}
+
+priv fn cold_stamps(job: Job) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Env } {
+    try {
+        let stamp = stamp_toolchain(job.store.digest_cache(), job.compiler)?
+        if stamp.known { .None } else { .Some(stamp.marks.clone()) }
+    } catch {
+        std.sys.IoError { .. } => .None,
+        PathError { .. } => .None,
+    }
+}
+
+priv fn cold_facts(job: Job, invocation: Invocation, mut index: DigestIndex) -> Gathered needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Declined } {
+    let excluded_paths = exclusion_paths(job, invocation)?
+    try {
+        gather_facts(job, invocation, excluded_paths, mut index)?
+    } catch {
+        Declined { why } => fail Declined { why: why.clone() },
+        std.sys.IoError { kind, path } => fail Declined { why: "${std.sys.IoKind.message(kind)}: $path" },
+        PathError { path } => fail Declined { why: "unsupported file in inputs: $path" },
+    }
+}
+
+priv fn unmeasured(digest: vein_core.Digest) -> ToolchainState {
+    ToolchainState { digest, marks: [], entries: 0, rehashed: 0, saved: false }
+}
+
+priv fn try_flight(store: CasStore, probe: vein_core.ProbeId) -> Option<Flight> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try {
+        Option.Some(store.join_flight(probe, 0)?)
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => Option<Flight>.None,
+    }
+}
+
+priv fn solo_lease(store: CasStore, prepared: Prepared) -> Option<LeaseGuard> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let request = admission_request(store, prepared)
+    try {
+        match LeaseTable.open(store).try_admit_solo(request)? {
+            .Acquired(guard, _) => Option<LeaseGuard>.Some(guard),
+            .Contended => Option<LeaseGuard>.None,
+        }
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => Option<LeaseGuard>.None,
+    }
+}
+
+priv fn bootstrap(job: Job, invocation: Invocation, mut index: DigestIndex) -> Bootstrapped needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError, Declined } {
+    let stamping = std.sys.Clock.now()
+    let .Some(stamps) = cold_stamps(job) else { return .Ordinary(false) }
+    let stamped_ms = elapsed_ms(stamping)
+    let walking = std.sys.Clock.now()
+    let facts = cold_facts(job, invocation, mut index)?
+    let provisional = digest_of_text(std.text.join(stamps, "\n"))
+    let stand_in = identify(job.checkout, invocation, facts.family, facts.env, facts.tokens, provisional)
+    let env: Vec<vein_core.EnvInput> = [e.clone() for e in facts.env]
+    let tokens: Vec<vein_core.ArgToken> = [t.clone() for t in facts.tokens]
+    let cold = Cold { key: KeyFacts { env, tokens, family: facts.family.clone() }, stamps, stamped_ms }
+    let inputs_ms = elapsed_ms(walking)
+    let flight = join_or_none(job.store, stand_in.probe)
+    if followed(flight) {
+        release_flight(move flight)
+        return .Ordinary(true)
+    }
+    if flight.is_none() || !no_generations(job.store) {
+        release_flight(move flight)
+        return .Ordinary(false)
+    }
+    defer release_flight(move flight)
+    let prepared = assemble(job.checkout, invocation, stand_in, move facts, unmeasured(provisional))
+    let locks = OutputLocks.none()
+    defer OutputLocks.release(move locks)
+    let locked = match planned_outputs(prepared) {
+        .None => false,
+        .Some(planned) => match locks.ensure(job.store, planned, output_timeout_ms()) {
+            .Ready => true,
+            .Waited => return .Ordinary(true),
+            .TimedOut => return .Ordinary(false),
+        },
+    }
+    let admitting = std.sys.Clock.now()
+    let lease = solo_lease(job.store, prepared)
+    if lease.is_none() {
+        release_admission(move lease)
+        return .Ordinary(false)
+    }
+    let timings = Timings { admit_ms: elapsed_ms(admitting), inputs_ms }
+    let running = start_compile(compiler_command(job.compiler, job.args.view_of(), job.cwd), move lease)?
+    .Ran(overlap_miss(job, mut prepared, move cold, move running, locks, locked, mut index, mut timings)?)
+}
+
+struct Hashed {
+    toolchain: Option<ToolchainState>
+    fault: str
+}
+
+priv fn hash_beside(job: Job, mut watch: ChildWatch) -> Hashed needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    try {
+        Hashed { toolchain: .Some(measure_toolchain_while(job.store.digest_cache(), job.compiler, mut watch)?), fault: "" }
+    } catch {
+        std.sys.IoError { kind, path } => Hashed { toolchain: .None, fault: "not stored: cannot hash the toolchain: ${std.sys.IoKind.message(kind)}: $path" },
+        PathError { path } => Hashed { toolchain: .None, fault: "not stored: cannot hash the toolchain: unsupported file $path" },
+    }
+}
+
+priv fn overlap_miss(job: Job, mut prepared: Prepared, move cold: Cold, move running: Compiling, locks: OutputLocks, locked: bool, mut index: DigestIndex, mut timings: Timings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+    let started_ns = running.command.started_ns()
+    let watch = ChildWatch { pid: running.command.pid() }
+    let hashing_ns = std.sys.Clock.now()
+    let hashed = hash_beside(job, mut watch)
+    let hashed_ns = std.sys.Clock.now()
+    let Cold { key, stamps, stamped_ms } = move cold
+    let Hashed { toolchain, fault } = move hashed
+    let flight = claim_identity(job, mut prepared, move key, move toolchain)
+    defer release_flight(move flight)
+    let out = finish_compile(move running, mut timings)?
+    let ended_ns: u64 = if watch.ended_ns == 0 { std.sys.Clock.now() } else { watch.ended_ns }
+    if watch.ended_ns != 0 {
+        timings.compile_ms = (watch.ended_ns - started_ns) / 1_000_000
+        out.duration_ms = timings.compile_ms
+    }
+    let shared_until = if ended_ns < hashed_ns { ended_ns } else { hashed_ns }
+    let shared_ns: u64 = if shared_until > hashing_ns { shared_until - hashing_ns } else { 0 }
+    timings.overlap_ms = shared_ns / 1_000_000
+    timings.toolchain_ms = stamped_ms + (hashed_ns - hashing_ns - shared_ns) / 1_000_000
+    let publishing = std.sys.Clock.now()
+    let identified = !prepared.evidence.toolchain.marks.is_empty()
+    let recorded = if !identified {
+        unrecorded(fault)
+    } else if cold_marks(job) != .Some(stamps) {
+        unrecorded("the toolchain changed while the compiler ran")
+    } else {
+        record_miss(job, prepared, out, locks, locked, mut index)
+    }
+    if identified && out.max_rss_bytes is .Some(peak) {
+        let _: Result<(), StoreError> = try RssStore.open(job.store).record(rss_key(prepared), peak)
+    }
+    timings.publish_ms = elapsed_ms(publishing)
+    let snapshotting = std.sys.Clock.now()
+    if identified && out.exit_code == 0 && snapshot_due(fork_policy(), out.duration_ms) { snapshot_quietly(job.store, prepared, prepared.evidence.snapshot.sources) }
+    timings.snapshot_ms = elapsed_ms(snapshotting)
+    let done = Timings {
+        compile_ms: timings.compile_ms,
+        snapshot_ms: timings.snapshot_ms,
+        toolchain_ms: timings.toolchain_ms,
+        inputs_ms: timings.inputs_ms,
+        admit_ms: timings.admit_ms,
+        publish_ms: timings.publish_ms,
+        overlap_ms: timings.overlap_ms,
+    }
+    RunOutcome {
+        exit_code: out.exit_code,
+        stdout: out.stdout.clone(),
+        stderr: out.stderr.clone(),
+        disposition: .Miss,
+        timings: done,
+        note: recorded.note.clone(),
+    }
+}
+
+priv fn claim_identity(job: Job, mut prepared: Prepared, move key: KeyFacts, move toolchain: Option<ToolchainState>) -> Option<Flight> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let KeyFacts { env, tokens, family } = move key
+    let .Some(measured) = toolchain else { return .None }
+    let identity = identify(job.checkout, prepared.invocation, family, env, tokens, measured.digest)
+    prepared.unit = identity.unit
+    prepared.session_unit = identity.session_unit
+    prepared.probe = identity.probe
+    prepared.evidence.toolchain = measured
+    try_flight(job.store, prepared.probe)
+}
+
+priv fn cold_marks(job: Job) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Env } {
+    try {
+        .Some(stamp_toolchain(job.store.digest_cache(), job.compiler)?.marks.clone())
+    } catch {
+        std.sys.IoError { .. } => .None,
+        PathError { .. } => .None,
+    }
+}
+
 priv fn release_lease(move lease: Option<StoreLease>) needs { std.sys.Fs } {
     match move lease {
         .Some(held) => StoreLease.release(move held),
@@ -844,19 +1097,25 @@ priv fn open_checkout(cwd: str) -> Checkout needs { std.sys.Fs, std.sys.Env } fa
 
 priv fn cached_run(job: Job, invocation: Invocation, mut timings: Timings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, Declined } {
     let index = DigestIndex.load(job.store.digest_cache(), "index", job.checkout.root)
+    let followed_first = false
+    if bootstrap_possible(job.store) {
+        match bootstrap(job, invocation, mut index)? {
+            .Ran(outcome) => {
+                index.save()
+                return move outcome
+            }
+            .Ordinary(waited) => followed_first = waited,
+        }
+    }
     let prepared = prepare(job, invocation, mut index, mut timings)?
-    let outcome = serve_or_execute(job, mut prepared, mut index, mut timings)?
+    let outcome = serve_or_execute(job, mut prepared, followed_first, mut index, mut timings)?
     index.save()
     outcome.timings.toolchain_ms = timings.toolchain_ms
     outcome.timings.inputs_ms = timings.inputs_ms
     outcome
 }
 
-priv fn dispatch(args: [str], cwd: str, store: CasStore, compiler: Compiler) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
-    let invocation = match classify(args) {
-        .Bypass(why) => return bypass(compiler, args, cwd, why)?,
-        .Cacheable(found) => found,
-    }
+priv fn cached_dispatch(invocation: Invocation, args: [str], cwd: str, store: CasStore, compiler: Compiler) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, Declined } {
     let lease = try {
         Option.Some(store.lease_build()?)
     } catch {
@@ -864,14 +1123,22 @@ priv fn dispatch(args: [str], cwd: str, store: CasStore, compiler: Compiler) -> 
     }
     if lease.is_none() {
         release_lease(move lease)
-        return bypass(compiler, args, cwd, "store lease unavailable")?
+        fail Declined { why: "store lease unavailable" }
     }
     defer release_lease(move lease)
+    let checkout = open_checkout(cwd)?
+    let job = Job { store: store.duplicate(), compiler: Compiler { path: compiler.path.clone() }, args: [a.clone() for a in args], cwd: cwd.clone(), checkout }
+    let timings = Timings {}
+    cached_run(job, invocation, mut timings)?
+}
+
+priv fn dispatch(args: [str], cwd: str, store: CasStore, compiler: Compiler) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
+    let invocation = match classify(args) {
+        .Bypass(why) => return bypass(compiler, args, cwd, why)?,
+        .Cacheable(found) => found,
+    }
     try {
-        let checkout = open_checkout(cwd)?
-        let job = Job { store: store.duplicate(), compiler: Compiler { path: compiler.path.clone() }, args: [a.clone() for a in args], cwd: cwd.clone(), checkout }
-        let timings = Timings {}
-        cached_run(job, invocation, mut timings)?
+        cached_dispatch(invocation, args, cwd, store, compiler)?
     } catch {
         Declined { why } => bypass(compiler, args, cwd, why)?,
         _ => ?,
@@ -881,8 +1148,13 @@ priv fn dispatch(args: [str], cwd: str, store: CasStore, compiler: Compiler) -> 
 priv fn log_line(outcome: RunOutcome) -> str {
     let fork: str = if outcome.forked { " forked" } else { "" }
     let t = outcome.timings
-    let line = "vein: ${outcome.disposition.name()}$fork total=${t.total_ms}ms toolchain=${t.toolchain_ms}ms inputs=${t.inputs_ms}ms admit=${t.admit_ms}ms compile=${t.compile_ms}ms publish=${t.publish_ms}ms hydrate=${t.hydrate_ms}ms snapshot=${t.snapshot_ms}ms exit=${outcome.exit_code}"
+    let line = "vein: ${outcome.disposition.name()}$fork total=${t.total_ms}ms toolchain=${t.toolchain_ms}ms inputs=${t.inputs_ms}ms admit=${t.admit_ms}ms compile=${t.compile_ms}ms publish=${t.publish_ms}ms hydrate=${t.hydrate_ms}ms snapshot=${t.snapshot_ms}ms overlap=${t.overlap_ms}ms exit=${outcome.exit_code}"
     if outcome.note.is_empty() { line } else { "$line (${outcome.note})" }
+}
+
+priv fn report_timed(mut outcome: RunOutcome, started: u64) needs { std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    outcome.timings.total_ms = elapsed_ms(started)
+    if std.sys.Env.var("VEIN_LOG") == .Some("1") { std.sys.Stdio.eprintln(log_line(outcome)) }
 }
 
 pub fn run_uncached(args: [str], cwd: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
@@ -893,7 +1165,6 @@ pub fn run_blood(args: [str], cwd: str, store: CasStore) -> RunOutcome needs { s
     let started = std.sys.Clock.now()
     let compiler = Compiler.locate()?
     let outcome = dispatch(args, cwd, store, compiler)?
-    outcome.timings.total_ms = elapsed_ms(started)
-    if std.sys.Env.var("VEIN_LOG") == .Some("1") { std.sys.Stdio.eprintln(log_line(outcome)) }
+    report_timed(mut outcome, started)
     outcome
 }

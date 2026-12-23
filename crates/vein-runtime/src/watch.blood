@@ -1,0 +1,145 @@
+namespace vein_runtime
+
+pub enum WatchError {
+    NotCacheable { why: str }
+    Refused { why: str }
+    Failed { detail: str }
+}
+
+pub fn WatchError.render(e: WatchError) -> str {
+    match e {
+        .NotCacheable { why } => "cannot pre-warm: $why",
+        .Refused { why } => "pre-warm refused: $why",
+        .Failed { detail } => detail.clone(),
+    }
+}
+
+pub struct WatchReport {
+    pub cycle: u64
+    pub outcome: Option<RunOutcome>
+    pub refusal: str
+}
+
+pub struct WatchSummary {
+    pub cycles: u64
+    pub runs: u64
+}
+
+priv struct Watched {
+    store: CasStore
+    checkout: Checkout
+    invocation: Invocation
+    excluded_paths: Vec<str>
+}
+
+priv fn cacheable(args: [str]) -> Invocation fails { WatchError } {
+    match classify(args) {
+        .Bypass(why) => fail WatchError.NotCacheable { why: why.clone() },
+        .Cacheable(found) => invocation_copy(found),
+    }
+}
+
+pub fn prewarm_once(args: [str], cwd: str, store: CasStore) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { WatchError } {
+    let started = std.sys.Clock.now()
+    let invocation = cacheable(args)?
+    let outcome = try {
+        cached_dispatch(invocation, args, cwd, store, Compiler.locate()?)?
+    } catch {
+        Declined { why } => fail WatchError.Refused { why: why.clone() },
+        DriverError.CompilerNotFound { detail } => fail WatchError.Failed { detail: "cannot find the blood compiler: $detail" },
+        DriverError.Execution { detail } => fail WatchError.Failed { detail: "cannot run the blood compiler: $detail" },
+    }
+    report_timed(mut outcome, started)
+    outcome
+}
+
+priv fn watched(args: [str], cwd: str, store: CasStore) -> Watched needs { std.sys.Fs, std.sys.Env } fails { WatchError } {
+    let invocation = cacheable(args)?
+    try {
+        let checkout = open_checkout(cwd)?
+        let job = Job { store: store.duplicate(), compiler: Compiler { path: "" }, args: [], cwd: cwd.clone(), checkout }
+        let excluded_paths = exclusion_paths(job, invocation)?
+        let Job { store: held, compiler: _, args: _, cwd: _, checkout: found } = move job
+        Watched { store: held, checkout: found, invocation, excluded_paths }
+    } catch {
+        Declined { why } => fail WatchError.Refused { why: why.clone() },
+    }
+}
+
+priv fn watch_rules(on: Watched) -> WalkRules {
+    walk_rules(on.store, on.checkout, on.invocation.kind, on.excluded_paths)
+}
+
+priv fn ancestor_stamps(root: str, mut marks: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    loop (dir: str = root.clone()) {
+        let up = parent_of(dir)
+        if up == dir || up == "." { break }
+        for name in ANCESTOR_FILES.split(" ") {
+            let path = std.path.join(up, name)
+            if !path_exists(path) { continue }
+            if follow_mark(path)? is .Some(mark) { marks.push(mark_line(path, mark, true)) }
+        }
+        continue(up)
+    }
+}
+
+priv fn source_stamps(on: Watched) -> str needs { std.sys.Fs } {
+    let marks: Vec<str> = []
+    try {
+        stamp_tree(watch_rules(on), on.checkout.root, "") { rel, mark => marks.push(mark_line(rel, mark, true)) }?
+        ancestor_stamps(on.checkout.root, mut marks)?
+        std.text.join(marks, "\n")
+    } catch {
+        std.sys.IoError { path, .. } => "unreadable|$path",
+        PathError { path } => "unsupported|$path",
+    }
+}
+
+priv fn source_content(on: Watched, stamps: str) -> vein_core.Digest needs { std.sys.Fs, std.sys.Clock } {
+    let index = DigestIndex.load(on.store.digest_cache(), "index", on.checkout.root)
+    try {
+        let snapshot = WorkspaceSnapshot.take(mut index, on.checkout.root, watch_rules(on))?
+        let above: Vec<vein_core.EnvInput> = []
+        let marks: Vec<str> = []
+        ancestor_inputs(mut index, on.checkout.root, mut above, mut marks)?
+        let parts: Vec<str> = [snapshot.tree.to_hex()]
+        for input in above {
+            parts.push("${input.name}|${(input.value ?? digest_of_text("")).to_hex()}")
+        }
+        digest_of_text(std.text.join(parts, "\n"))
+    } catch {
+        std.sys.IoError { .. } => digest_of_text(stamps),
+        PathError { .. } => digest_of_text(stamps),
+    }
+}
+
+priv fn prewarm_report(cycle: u64, args: [str], cwd: str, store: CasStore) -> WatchReport needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    try {
+        WatchReport { cycle, outcome: .Some(prewarm_once(args, cwd, store)?), refusal: "" }
+    } catch {
+        other => WatchReport { cycle, outcome: .None, refusal: other.render() },
+    }
+}
+
+pub fn watch_workspace(args: [str], cwd: str, store: CasStore, poll_ms: u64, max_cycles: u64, report: WatchReport -> ()) -> WatchSummary needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { WatchError } {
+    let on = watched(args, cwd, store)?
+    let tried: Set<str> = Set.new()
+    let retried: Set<str> = Set.new()
+    let previous = ""
+    let handled = ""
+    let runs: u64 = 0
+    for cycle in 0..max_cycles {
+        if cycle > 0 { std.sys.Clock.sleep(std.time.millis(poll_ms.to_i64())) }
+        let stamps = source_stamps(on)
+        let settled = cycle > 0 && stamps == previous
+        previous = stamps.clone()
+        if !settled || stamps == handled { continue }
+        handled = stamps.clone()
+        let content = source_content(on, stamps).to_hex()
+        if tried.contains(content) { continue }
+        report(prewarm_report(cycle, args, cwd, store))
+        runs += 1
+        if source_stamps(on) == stamps || !retried.insert(content.clone()) { let _ = tried.insert(content.clone()) }
+    }
+    WatchSummary { cycles: max_cycles, runs }
+}
