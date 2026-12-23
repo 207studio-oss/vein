@@ -21,6 +21,8 @@ pub fn DigestCache.for_immutable_installs(cache: DigestCache) -> DigestCache {
     DigestCache { dir: cache.dir.clone(), window_ns: cache.window_ns, trust_ctime: false }
 }
 
+priv fn settle_ms(cache: DigestCache) -> i64 { cache.window_ns / 1_000_000 + 1 }
+
 priv fn content_stamp_key(stamp: vein_sys.FileStamp) -> str {
     "${stamp.size} ${stamp.mtime_secs} ${stamp.mtime_nanos} ${stamp.ino} ${stamp.dev}"
 }

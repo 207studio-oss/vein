@@ -141,6 +141,7 @@ test "vein_runtime gc keeps what a view reaches, evicts the oldest and dry run c
             generations.push(generation)
         }
         let orphan = store.put_bytes(std.bytes.of_str("nobody refers to this").view_of())?
+        check_age(store.blob_path(orphan), 1000)?
         let pinned: Vec<vein_core.Digest> = [generations[0]]
         let entries: Vec<vein_core.OutputArtifact> = []
         store.save_view(vein_core.View.new("release", pinned, entries)?)?
@@ -167,12 +168,44 @@ test "vein_runtime gc keeps what a view reaches, evicts the oldest and dry run c
     }
 }
 
+test "vein_runtime gc spares an unreferenced blob until the upload grace period has passed" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-grace")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let arriving = store.put_bytes(std.bytes.of_str("generation not here yet").view_of())?
+        let abandoned = store.put_bytes(std.bytes.of_str("generation never came").view_of())?
+        let now = vein_sys.now_unix().to_i64()
+        check_age(store.blob_path(arriving), now - GC_UPLOAD_GRACE_SECS + 60)?
+        check_age(store.blob_path(abandoned), now - GC_UPLOAD_GRACE_SECS - 60)?
+        let swept = store.gc(1_000_000, false)?
+        assert swept.removed_blobs.len() == 1 && swept.removed_blobs.contains(store.blob_path(abandoned))
+        assert check_exists(store.blob_path(arriving))
+        assert !check_exists(store.blob_path(abandoned))
+    }
+}
+
+test "vein_runtime gc sweeps a young blob released by evicting its record" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-released")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let body = std.bytes.of_str("released by this gc")
+        let blob = store.put_bytes(body.view_of())?
+        let _ = store.put_generation(check_generation("unit", blob, body.len()))?
+        let swept = store.gc(1, false)?
+        assert swept.removed_records.len() == 1 && swept.removed_blobs.len() == 1
+        assert !check_exists(store.blob_path(blob))
+    }
+}
+
 test "vein_runtime gc waits for an in-flight build lease" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-store-lease")?
         defer std.test.TempDir.close_quiet(move t)
         let store = CasStore.open(std.path.join(t.path(), "home"))?
         let blob = store.put_bytes(std.bytes.of_str("in flight").view_of())?
+        check_age(store.blob_path(blob), 1000)?
         let held = check_exclusion(store)
         assert held == "blocked"
         assert check_exists(store.blob_path(blob))

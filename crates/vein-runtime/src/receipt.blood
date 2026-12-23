@@ -1,0 +1,45 @@
+namespace vein_runtime
+
+@derive(std.Json)
+priv struct TestReceipt {
+    listing: bool
+    executed: u64
+    failed: u64
+    refused: u64
+}
+
+priv fn json_vouches(text: str) -> bool {
+    try {
+        let receipt: TestReceipt = std.json.decode(text)?
+        !receipt.listing && receipt.executed == 0 && receipt.failed == 0 && receipt.refused == 0
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+priv fn summary_vouches(line: str) -> bool {
+    let fields = line.split(" ")
+    ["ok", "executed=0", "failed=0", "refused=0"].all({ field => fields.contains(field) })
+}
+
+priv fn text_vouches(text: str) -> bool {
+    let summaries: u64 = 0
+    for line in text.split("\n") {
+        if !line.starts_with("ok listed=") && !line.starts_with("listed=") { continue }
+        if !summary_vouches(line) { return false }
+        summaries += 1
+    }
+    summaries > 0
+}
+
+priv fn vouches_every_verdict(args: [str], stdout: [u8]) -> bool {
+    for arg in args {
+        if arg == "--list" { return false }
+    }
+    let text = try {
+        std.text.from_utf8_slice(stdout)?
+    } catch {
+        std.Malformed { .. } => return false,
+    }
+    if text.starts_with("{") { json_vouches(text) } else { text_vouches(text) }
+}

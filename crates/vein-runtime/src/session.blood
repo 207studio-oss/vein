@@ -8,6 +8,11 @@ pub enum SnapshotOutcome { Saved, Current, Busy, Absent }
 @derive(Copy, Eq, Show)
 pub enum HydrateOutcome { Hydrated, ExistingStore, NoCandidate, Failed }
 
+priv struct Captured {
+    digest: vein_core.Digest
+    at_ns: u64
+}
+
 struct StoreFile {
     rel: str
     path: str
@@ -74,6 +79,41 @@ priv fn share_marker(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
     .Some(fd)
 }
 
+priv fn already_captured(captured: Vec<Captured>, digest: vein_core.Digest) -> bool {
+    for held in captured {
+        if held.digest == digest { return true }
+    }
+    false
+}
+
+priv fn capture_blob(store: CasStore, path: str, mut captured: Vec<Captured>) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let .Some(digest) = store.digest_cache().digest(path)? else { return .None }
+    if already_captured(captured, digest) { return .Some(digest) }
+    let blob = store.blob_path(digest)
+    if path_exists(blob) {
+        if store.has_blob(digest) { return .Some(digest) }
+        std.sys.Fs.remove(blob)?
+    }
+    std.sys.Fs.make_dir_all(parent_of(blob))?
+    let _ = std.sys.Fs.copy_file_with(path, blob, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default })?
+    captured.push(Captured { digest, at_ns: std.sys.Clock.now() })
+    .Some(digest)
+}
+
+priv fn verify_settled(store: CasStore, captured: Vec<Captured>) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let settle_ns = settle_ms(store.digest_cache()).to_u64() * 1_000_000
+    let intact = true
+    for held in captured {
+        let age = std.sys.Clock.now() - held.at_ns
+        if age < settle_ns { std.sys.Clock.sleep(std.time.millis(((settle_ns - age) / 1_000_000 + 1).to_i64())) }
+        if !store.has_blob(held.digest) {
+            remove_quiet(store.blob_path(held.digest))
+            intact = false
+        }
+    }
+    intact
+}
+
 priv fn capture_locked(store: CasStore, files: Vec<StoreFile>, at: u64, mut entries: Vec<vein_core.OutputArtifact>) -> bool needs { std.sys.Fs, std.sys.Clock } fails { StoreError, std.sys.IoError } {
     if at < files.len() {
         if !files[at].marker { return capture_locked(store, files, at + 1, mut entries)? }
@@ -86,13 +126,19 @@ priv fn capture_locked(store: CasStore, files: Vec<StoreFile>, at: u64, mut entr
         }
     }
     let empty: Vec<u8> = []
+    let fresh: Vec<Captured> = []
     for file in files {
-        let blob = if file.marker { store.put_bytes(empty.view_of())? } else { store.put_file(file.path)? }
+        let blob: vein_core.Digest = if file.marker {
+            store.put_bytes(empty.view_of())?
+        } else {
+            let .Some(blob_of_file) = capture_blob(store, file.path, mut fresh)? else { return false }
+            blob_of_file
+        }
         let size = size_of_file(store.blob_path(blob))
         let .Some(path) = rpath_of(.Store, file.rel) else { return false }
         entries.push(vein_core.OutputArtifact { path: path.clone(), blob, size, executable: file.executable })
     }
-    true
+    verify_settled(store, fresh)
 }
 
 priv fn same_sources(session: vein_core.Session, sources: [vein_core.SourceFile]) -> bool {
@@ -185,7 +231,7 @@ priv fn materialize_session(store: CasStore, session: vein_core.Session, staging
         let dest = std.path.join(staging, entry.path.rel())
         std.sys.Fs.make_dir_all(std.path.parent(dest) ?? staging)?
         let _ = std.sys.Fs.copy_file_with(store.blob_path(entry.blob), dest, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default })?
-        set_file_bits(dest, entry.executable)?
+        if entry.executable { set_file_bits(dest, true)? }
     }
     true
 }

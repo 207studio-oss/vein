@@ -23,6 +23,18 @@ commands:
   bench                    measure cache behaviour on a generated project
   help, --help, -h         show this text
   version, --version, -V   show the version
+
+environment:
+  VEIN_HOME                store directory (default ~/.cache/vein)
+  VEIN_BLOOD_BIN           compiler to run (default: blood on PATH)
+  VEIN_LOG=1               report hit or miss and timings on stderr
+  VEIN_FORK                0 never, 1 always reuse another worktree's .blood;
+                           unset: only after compiles of 1.5 s or more
+  VEIN_CAP                 default size cap for gc
+  VEIN_MEM_LIMIT           memory limit for admitting concurrent compiles
+  VEIN_REMOTE_URL          file:///dir or http://host:port remote cache
+  VEIN_REMOTE_WRITE=1      also upload to the remote cache
+  VEIN_REMOTE_TOKEN        bearer token for the remote cache
 """
 
 pub struct Bind {

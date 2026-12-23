@@ -1,6 +1,7 @@
 namespace vein_runtime
 
 priv const ADMISSION_TIMEOUT_MS: u64 = 600_000
+priv const TEST_REPLAY_RULE: str = "replay=every-verdict-vouched"
 
 @derive(Copy, Eq, Show)
 pub enum Disposition { Hit, RemoteHit, Coalesced, Miss, Bypass }
@@ -155,7 +156,9 @@ priv fn prepare(invocation: Invocation, args: [str], cwd: str, store: CasStore, 
         }.id()
         let env = compile_env()
         ancestor_inputs(cache, checkout.root, mut env)?
-        let probe = vein_core.ProbeSpec { unit, args: key_tokens(checkout, args), env, toolchain }.id()
+        let tokens = key_tokens(checkout, args)
+        if invocation.kind == .Test { tokens.push(.Literal(TEST_REPLAY_RULE)) }
+        let probe = vein_core.ProbeSpec { unit, args: tokens, env, toolchain }.id()
         let kept = Invocation {
             kind: invocation.kind,
             emit: invocation.emit,
@@ -423,8 +426,11 @@ struct Recorded {
 
 priv fn unrecorded(note: str) -> Recorded { Recorded { digest: .None, note: note.clone() } }
 
-priv fn record_miss(store: CasStore, prepared: Prepared, before: Inputs, out: vein_sys.ProcessOutput) -> Recorded needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn record_miss(store: CasStore, prepared: Prepared, args: [str], before: Inputs, out: vein_sys.ProcessOutput) -> Recorded needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if out.exit_code != 0 { return unrecorded("failure is not cached") }
+    if prepared.invocation.kind == .Test && !vouches_every_verdict(args, out.stdout.view_of()) {
+        return unrecorded("not every test verdict was reused, so the run is not replayable")
+    }
     try {
         Recorded { digest: .Some(publish(store, prepared, before, out)?), note: "" }
     } catch {
@@ -493,8 +499,6 @@ priv fn push_remote(store: CasStore, prepared: Prepared, mut remote: Remote, dig
     }
 }
 
-priv fn forking_enabled() -> bool needs { std.sys.Env } { std.sys.Env.var("VEIN_FORK") != .Some("0") }
-
 priv fn hydrate_quietly(store: CasStore, prepared: Prepared, sources: Vec<vein_core.SourceFile>) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if prepared.invocation.kind == .Lint { return false }
     try {
@@ -549,8 +553,8 @@ priv fn execute_miss(store: CasStore, prepared: Prepared, compiler: Compiler, ar
     }
     let .Some(inputs) = move before else { return bypass(compiler, args, cwd, "cannot trace inputs")? }
     let hydrating = std.sys.Clock.now()
-    let forking = forking_enabled()
-        let forked = forking && hydrate_quietly(store, prepared, inputs.sources)
+    let policy = fork_policy()
+    let forked = policy != .Never && hydrate_quietly(store, prepared, inputs.sources)
     let hydrate_ms = elapsed_ms(hydrating)
     let started = std.sys.Clock.now()
     let out = try {
@@ -559,11 +563,11 @@ priv fn execute_miss(store: CasStore, prepared: Prepared, compiler: Compiler, ar
         e => fail DriverError.Execution { detail: process_detail(e) },
     }
     let compile_ms = elapsed_ms(started)
-    let recorded = record_miss(store, prepared, inputs, out)
+    let recorded = record_miss(store, prepared, args, inputs, out)
     if recorded.digest is .Some(digest) { push_remote(store, prepared, mut remote, digest) }
     let note: str = if remote.note.is_empty() { recorded.note.clone() } else { "${recorded.note} remote: ${remote.note}" }
     let snapshotting = std.sys.Clock.now()
-    if forking && out.exit_code == 0 { snapshot_quietly(store, prepared, inputs.sources) }
+    if out.exit_code == 0 && snapshot_due(policy, out.duration_ms) { snapshot_quietly(store, prepared, inputs.sources) }
     let snapshot_ms = elapsed_ms(snapshotting)
     if out.max_rss_bytes is .Some(peak) {
         let _: Result<(), StoreError> = try RssStore.open(store).record(rss_key(prepared), peak)

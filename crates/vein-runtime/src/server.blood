@@ -1,6 +1,7 @@
 namespace vein_runtime
 
 priv const SERVER_MAX_CONNS: u64 = 64
+priv const REFRESH_AFTER_SECS: u64 = 300
 
 pub enum ServerError {
     BadAddress { detail: str }
@@ -12,7 +13,7 @@ pub enum ServerError {
 pub fn ServerError.render(e: ServerError) -> str {
     match e {
         .BadAddress { detail } => "bad listen address: $detail",
-        .Unauthenticated { address } => "refusing to listen on $address without VEIN_REMOTE_TOKEN",
+        .Unauthenticated { address } => "refusing to listen on $address without a token; pass --token or set VEIN_SERVE_TOKEN",
         .Listen { detail } => "cannot listen: $detail",
         .Serve { detail } => "server failed: $detail",
     }
@@ -167,6 +168,19 @@ priv fn read_object(store: CasStore, kind: RemoteKind, digest: vein_core.Digest)
     }
 }
 
+priv fn keep_past_gc(store: CasStore, digest: vein_core.Digest) needs { std.sys.Fs, std.sys.Clock } {
+    let path = store.blob_path(digest)
+    let stale = try {
+        match vein_sys.file_stamp(path)? {
+            .Some(stamp) => vein_sys.now_unix() >= stamp.mtime_secs.to_u64() + REFRESH_AFTER_SECS,
+            .None => false,
+        }
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if stale { touch_quiet(path) }
+}
+
 priv fn commit_generation(store: CasStore, digest: vein_core.Digest, body: [u8]) -> Answer needs { std.sys.Fs } fails { StoreError } {
     let generation = try {
         vein_core.decode_generation(body)?
@@ -186,6 +200,7 @@ priv fn commit_object(store: CasStore, kind: RemoteKind, digest: vein_core.Diges
         .Blob => {
             if vein_core.Digest.hash_bytes(body) != digest { return answer(400, "blob does not match its name") }
             let _ = store.put_bytes(body)?
+            keep_past_gc(store, digest)
             answer(201, "stored")
         }
         .Generation => commit_generation(store, digest, body)?,
@@ -224,7 +239,12 @@ priv fn respond(store: CasStore, req: http.WireRequest, rx: [u8]) -> Answer need
                 .Get => read_object(store, kind, digest),
                 .Head => {
                     if !(kind is .Blob) { return answer(405, "method not allowed") }
-                    if store.has_blob(digest) { answer(200, "") } else { answer(404, "") }
+                    if store.has_blob(digest) {
+                        keep_past_gc(store, digest)
+                        answer(200, "")
+                    } else {
+                        answer(404, "")
+                    }
                 }
                 .Put => write_object(store, kind, digest, rx[start..start + length]),
                 _ => answer(405, "method not allowed"),

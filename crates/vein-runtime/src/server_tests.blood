@@ -125,3 +125,18 @@ test "vein_runtime server authenticates, verifies uploads and round trips with t
         assert served.usage()?.blobs.count == 2
     }
 }
+
+test "vein_runtime server keeps a re-offered blob past the next gc and names its own token" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-server-keep")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let offered = store.put_bytes(std.bytes.of_str("offered again").view_of())?
+        check_age(store.blob_path(offered), 1000)?
+        keep_past_gc(store, offered)
+        assert store.gc(1_000_000, false)?.removed_blobs.len() == 0
+        assert check_exists(store.blob_path(offered))
+        let why = ServerError.render(.Unauthenticated { address: "0.0.0.0" })
+        assert why.contains("--token") && why.contains("VEIN_SERVE_TOKEN") && !why.contains("VEIN_REMOTE_TOKEN")
+    }
+}

@@ -19,6 +19,13 @@ priv fn check_writer_blocked(store: CasStore, ws: str, sources: [vein_core.Sourc
     store.snapshot_session(ws, check_unit("unit"), sources)?
 }
 
+priv fn check_vouched_blob(store: CasStore, digest: vein_core.Digest) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let blob = store.blob_path(digest)
+    let .Some(stamp) = vein_sys.file_stamp(blob)? else { return false }
+    let cache = store.digest_cache()
+    cached_digest(record_path(cache, blob), stamp_key(stamp), blob) == .Some(digest)
+}
+
 test "vein_runtime session snapshot skips a store being written and hydrate never overwrites or leaves partials" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-session")?
@@ -38,6 +45,12 @@ test "vein_runtime session snapshot skips a store being written and hydrate neve
         check_write(std.path.join(live_store_dir(donor), "k2-tests/verdicts"), "passed")?
         assert store.snapshot_session(donor, unit, sources)? == .Saved
         assert store.list_sessions(unit)?.len() == 1
+        assert check_vouched_blob(store, digest_of_text("head"))?
+        assert check_vouched_blob(store, digest_of_text("passed"))?
+        check_flip(store.blob_path(digest_of_text("passed")), 0)?
+        check_write(std.path.join(live_store_dir(donor), "k2-tests/more"), "again")?
+        assert store.snapshot_session(donor, unit, sources)? == .Saved
+        assert check_vouched_blob(store, digest_of_text("passed"))?
         assert store.hydrate_worktree(fresh, unit, sources)? == .Hydrated
         let target = live_store_dir(fresh)
         assert check_read(std.path.join(target, "k2/HEAD"))? == "head"

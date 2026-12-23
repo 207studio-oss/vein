@@ -78,6 +78,10 @@ test "vein_cli gc dry run lists what it would remove and keeps it" {
         let t = std.test.TempDir.with_prefix("vein-cli-gc")?
         defer std.test.TempDir.close_quiet(move t)
         let seeded = check_seed(std.path.join(t.path(), "home"))?
+        let store = vein_runtime.CasStore.open(seeded.root)?
+        for body in ["first artifact", "second artifact!"] {
+            vein_sys.set_mtime(store.blob_path(vein_core.Digest.hash_bytes(std.bytes.of_str(body).view_of())), 1_000)?
+        }
         let planned = gc_report(seeded.root, 1_024, true)
         assert planned.code == 0
         assert planned.text().contains("would remove blob ${seeded.blob}\n")

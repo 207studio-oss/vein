@@ -1,0 +1,21 @@
+namespace vein_runtime
+
+priv const FORK_SNAPSHOT_THRESHOLD_MS: u64 = 1500
+
+@derive(Copy, Eq, Show)
+priv enum ForkPolicy { Never, Always, Automatic }
+
+priv fn fork_policy() -> ForkPolicy needs { std.sys.Env } {
+    match std.sys.Env.var("VEIN_FORK") {
+        .Some(value) => if value == "0" { .Never } else if value == "1" { .Always } else { .Automatic },
+        .None => .Automatic,
+    }
+}
+
+priv fn snapshot_due(policy: ForkPolicy, compiler_ms: u64) -> bool {
+    match policy {
+        .Never => false,
+        .Always => true,
+        .Automatic => compiler_ms >= FORK_SNAPSHOT_THRESHOLD_MS,
+    }
+}

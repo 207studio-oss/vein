@@ -1,0 +1,35 @@
+namespace vein_runtime
+
+priv fn check_vouched(command: str, stdout: str) -> bool {
+    vouches_every_verdict(command.split(" ").view_of(), std.bytes.of_str(stdout).view_of())
+}
+
+priv const REUSED: str = "ok listed=0 picked=2 executed=0 passed=2 failed=0 skipped=0 refused=0 cached=2\n"
+
+test "vein_runtime receipt stores only a summary that vouches for every verdict" {
+    assert check_vouched("test", REUSED)
+    assert check_vouched("test --slowest 1", "${REUSED}slowest tests 1:\n  3 ms  tiny.adds\n")
+    assert !check_vouched("test", REUSED.replace("executed=0", "executed=1"))
+    assert !check_vouched("test", REUSED.replace("executed=0", "executed=10"))
+    assert !check_vouched("test", REUSED.replace("failed=0", "failed=1"))
+    assert !check_vouched("test", REUSED.replace("refused=0", "refused=1"))
+    assert !check_vouched("test", REUSED.replace("executed=0 ", ""))
+    assert !check_vouched("test", REUSED.replace("ok ", ""))
+    assert !check_vouched("test", "all good\n")
+    assert !check_vouched("test", "")
+    assert !check_vouched("test --list", REUSED)
+}
+
+test "vein_runtime receipt is not fooled by a test that prints its own summary" {
+    let printed = "query-v2 test scope=workspace\n$REUSED()\n"
+    assert !check_vouched("test --show-output", "$printed${REUSED.replace("executed=0", "executed=1")}")
+}
+
+test "vein_runtime receipt reads the json form" {
+    let body = "{\"listing\":false,\"choices\":[{\"stdout\":\"ok listed=0\"}],\"executed\":0,\"failed\":0,\"refused\":0}\n"
+    assert check_vouched("test --json", body)
+    assert !check_vouched("test --json", body.replace("\"executed\":0", "\"executed\":1"))
+    assert !check_vouched("test --json", body.replace("\"listing\":false", "\"listing\":true"))
+    assert !check_vouched("test --json", body.replace(",\"refused\":0", ""))
+    assert !check_vouched("test --json", "{\"executed\":0")
+}

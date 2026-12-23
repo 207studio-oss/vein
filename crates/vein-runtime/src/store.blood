@@ -2,6 +2,7 @@ namespace vein_runtime
 
 const LEASE_TIMEOUT_MS: u64 = 600_000
 const RECORD_LOCK_TIMEOUT_MS: u64 = 30_000
+priv const GC_UPLOAD_GRACE_SECS: i64 = 600
 
 pub struct CasStore {
     priv root: str
@@ -558,6 +559,7 @@ struct GcBlob {
     size: u64
     refs: u64 = 0
     pinned: bool = false
+    recent: bool = false
 }
 
 priv fn generation_record(path: str, pinned: Set<str>, mut records: Vec<GcRecord>, mut pinned_blobs: Set<str>, mut garbage: Vec<str>) needs { std.sys.Fs } {
@@ -595,7 +597,7 @@ priv fn session_record(path: str, mut records: Vec<GcRecord>, mut garbage: Vec<s
     }
 }
 
-priv fn gc_plan(s: CasStore, cap_bytes: u64) -> GcReport needs { std.sys.Fs } fails { StoreError } {
+priv fn gc_plan(s: CasStore, cap_bytes: u64) -> GcReport needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let pinned_generations: Set<str> = Set.new()
     let pinned_blobs: Set<str> = Set.new()
     let view_bytes: u64 = 0
@@ -625,6 +627,7 @@ priv fn gc_plan(s: CasStore, cap_bytes: u64) -> GcReport needs { std.sys.Fs } fa
     }
     let blobs: Map<str, GcBlob> = Map.new()
     let names: Vec<str> = []
+    let grace_start = std.sys.Clock.wall().ns - GC_UPLOAD_GRACE_SECS * 1_000_000_000
     let total: u64 = pinned_bytes
     let before: u64 = pinned_bytes
     for path in files_under(s.path("blobs"))? {
@@ -637,7 +640,7 @@ priv fn gc_plan(s: CasStore, cap_bytes: u64) -> GcReport needs { std.sys.Fs } fa
         let name = leaf_of(path)
         total += size
         names.push(name.clone())
-        blobs.insert(name.clone(), GcBlob { path: path.clone(), size, pinned: pinned_blobs.contains(name) })
+        blobs.insert(name.clone(), GcBlob { path: path.clone(), size, pinned: pinned_blobs.contains(name), recent: modified_ns(path) > grace_start })
     }
     for record in records {
         total += record.size
@@ -658,7 +661,7 @@ priv fn gc_plan(s: CasStore, cap_bytes: u64) -> GcReport needs { std.sys.Fs } fa
         removed_records.push(path.clone())
     }
     for name in names {
-        if blobs.get_view(name) is .Some(blob) && blob.refs == 0 && !blob.pinned {
+        if blobs.get_view(name) is .Some(blob) && blob.refs == 0 && !blob.pinned && !blob.recent {
             removed_blobs.push(blob.path.clone())
             total -= blob.size
         }

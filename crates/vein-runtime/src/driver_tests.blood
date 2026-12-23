@@ -3,6 +3,15 @@ namespace vein_runtime
 const FIXTURE_MANIFEST: str = "Package {\n    name: \"tiny\"\n    entry: \"tiny.main\"\n}\n"
 const FIXTURE_MAIN: str = "namespace tiny\n\npub fn main() -> u8 { 0 }\n\ntest \"adds\" { assert 1u64 + 2 == 3 }\n"
 
+priv struct CheckFailed { what: str }
+
+priv fn check_that(held: bool, what: str) needs { std.sys.Stdio } fails { CheckFailed } {
+    if !held {
+        std.sys.Stdio.eprintln("check failed: $what")
+        fail CheckFailed { what: what.clone() }
+    }
+}
+
 priv fn check_store(home: str) -> CasStore needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, StoreError } {
     let temp: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
     let shared = std.path.join(temp, "vein-test-digest-records")
@@ -58,26 +67,26 @@ test "vein_runtime driver replays a build byte for byte and from a second worktr
         let binary = std.path.join(ws, "tiny")
 
         let cold = check_run(store, ws, "build")?
-        assert cold.disposition == .Miss && cold.exit_code == 0
-        assert cold.note == ""
+        check_that(cold.disposition == .Miss && cold.exit_code == 0, "cold.disposition == .Miss && cold.exit_code == 0")?
+        check_that(cold.note == "", "cold.note == ")?
         let built = check_file(binary)
-        assert check_text(cold.stdout.clone()) == "ok: built tiny.main -> tiny\n"
+        check_that(check_text(cold.stdout.clone()) == "ok: built tiny.main -> tiny\n", "check_text(cold.stdout.clone()) == ok: built tiny.main -> tinyn")?
 
         let warm = check_run(store, ws, "build")?
-        assert warm.disposition == .Hit
-        assert warm.stdout == cold.stdout && warm.stderr == cold.stderr && warm.exit_code == 0
+        check_that(warm.disposition == .Hit, "warm.disposition == .Hit")?
+        check_that(warm.stdout == cold.stdout && warm.stderr == cold.stderr && warm.exit_code == 0, "warm.stdout == cold.stdout && warm.stderr == cold.stderr && warm.exit_code == 0")?
 
         std.sys.Fs.remove(binary)?
         let restored = check_run(store, ws, "build")?
-        assert restored.disposition == .Hit
-        assert check_file(binary) == built
-        assert check_runs_binary(binary) == 0
+        check_that(restored.disposition == .Hit, "restored.disposition == .Hit")?
+        check_that(check_file(binary) == built, "check_file(binary) == built")?
+        check_that(check_runs_binary(binary) == 0, "check_runs_binary(binary) == 0")?
 
         let other = std.path.join(t.path(), "b")
         check_fixture(other)?
         let shared = check_run(store, other, "build")?
-        assert shared.disposition == .Hit
-        assert check_file(std.path.join(other, "tiny")) == built
+        check_that(shared.disposition == .Hit, "shared.disposition == .Hit")?
+        check_that(check_file(std.path.join(other, "tiny")) == built, "check_file(std.path.join(other, tiny)) == built")?
     }
 }
 
@@ -88,15 +97,15 @@ test "vein_runtime driver misses on edits, additions and new compiler variables"
         let store = check_store(std.path.join(t.path(), "home"))?
         let ws = std.path.join(t.path(), "a")
         check_fixture(ws)?
-        assert check_run(store, ws, "check")?.disposition == .Miss
-        assert check_run(store, ws, "check")?.disposition == .Hit
+        check_that(check_run(store, ws, "check")?.disposition == .Miss, "check_run(store, ws, check)?.disposition == .Miss")?
+        check_that(check_run(store, ws, "check")?.disposition == .Hit, "check_run(store, ws, check)?.disposition == .Hit")?
 
         check_write(std.path.join(ws, "src/main.blood"), FIXTURE_MAIN.replace("{ 0 }", "{ 1 }"))?
-        assert check_run(store, ws, "check")?.disposition == .Miss
-        assert check_run(store, ws, "check")?.disposition == .Hit
+        check_that(check_run(store, ws, "check")?.disposition == .Miss, "check_run(store, ws, check)?.disposition == .Miss")?
+        check_that(check_run(store, ws, "check")?.disposition == .Hit, "check_run(store, ws, check)?.disposition == .Hit")?
 
         check_write(std.path.join(ws, "src/extra.blood"), "namespace tiny\n\npub fn extra() -> u8 { 2 }\n")?
-        assert check_run(store, ws, "check")?.disposition == .Miss
+        check_that(check_run(store, ws, "check")?.disposition == .Miss, "check_run(store, ws, check)?.disposition == .Miss")?
 
     }
 }
@@ -108,13 +117,13 @@ test "vein_runtime driver misses when lint configuration appears in or above the
         let store = check_store(std.path.join(t.path(), "home"))?
         let ws = std.path.join(t.path(), "a")
         check_fixture(ws)?
-        assert check_run(store, ws, "check")?.disposition == .Miss
+        check_that(check_run(store, ws, "check")?.disposition == .Miss, "check_run(store, ws, check)?.disposition == .Miss")?
         check_write(std.path.join(ws, "blood-lint.json"), "{}\n")?
-        assert check_run(store, ws, "check")?.disposition == .Miss
-        assert check_run(store, ws, "check")?.disposition == .Hit
+        check_that(check_run(store, ws, "check")?.disposition == .Miss, "check_run(store, ws, check)?.disposition == .Miss")?
+        check_that(check_run(store, ws, "check")?.disposition == .Hit, "check_run(store, ws, check)?.disposition == .Hit")?
 
         check_write(std.path.join(t.path(), "blood-lint.json"), "{}\n")?
-        assert check_run(store, ws, "check")?.disposition == .Miss
+        check_that(check_run(store, ws, "check")?.disposition == .Miss, "check_run(store, ws, check)?.disposition == .Miss")?
     }
 }
 
@@ -128,15 +137,15 @@ test "vein_runtime driver never caches a compile error and bypasses unsafe reque
         check_write(std.path.join(ws, "src/main.blood"), "namespace tiny\n\npub fn main() -> u8 { true }\n")?
         let first = check_run(store, ws, "check")?
         let second = check_run(store, ws, "check")?
-        assert first.disposition == .Miss && second.disposition == .Miss
-        assert first.exit_code != 0 && second.exit_code == first.exit_code
-        assert "${check_text(first.stdout.clone())}${check_text(first.stderr.clone())}".contains("type_mismatch")
-        assert store.usage()?.generations.count == 0
+        check_that(first.disposition == .Miss && second.disposition == .Miss, "first.disposition == .Miss && second.disposition == .Miss")?
+        check_that(first.exit_code != 0 && second.exit_code == first.exit_code, "first.exit_code != 0 && second.exit_code == first.exit_code")?
+        check_that("${check_text(first.stdout.clone())}${check_text(first.stderr.clone())}".contains("type_mismatch"), "check_text(first.stdout.clone())check_text(first.stderr.clone()).contains(type_mismatch)")?
+        check_that(store.usage()?.generations.count == 0, "store.usage()?.generations.count == 0")?
         check_fixture(ws)?
         let ran = check_run(store, ws, "run")?
-        assert ran.disposition == .Bypass && ran.exit_code == 0
-        assert check_run(store, ws, "lint --fix")?.disposition == .Bypass
-        assert store.usage()?.generations.count == 0
+        check_that(ran.disposition == .Bypass && ran.exit_code == 0, "ran.disposition == .Bypass && ran.exit_code == 0")?
+        check_that(check_run(store, ws, "lint --fix")?.disposition == .Bypass, "check_run(store, ws, lint --fix)?.disposition == .Bypass")?
+        check_that(store.usage()?.generations.count == 0, "store.usage()?.generations.count == 0")?
     }
 }
 
@@ -147,59 +156,145 @@ test "vein_runtime driver treats a corrupted blob as a miss and rebuilds correct
         let store = check_store(std.path.join(t.path(), "home"))?
         let ws = std.path.join(t.path(), "a")
         check_fixture(ws)?
-        assert check_run(store, ws, "build -o out/app")?.disposition == .Miss
+        check_that(check_run(store, ws, "build -o out/app")?.disposition == .Miss, "check_run(store, ws, build -o out/app)?.disposition == .Miss")?
         let app = std.path.join(ws, "out/app")
         let built = check_file(app)
         check_flip(store.blob_path(built), 100)?
         std.sys.Fs.remove(app)?
         let rebuilt = check_run(store, ws, "build -o out/app")?
-        assert rebuilt.disposition == .Miss && rebuilt.exit_code == 0
-        assert check_file(app) == built
-        assert store.has_blob(built)
+        check_that(rebuilt.disposition == .Miss && rebuilt.exit_code == 0, "rebuilt.disposition == .Miss && rebuilt.exit_code == 0")?
+        check_that(check_file(app) == built, "check_file(app) == built")?
+        check_that(store.has_blob(built), "store.has_blob(built)")?
         std.sys.Fs.remove(app)?
-        assert check_run(store, ws, "build -o out/app")?.disposition == .Hit
-        assert check_file(app) == built
+        check_that(check_run(store, ws, "build -o out/app")?.disposition == .Hit, "check_run(store, ws, build -o out/app)?.disposition == .Hit")?
+        check_that(check_file(app) == built, "check_file(app) == built")?
     }
 }
 
-test "vein_runtime driver replays test results and hydrates a fresh worktree" {
+priv fn check_run_automatic(store: CasStore, ws: str, command: str, compiler: str, fork: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed } {
+    let patch = std.sys.EnvPatch.new().set("VEIN_BLOOD_BIN", compiler)?.set("VEIN_FORK", fork)?
+    provide { std.sys.Env.Overlay(patch) } { check_run_forking(store, ws, command)? }
+}
+
+priv fn check_run_with_policy(store: CasStore, ws: str, command: str, fork: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed } {
+    let patch = std.sys.EnvPatch.new().set("VEIN_FORK", fork)?
+    provide { std.sys.Env.Overlay(patch) } { check_run_forking(store, ws, command)? }
+}
+
+test "vein_runtime driver replays a pure suite from its second run and in a second worktree" {
     provide { std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("vein-driver-fork")?
+        let t = std.test.TempDir.with_prefix("vein-driver-pure")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
         let ws = std.path.join(t.path(), "a")
         check_fixture(ws)?
-        let cold = check_run_forking(store, ws, "test")?
-        assert cold.disposition == .Miss && cold.exit_code == 0
-        let warm = check_run_forking(store, ws, "test")?
-        assert warm.disposition == .Hit && warm.stdout == cold.stdout && warm.stderr == cold.stderr
-
-        let fork = std.path.join(t.path(), "b")
-        check_fixture(fork)?
-        check_write(std.path.join(fork, "src/extra.blood"), "namespace tiny\n\ntest \"subtracts\" { assert 3u64 - 2 == 1 }\n")?
-        assert !has_live_store(fork)
-        let forked = check_run_forking(store, fork, "test")?
-        assert forked.disposition == .Miss && forked.exit_code == 0
-        assert !cold.forked && forked.forked
-        assert has_live_store(fork)
-        assert check_text(forked.stdout.clone()).contains("passed=2")
+        let cold = check_run(store, ws, "test")?
+        check_that(cold.disposition == .Miss && cold.exit_code == 0, "cold.disposition == .Miss && cold.exit_code == 0")?
+        check_that(check_text(cold.stdout.clone()).contains("executed=1"), "check_text(cold.stdout.clone()).contains(executed=1)")?
+        check_that(cold.note.contains("not every test verdict was reused"), "cold.note.contains(not every test verdict was reused)")?
+        check_that(store.usage()?.generations.count == 0, "store.usage()?.generations.count == 0")?
+        let second = check_run(store, ws, "test")?
+        check_that(second.disposition == .Miss && second.note == "", "second.disposition == .Miss && second.note == ")?
+        check_that(check_text(second.stdout.clone()).contains("executed=0"), "check_text(second.stdout.clone()).contains(executed=0)")?
+        let third = check_run(store, ws, "test")?
+        check_that(third.disposition == .Hit && third.stdout == second.stdout && third.stderr == second.stderr, "third.disposition == .Hit && third.stdout == second.stdout && third.stderr == second.stderr")?
+        let other = std.path.join(t.path(), "b")
+        check_fixture(other)?
+        let shared = check_run(store, other, "test")?
+        check_that(shared.disposition == .Hit && shared.stdout == second.stdout, "shared.disposition == .Hit && shared.stdout == second.stdout")?
     }
 }
 
-test "vein_runtime driver reuses test verdicts in a hydrated worktree" {
+test "vein_runtime driver never replays a suite whose test reads outside the workspace" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-driver-mixed")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        let outside = std.path.join(t.path(), "outside")
+        check_write(outside, "good")?
+        check_fixture(ws)?
+        let reads = "namespace tiny\n\ntest \"reads outside\" {\n    provide { std.sys.Host } { assert std.sys.Fs.read_text(\"$outside\")? == \"good\" }\n}\n"
+        check_write(std.path.join(ws, "src/outside.blood"), reads)?
+        let first = check_run(store, ws, "test")?
+        check_that(first.disposition == .Miss && first.exit_code == 0, "first.disposition == .Miss && first.exit_code == 0")?
+        let second = check_run(store, ws, "test")?
+        check_that(second.disposition == .Miss && second.exit_code == 0, "second.disposition == .Miss && second.exit_code == 0")?
+        check_that(check_text(second.stdout.clone()).contains("executed=1"), "check_text(second.stdout.clone()).contains(executed=1)")?
+        check_that(check_text(second.stdout.clone()).contains("cached=1"), "check_text(second.stdout.clone()).contains(cached=1)")?
+        check_that(store.usage()?.generations.count == 0, "store.usage()?.generations.count == 0")?
+        check_write(outside, "bad")?
+        let broken = check_run(store, ws, "test")?
+        check_that(broken.disposition == .Miss && broken.exit_code == 1, "broken.disposition == .Miss && broken.exit_code == 1")?
+    }
+}
+
+test "vein_runtime driver replays the first run of a worktree hydrated with verdicts" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver-reuse")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
         let ws = std.path.join(t.path(), "a")
         check_fixture(ws)?
-        assert check_run_forking(store, ws, "test")?.disposition == .Miss
+        check_that(check_run_with_policy(store, ws, "test", "1")?.disposition == .Miss, "check_run_snapshotting(store, ws, test)?.disposition == .Miss")?
         let commented = std.path.join(t.path(), "c")
         check_fixture(commented)?
         check_write(std.path.join(commented, "src/main.blood"), "${FIXTURE_MAIN}// note\n")?
-        let reused = check_run_forking(store, commented, "test")?
-        assert reused.forked && reused.disposition == .Miss
-        assert check_text(reused.stdout.clone()).contains("cached=1")
+        check_that(!has_live_store(commented), "!has_live_store(commented)")?
+        let reused = check_run_with_policy(store, commented, "test", "")?
+        check_that(reused.forked && reused.disposition == .Miss && reused.note == "", "reused.forked && reused.disposition == .Miss && reused.note == ")?
+        check_that(has_live_store(commented), "has_live_store(commented)")?
+        check_that(reused.timings.snapshot_ms == 0 && store.usage()?.sessions.count == 1, "a cheap forked run does not snapshot again")?
+        check_that(check_text(reused.stdout.clone()).contains("cached=1"), "check_text(reused.stdout.clone()).contains(cached=1)")?
+        check_that(check_run(store, commented, "test")?.disposition == .Hit, "check_run(store, commented, test)?.disposition == .Hit")?
+    }
+}
+
+priv const FAKE_COMPILER: str = "#!/bin/sh\nmkdir -p .blood/store-main/k2\n[ -f .blood/store-main/k2/HEAD ] || echo head > .blood/store-main/k2/HEAD\nif [ -f slow ]; then sleep 1.6; fi\necho ok\n"
+
+priv fn check_project(ws: str, marker: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    check_fixture(ws)?
+    check_write(std.path.join(ws, "src/marker.blood"), "namespace tiny\n// $marker\n")?
+}
+
+test "vein_runtime driver snapshots automatically only after an expensive compile" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-driver-policy")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let compiler = std.path.join(t.path(), "fake-blood")
+        check_write(compiler, FAKE_COMPILER)?
+        set_file_bits(compiler, true)?
+
+        let cheap = std.path.join(t.path(), "cheap")
+        check_project(cheap, "cheap")?
+        check_that(check_run_automatic(store, cheap, "check", compiler, "")?.disposition == .Miss, "check_run_automatic(store, cheap, check, compiler, )?.disposition == .Miss")?
+        check_that(store.usage()?.sessions.count == 0, "store.usage()?.sessions.count == 0")?
+
+        let never = std.path.join(t.path(), "never")
+        check_project(never, "never")?
+        check_write(std.path.join(never, "slow"), "")?
+        check_that(check_run_automatic(store, never, "check", compiler, "0")?.disposition == .Miss, "check_run_automatic(store, never, check, compiler, 0)?.disposition == .Miss")?
+        check_that(store.usage()?.sessions.count == 0, "store.usage()?.sessions.count == 0")?
+
+        let costly = std.path.join(t.path(), "costly")
+        check_project(costly, "costly")?
+        check_write(std.path.join(costly, "slow"), "")?
+        let expensive = check_run_automatic(store, costly, "check", compiler, "")?
+        check_that(expensive.disposition == .Miss && !expensive.forked, "expensive.disposition == .Miss && !expensive.forked")?
+        check_that(store.usage()?.sessions.count == 1, "store.usage()?.sessions.count == 1")?
+
+        let next = std.path.join(t.path(), "next")
+        check_project(next, "next")?
+        let forked = check_run_automatic(store, next, "check", compiler, "")?
+        check_that(forked.disposition == .Miss && forked.forked, "forked.disposition == .Miss && forked.forked")?
+        check_that(store.usage()?.sessions.count == 1, "store.usage()?.sessions.count == 1")?
+
+        let always = std.path.join(t.path(), "always")
+        check_project(always, "always")?
+        let kept = check_run_automatic(store, always, "check", compiler, "1")?
+        check_that(kept.disposition == .Miss && kept.forked, "kept.disposition == .Miss && kept.forked")?
+        check_that(store.usage()?.sessions.count == 2, "store.usage()?.sessions.count == 2")?
     }
 }
 
@@ -217,21 +312,21 @@ test "vein_runtime driver serves a second machine from a file remote and ignores
         check_fixture(ws)?
         let first = check_store(std.path.join(t.path(), "machine-one"))?
         let built = check_run_with_remote(first, ws, url, "1")?
-        assert built.disposition == .Miss && built.note == ""
+        check_that(built.disposition == .Miss && built.note == "", "built.disposition == .Miss && built.note == ")?
         let artifact = check_file(std.path.join(ws, "tiny"))
 
         let other = std.path.join(t.path(), "b")
         check_fixture(other)?
         let second = check_store(std.path.join(t.path(), "machine-two"))?
         let pulled = check_run_with_remote(second, other, url, "0")?
-        assert pulled.disposition == .RemoteHit
-        assert pulled.stdout == built.stdout && pulled.stderr == built.stderr
-        assert check_file(std.path.join(other, "tiny")) == artifact
+        check_that(pulled.disposition == .RemoteHit, "pulled.disposition == .RemoteHit")?
+        check_that(pulled.stdout == built.stdout && pulled.stderr == built.stderr, "pulled.stdout == built.stdout && pulled.stderr == built.stderr")?
+        check_that(check_file(std.path.join(other, "tiny")) == artifact, "check_file(std.path.join(other, tiny)) == artifact")?
 
         let third = check_store(std.path.join(t.path(), "machine-three"))?
         let unreachable = check_run_with_remote(third, other, "http://127.0.0.1:1", "1")?
-        assert unreachable.disposition == .Miss && unreachable.exit_code == 0
-        assert unreachable.note.contains("remote")
+        check_that(unreachable.disposition == .Miss && unreachable.exit_code == 0, "unreachable.disposition == .Miss && unreachable.exit_code == 0")?
+        check_that(unreachable.note.contains("remote"), "unreachable.note.contains(remote)")?
     }
 }
 
@@ -275,9 +370,9 @@ test "vein_runtime driver waits on another process building the same probe and r
         check_fixture(ws)?
         let binary = std.path.join(ws, "tiny")
         let first = check_run(store, ws, "build")?
-        assert first.disposition == .Miss
+        check_that(first.disposition == .Miss, "first.disposition == .Miss")?
         let built = check_file(binary)
-        assert check_run(store, ws, "build")?.disposition == .Hit
+        check_that(check_run(store, ws, "build")?.disposition == .Hit, "check_run(store, ws, build)?.disposition == .Hit")?
 
         let probe = check_only_entry(store.path("probes"))?
         let published = store.path("probes/$probe")
@@ -294,10 +389,10 @@ test "vein_runtime driver waits on another process building the same probe and r
                 DriverError.CompilerNotFound { .. } | DriverError.Execution { .. } => "driver error",
                 std.Malformed { .. } => "bad environment",
             }
-            assert followed == "coalesced 0 true"
+            check_that(followed == "coalesced 0 true", "followed == coalesced 0 true")?
         }
-        assert check_file(binary) == built
-        assert store.usage()?.generations.count == 1
+        check_that(check_file(binary) == built, "check_file(binary) == built")?
+        check_that(store.usage()?.generations.count == 1, "store.usage()?.generations.count == 1")?
     }
 }
 
@@ -338,13 +433,13 @@ test "vein_runtime driver refuses a generation that writes somewhere the build w
         let store = check_store(std.path.join(t.path(), "home"))?
         let ws = std.path.join(t.path(), "a")
         check_fixture(ws)?
-        assert check_run(store, ws, "build")?.disposition == .Miss
+        check_that(check_run(store, ws, "build")?.disposition == .Miss, "check_run(store, ws, build)?.disposition == .Miss")?
         check_redirect(store, ".git/hooks/post-checkout")?
         std.sys.Fs.remove(std.path.join(ws, "tiny"))?
         let again = check_run(store, ws, "build")?
-        assert again.disposition == .Hit
-        assert !path_exists(std.path.join(ws, ".git/hooks/post-checkout"))
-        assert path_exists(std.path.join(ws, "tiny"))
+        check_that(again.disposition == .Hit, "again.disposition == .Hit")?
+        check_that(!path_exists(std.path.join(ws, ".git/hooks/post-checkout")), "!path_exists(std.path.join(ws, .git/hooks/post-checkout))")?
+        check_that(path_exists(std.path.join(ws, "tiny")), "path_exists(std.path.join(ws, tiny))")?
     }
 }
 
@@ -358,8 +453,8 @@ test "vein_runtime driver bypasses an operand outside the workspace" {
         check_fixture(ws)?
         check_fixture(other)?
         let outside = check_run(store, ws, "check $other")?
-        assert outside.disposition == .Bypass
-        assert outside.note.starts_with("operand is outside the workspace")
-        assert store.usage()?.generations.count == 0
+        check_that(outside.disposition == .Bypass, "outside.disposition == .Bypass")?
+        check_that(outside.note.starts_with("operand is outside the workspace"), "outside.note.starts_with(operand is outside the workspace)")?
+        check_that(store.usage()?.generations.count == 0, "store.usage()?.generations.count == 0")?
     }
 }

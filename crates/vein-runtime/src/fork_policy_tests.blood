@@ -1,0 +1,19 @@
+namespace vein_runtime
+
+priv fn check_policy(value: str) -> ForkPolicy needs { std.sys.Env } fails { std.Malformed } {
+    let patch = std.sys.EnvPatch.new().set("VEIN_FORK", value)?
+    provide { std.sys.Env.Overlay(patch) } { fork_policy() }
+}
+
+test "vein_runtime fork policy reads VEIN_FORK and gates automatic snapshots on compile time" {
+    provide { std.sys.Host } {
+        assert check_policy("0")? == .Never
+        assert check_policy("1")? == .Always
+        assert check_policy("")? == .Automatic
+        assert check_policy("yes")? == .Automatic
+        assert !snapshot_due(.Never, FORK_SNAPSHOT_THRESHOLD_MS * 10)
+        assert snapshot_due(.Always, 0)
+        assert !snapshot_due(.Automatic, FORK_SNAPSHOT_THRESHOLD_MS - 1)
+        assert snapshot_due(.Automatic, FORK_SNAPSHOT_THRESHOLD_MS)
+    }
+}
