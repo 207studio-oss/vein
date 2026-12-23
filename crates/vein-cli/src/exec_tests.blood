@@ -1,0 +1,186 @@
+namespace vein_cli
+
+priv struct Seeded {
+    root: str
+    blob: str
+}
+
+priv fn check_seed(root: str) -> Seeded needs { std.sys.Fs, std.sys.Clock } fails { vein_runtime.StoreError } {
+    let store = vein_runtime.CasStore.open(root)?
+    let digest = store.put_bytes(std.bytes.of_str("first artifact").view_of())?
+    let _ = store.put_bytes(std.bytes.of_str("second artifact!").view_of())?
+    Seeded { root: store.root(), blob: store.blob_path(digest) }
+}
+
+priv fn check_flip(path: str) needs { std.sys.Fs } fails { std.sys.IoError, std.NotFound } {
+    let bytes = std.sys.Fs.read(path)?
+    let flipped: Vec<u8> = [b for b in bytes]
+    flipped.replace(0, flipped[0] ^ 1)?
+    std.sys.Fs.remove(path)?
+    std.sys.Fs.write(path, flipped)?
+}
+
+priv fn check_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+test "vein_cli status and du count what the store holds" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-status")?
+        defer std.test.TempDir.close_quiet(move t)
+        let seeded = check_seed(std.path.join(t.path(), "home"))?
+        let status = status_report(seeded.root)
+        assert status.code == 0
+        assert status.text().contains("blobs         2       30B\n")
+        assert status.text().contains("generations   0       0B\n")
+        assert status.text().contains("live leases: 0\n")
+        assert status.text().contains("rss peaks: 0\n")
+        let du = du_report(seeded.root)
+        assert du.code == 0
+        assert du.text().contains("blobs         30            30B\n")
+        assert du.text().contains("total         30            30B\n")
+    }
+}
+
+test "vein_cli status shows recorded memory peaks" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-rss")?
+        defer std.test.TempDir.close_quiet(move t)
+        let seeded = check_seed(std.path.join(t.path(), "home"))?
+        std.sys.write_text(std.path.join(seeded.root, "rss/abcdef0123456789"), "1048576\n3145728\n")?
+        let status = status_report(seeded.root)
+        assert status.text().contains("rss peaks: 1\n  abcdef012345  max 3.0MiB over 2 samples\n")
+    }
+}
+
+test "vein_cli verify passes a clean store and exits 1 after a byte flips" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-verify")?
+        defer std.test.TempDir.close_quiet(move t)
+        let seeded = check_seed(std.path.join(t.path(), "home"))?
+        let clean = verify_report(seeded.root)
+        assert clean.code == 0
+        assert clean.text() == "checked 2 blobs and 0 generations: 0 corrupt, 0 missing\n"
+        check_flip(seeded.blob)?
+        let damaged = verify_report(seeded.root)
+        assert damaged.code == 1
+        assert damaged.text().contains("corrupt: ${seeded.blob}\n")
+        assert damaged.text().contains("1 corrupt, 0 missing")
+    }
+}
+
+test "vein_cli gc dry run lists what it would remove and keeps it" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-gc")?
+        defer std.test.TempDir.close_quiet(move t)
+        let seeded = check_seed(std.path.join(t.path(), "home"))?
+        let planned = gc_report(seeded.root, 1_024, true)
+        assert planned.code == 0
+        assert planned.text().contains("would remove blob ${seeded.blob}\n")
+        assert planned.text().contains("would remove 0 records and 2 blobs\n")
+        assert planned.text().contains("size 30B -> 0B\n")
+        assert check_exists(seeded.blob)
+        let applied = gc_report(seeded.root, 1_024, false)
+        assert applied.text().contains("removed 0 records and 2 blobs\n")
+        assert !check_exists(seeded.blob)
+    }
+}
+
+test "vein_cli store commands fail when the store cannot be opened" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-nostore")?
+        defer std.test.TempDir.close_quiet(move t)
+        let file = std.path.join(t.path(), "file")
+        std.sys.write_text(file, "not a directory")?
+        assert status_report(file).code == 1
+        assert du_report(file).code == 1
+        assert verify_report(file).code == 1
+        assert gc_report(file, 1, true).code == 1
+    }
+}
+
+priv fn check_compiler(dir: str, status: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let script = std.path.join(dir, "script")
+    std.sys.write_text(script, "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo 'blood 9.9.9'; exit 0; fi\necho run >> '$dir/runs'\nexit $status\n")?
+    let program = std.path.join(dir, "blood")
+    vein_sys.atomic_install_file(script, program, true)?
+    program
+}
+
+priv fn check_runs(dir: str) -> u64 needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.read_text(std.path.join(dir, "runs"))?.split("run").len() - 1
+    } catch {
+        std.sys.IoError { .. } => 0,
+        std.Malformed { .. } => 0,
+    }
+}
+
+priv fn check_passthrough(compiler: str, root: str, cwd: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { std.Malformed } {
+    let patch = std.sys.EnvPatch.new().set("VEIN_BLOOD_BIN", compiler)?
+    provide { std.sys.Env.Overlay(patch) } { run_passthrough(["check"], root, cwd) }
+}
+
+test "vein_cli blood runs the compiler exactly once and returns its status" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-once")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let compiler = check_compiler(dir, 7)?
+        let file = std.path.join(dir, "file")
+        std.sys.write_text(file, "not a directory")?
+        assert check_passthrough(compiler, file, dir)? == 7
+        assert check_runs(dir) == 1
+        assert check_passthrough(compiler, std.path.join(dir, "home"), dir)? == 7
+        assert check_runs(dir) == 2
+        assert check_passthrough(std.path.join(dir, "absent"), std.path.join(dir, "home"), dir)? == 127
+        assert check_runs(dir) == 2
+    }
+}
+
+priv fn check_doctor(compiler: str, root: str, url: str) -> Report needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { std.Malformed } {
+    let patch = std.sys.EnvPatch.new()
+        .set("VEIN_BLOOD_BIN", compiler)?
+        .set("VEIN_REMOTE_URL", url)?
+        .set("VEIN_REMOTE_TOKEN", "hunter2")?
+    provide { std.sys.Env.Overlay(patch) } { run_doctor(root) }
+}
+
+test "vein_cli doctor warns on an unreachable remote without printing the token" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-doctor")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let compiler = check_compiler(dir, 0)?
+        let report = check_doctor(compiler, std.path.join(dir, "home"), "http://127.0.0.1:1")?
+        assert report.code == 0
+        assert report.text().contains("compiler version: blood 9.9.9\n")
+        assert report.text().contains("(write, read, delete ok)")
+        assert report.text().contains("remote: http://127.0.0.1:1 (read-only, token set)")
+        assert report.text().contains("remote health: warning: unreachable")
+        assert !report.text().contains("hunter2")
+        assert verify_report(std.path.join(dir, "home")).text().starts_with("checked 0 blobs")
+    }
+}
+
+test "vein_cli doctor fails when the compiler or the store is unusable" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-doctor-bad")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let compiler = check_compiler(dir, 0)?
+        let file = std.path.join(dir, "file")
+        std.sys.write_text(file, "not a directory")?
+        let no_compiler = check_doctor(std.path.join(dir, "absent"), std.path.join(dir, "home"), "")?
+        assert no_compiler.code == 1
+        assert no_compiler.text().contains("compiler: UNUSABLE")
+        assert no_compiler.text().contains("remote: not configured")
+        let no_store = check_doctor(compiler, file, "")?
+        assert no_store.code == 1
+        assert no_store.text().contains("store: UNUSABLE")
+    }
+}

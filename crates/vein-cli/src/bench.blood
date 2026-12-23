@@ -1,0 +1,323 @@
+namespace vein_cli
+
+const BENCH_SAMPLES: u64 = 5
+const ARTIFACT: str = "app"
+
+struct Bench {
+    base: str
+    compiler: str
+    vein: str
+}
+
+struct Timed {
+    micros: u64
+    exit_code: i32
+    log: str
+}
+
+struct Series {
+    times: Vec<u64>
+    problems: Vec<str>
+    forked: u64
+}
+
+pub enum BenchError {
+    Setup { detail: str }
+}
+
+pub fn disposition_of(log: str) -> str {
+    let found: str = ""
+    for line in log.split("\n") {
+        if !line.starts_with("vein: ") { continue }
+        let words = line.split(" ")
+        if words.len() > 2 && words[2].starts_with("total=") || words.len() > 3 && words[2] == "forked" {
+            found = words[1].clone()
+        }
+    }
+    found
+}
+
+pub fn forked_in(log: str) -> bool {
+    let found = false
+    for line in log.split("\n") {
+        if line.starts_with("vein: ") && line.contains(" forked total=") { found = true }
+    }
+    found
+}
+
+priv fn Series.new() -> Series { Series { times: [], problems: [], forked: 0 } }
+
+priv fn setup(detail: str) -> BenchError { BenchError.Setup { detail: detail.clone() } }
+
+priv fn shared_env(mut spec: vein_sys.CommandSpec) {
+    spec.unset_env("BLOOD_DB")
+    spec.env("BLOOD_DAEMON", "0")
+}
+
+priv fn run_timed(spec: vein_sys.CommandSpec) -> Timed needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
+    let started = std.sys.Clock.now()
+    let out = try {
+        vein_sys.run_command(spec)?
+    } catch {
+        vein_sys.ProcessError.Spawn { detail, .. } => fail setup("cannot start ${spec.program}: $detail"),
+        vein_sys.ProcessError.Io { detail } => fail setup(detail),
+        vein_sys.ProcessError.ProgramNotFound { program } => fail setup("program not found: $program"),
+        vein_sys.ProcessError.BadWorkingDirectory { cwd } => fail setup("bad working directory: $cwd"),
+        vein_sys.ProcessError.BadEnvironment { name } => fail setup("bad environment entry: $name"),
+    }
+    let micros = (std.sys.Clock.now() - started) / 1_000
+    let log = std.text.from_utf8_slice(out.stderr.view_of()) ?? ""
+    Timed { micros, exit_code: out.exit_code, log }
+}
+
+priv fn build_spec(program: str, leading: [str], project: str) -> vein_sys.CommandSpec {
+    let spec = vein_sys.CommandSpec.new(program)
+    for arg in leading {
+        spec.arg(arg)
+    }
+    for arg in ["build", "fx.main", "-o", ARTIFACT] {
+        spec.arg(arg)
+    }
+    spec.cwd = project.clone()
+    shared_env(mut spec)
+    spec
+}
+
+priv fn plain_build(bench: Bench, project: str) -> Timed needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
+    let timed = run_timed(build_spec(bench.compiler, [], project))?
+    if timed.exit_code != 0 { fail setup("plain blood build failed in $project: ${timed.log}") }
+    timed
+}
+
+priv fn vein_build(bench: Bench, home: str, project: str, fork: bool) -> Timed needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
+    let spec = build_spec(bench.vein, ["blood"], project)
+    spec.env("VEIN_HOME", home)
+    spec.env("VEIN_BLOOD_BIN", bench.compiler)
+    spec.env("VEIN_REMOTE_URL", "")
+    spec.env("VEIN_LOG", "1")
+    spec.env("VEIN_FORK", if fork { "1" } else { "0" })
+    let timed = run_timed(spec)?
+    if timed.exit_code != 0 { fail setup("vein blood build failed in $project: ${timed.log}") }
+    timed
+}
+
+priv fn discard(path: str) needs { std.sys.Fs } {
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove_tree(path)
+}
+
+priv fn clear_output(project: str) needs { std.sys.Fs } {
+    discard(std.path.join(project, ARTIFACT))
+}
+
+priv fn clear_state(project: str) needs { std.sys.Fs } {
+    clear_output(project)
+    discard(std.path.join(project, ".blood"))
+}
+
+priv fn artifact(project: str) -> Vec<u8> needs { std.sys.Fs } fails { BenchError } {
+    try {
+        std.sys.Fs.read(std.path.join(project, ARTIFACT))?
+    } catch {
+        std.sys.IoError { .. } => fail setup("no build output in $project"),
+    }
+}
+
+priv fn note_hit(mut series: Series, label: str, timed: Timed, project: str, expected: [u8]) needs { std.sys.Fs } fails { BenchError } {
+    series.times.push(timed.micros)
+    let found = disposition_of(timed.log)
+    if found != "hit" { series.problems.push("$label: expected a hit, got '$found'") }
+    let produced = artifact(project)?
+    if produced.view_of() != expected { series.problems.push("$label: output bytes differ from the compiler's") }
+}
+
+priv fn note_miss(mut series: Series, label: str, timed: Timed) {
+    series.times.push(timed.micros)
+    let found = disposition_of(timed.log)
+    if found != "miss" { series.problems.push("$label: expected a miss, got '$found'") }
+    if forked_in(timed.log) { series.forked += 1 }
+}
+
+priv fn load_average() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    try {
+        std.sys.Fs.read_text("/proc/loadavg")?.trim().clone()
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            let spec = vein_sys.CommandSpec.new("/usr/sbin/sysctl")
+            spec.arg("-n")
+            spec.arg("vm.loadavg")
+            match (try run_output(spec)) {
+                .Ok(text) => text.clone(),
+                .Err(_) => "unavailable",
+            }
+        }
+    }
+}
+
+priv fn run_output(spec: vein_sys.CommandSpec) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { vein_sys.ProcessError } {
+    let out = vein_sys.run_command(spec)?
+    let text = std.text.from_utf8_slice(out.stdout.view_of()) ?? ""
+    text.trim().clone()
+}
+
+priv fn own_executable() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
+    try {
+        if std.os.linux() { return std.sys.Fs.resolve("/proc/self/exe")? }
+        let spec = vein_sys.CommandSpec.new("/bin/ps")
+        for arg in ["-o", "comm=", "-p", "${std.sys.Process.pid()}"] {
+            spec.arg(arg)
+        }
+        std.sys.Fs.resolve(vein_sys.find_program(run_output(spec)?)?)?
+    } catch {
+        std.sys.IoError { .. } => fail setup("cannot locate the vein executable"),
+        vein_sys.ProcessError.ProgramNotFound { .. } | vein_sys.ProcessError.BadWorkingDirectory { .. } | vein_sys.ProcessError.BadEnvironment { .. } => fail setup("cannot locate the vein executable"),
+        vein_sys.ProcessError.Spawn { .. } | vein_sys.ProcessError.Io { .. } => fail setup("cannot locate the vein executable"),
+    }
+}
+
+priv fn print_series(label: str, series: Series, mut problems: Vec<str>) needs { std.sys.Stdio } {
+    say("${pad(label, 44)}${summary_text(summarize(series.times.view_of()))}\n")
+    for problem in series.problems {
+        problems.push(problem.clone())
+    }
+}
+
+priv fn print_ratio(label: str, rival: Series, vein: Series) needs { std.sys.Stdio } {
+    let text = ratio_text(summarize(rival.times.view_of()).median, summarize(vein.times.view_of()).median)
+    say("  ${pad(label, 58)}$text\n")
+}
+
+priv fn measure(bench: Bench, mut problems: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { BenchError, std.sys.IoError } {
+    let primary = std.path.join(bench.base, "primary")
+    let second = std.path.join(bench.base, "second")
+    let plain = std.path.join(bench.base, "plain")
+    for project in [primary.clone(), second.clone(), plain.clone()] {
+        write_fixture(project)?
+    }
+
+    let cold = Series.new()
+    for _ in 0..BENCH_SAMPLES {
+        clear_state(plain)
+        cold.times.push(plain_build(bench, plain)?.micros)
+    }
+    print_series("1. plain blood build, cold", cold, mut problems)
+
+    let warm = Series.new()
+    for _ in 0..BENCH_SAMPLES {
+        clear_output(plain)
+        warm.times.push(plain_build(bench, plain)?.micros)
+    }
+    print_series("2. plain blood build, warm .blood", warm, mut problems)
+
+    let home: str = ""
+    let miss = Series.new()
+    for i in 0..BENCH_SAMPLES {
+        home = std.path.join(bench.base, "home-$i")
+        clear_state(primary)
+        note_miss(mut miss, "cold miss", vein_build(bench, home, primary, true)?)
+    }
+    print_series("3. VEIN cold miss (empty store)", miss, mut problems)
+    let expected = artifact(primary)?
+
+    let hit = Series.new()
+    for _ in 0..BENCH_SAMPLES {
+        clear_output(primary)
+        let timed = vein_build(bench, home, primary, true)?
+        note_hit(mut hit, "warm hit", timed, primary, expected.view_of())?
+    }
+    print_series("4. VEIN warm hit, output deleted", hit, mut problems)
+
+    let shared = Series.new()
+    for _ in 0..BENCH_SAMPLES {
+        clear_state(second)
+        let timed = vein_build(bench, home, second, true)?
+        note_hit(mut shared, "second worktree hit", timed, second, expected.view_of())?
+    }
+    print_series("5. VEIN hit from a second worktree", shared, mut problems)
+
+    let edited = Series.new()
+    let incremental = Series.new()
+    for i in 0..BENCH_SAMPLES {
+        write_module(primary, EDITED_MODULE, 100 + i)?
+        write_module(plain, EDITED_MODULE, 100 + i)?
+        clear_output(primary)
+        clear_output(plain)
+        note_miss(mut edited, "one-file edit", vein_build(bench, home, primary, true)?)
+        incremental.times.push(plain_build(bench, plain)?.micros)
+    }
+    print_series("6. VEIN miss after a one-file edit", edited, mut problems)
+    print_series("6. plain incremental build of the same edit", incremental, mut problems)
+
+    let forking = Series.new()
+    let unforked = Series.new()
+    let fresh = Series.new()
+    for i in 0..BENCH_SAMPLES {
+        for (variant, series_index) in [("forked", 0u64), ("unforked", 1u64), ("plain", 2u64)] {
+            let project = std.path.join(bench.base, "$variant-$i")
+            write_fixture(project)?
+            write_module(project, EDITED_MODULE, 1_000 + i * 3 + series_index)?
+            if series_index == 0 {
+                note_miss(mut forking, "fresh worktree, forked", vein_build(bench, home, project, true)?)
+            } else if series_index == 1 {
+                note_miss(mut unforked, "fresh worktree, VEIN_FORK=0", vein_build(bench, home, project, false)?)
+            } else {
+                fresh.times.push(plain_build(bench, project)?.micros)
+            }
+            discard(project)
+        }
+    }
+    print_series("7. fresh edited worktree, VEIN with forking", forking, mut problems)
+    print_series("7. fresh edited worktree, VEIN_FORK=0", unforked, mut problems)
+    print_series("7. fresh edited worktree, plain cold build", fresh, mut problems)
+    say("forked: ${forking.forked} of $BENCH_SAMPLES with forking, ${unforked.forked} of $BENCH_SAMPLES with VEIN_FORK=0\n")
+
+    say("\ncomparisons (rival time / VEIN time, medians):\n")
+    print_ratio("warm hit vs plain warm rebuild", warm, hit)
+    print_ratio("warm hit vs plain cold build", cold, hit)
+    print_ratio("second worktree hit vs plain cold build", cold, shared)
+    print_ratio("cold miss vs plain cold build", cold, miss)
+    print_ratio("one-file edit miss vs plain incremental build", incremental, edited)
+    print_ratio("fresh edited worktree, forked vs plain cold build", fresh, forking)
+    print_ratio("fresh edited worktree, VEIN_FORK=0 vs plain cold build", fresh, unforked)
+}
+
+priv fn bench_in(base: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { BenchError, std.sys.IoError } {
+    let compiler: str = try {
+        vein_runtime.Compiler.locate()?.path.clone()
+    } catch {
+        e => fail setup(e.render()),
+    }
+    let bench = Bench { base: std.sys.Fs.resolve(base)?, compiler, vein: own_executable()? }
+    say("vein bench: ${FIXTURE_MODULES + 1} source files, ${FIXTURE_MODULES * FIXTURE_FUNCTIONS_PER_MODULE + 1} functions, $BENCH_SAMPLES samples per scenario\n")
+    say("compiler: ${bench.compiler}\n")
+    say("load average at start: ${load_average()}\n\n")
+    let problems: Vec<str> = []
+    measure(bench, mut problems)?
+    say("\nload average at end: ${load_average()}\n")
+    if problems.is_empty() {
+        say("checks: every expected hit was a hit with byte-identical output\n")
+        return 0
+    }
+    for problem in problems {
+        say("FAILED $problem\n")
+    }
+    1
+}
+
+pub fn run_bench() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let temp: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let base = vein_sys.unique_staging_path(temp, "vein-bench")
+    defer discard(base)
+    try {
+        std.sys.Fs.make_dir_all(base)?
+        bench_in(base)?
+    } catch {
+        BenchError.Setup { detail } => {
+            complain("bench failed: $detail")
+            1
+        }
+        std.sys.IoError { kind, path } => {
+            complain("bench failed: ${std.sys.IoKind.message(kind)}: $path")
+            1
+        }
+    }
+}

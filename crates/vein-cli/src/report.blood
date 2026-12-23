@@ -1,0 +1,47 @@
+namespace vein_cli
+
+pub struct Report {
+    pub lines: Vec<str>
+    pub code: u8 = 0
+}
+
+pub fn Report.new() -> Report { Report { lines: [] } }
+
+pub fn Report.line(mut r: Report, text: str) {
+    r.lines.push(text.clone())
+}
+
+pub fn Report.fail(mut r: Report, text: str) {
+    r.line(text)
+    r.code = 1
+}
+
+pub fn Report.text(r: Report) -> str {
+    let out: str = ""
+    for line in r.lines {
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+pub fn say(text: str) needs { std.sys.Stdio } {
+    let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())
+}
+
+pub fn complain(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("vein: $text")
+}
+
+pub fn Report.emit(r: Report) -> u8 needs { std.sys.Stdio } {
+    say(r.text())
+    r.code
+}
+
+pub fn pad(text: str, width: u64) -> str {
+    let out: str = text.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}

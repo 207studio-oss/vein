@@ -1,0 +1,41 @@
+namespace vein_cli
+
+pub struct Summary {
+    pub median: u64
+    pub low: u64
+    pub high: u64
+}
+
+pub fn summarize(samples: [u64]) -> Summary {
+    let sorted: Vec<u64> = [s for s in samples]
+    sorted.sort()
+    let count = sorted.len()
+    if count == 0 { return Summary { median: 0, low: 0, high: 0 } }
+    let middle: u64 = if count % 2 == 1 { sorted[count / 2] } else { (sorted[count / 2 - 1] + sorted[count / 2]) / 2 }
+    Summary { median: middle, low: sorted[0], high: sorted[count - 1] }
+}
+
+priv fn hundredths(value: u64) -> str {
+    let cents = value % 100
+    let pad_zero: str = if cents < 10 { "0" } else { "" }
+    "${value / 100}.$pad_zero$cents"
+}
+
+pub fn millis_text(micros: u64) -> str {
+    "${micros / 1_000}.${(micros % 1_000) / 100} ms"
+}
+
+pub fn summary_text(s: Summary) -> str {
+    "median ${millis_text(s.median)} (range ${millis_text(s.low)} to ${millis_text(s.high)})"
+}
+
+pub fn ratio_text(rival_micros: u64, vein_micros: u64) -> str {
+    if rival_micros == 0 || vein_micros == 0 { return "not measurable" }
+    let ratio = (rival_micros * 100 + vein_micros / 2) / vein_micros
+    if ratio > 100 { return "ratio ${hundredths(ratio)}: VEIN is ${hundredths(ratio)}x faster" }
+    if ratio < 100 {
+        let inverse = (vein_micros * 100 + rival_micros / 2) / rival_micros
+        return "ratio ${hundredths(ratio)}: VEIN is ${hundredths(inverse)}x SLOWER"
+    }
+    "ratio 1.00: no difference"
+}

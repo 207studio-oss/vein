@@ -1,0 +1,43 @@
+namespace vein_cli
+
+const COMPILER_MISSING_EXIT: u8 = 127
+
+priv fn exit_byte(code: i32) -> u8 {
+    if code < 0 || code > 255 { 1 } else { code.to_u8() }
+}
+
+priv fn open_or_warn(root: str) -> Option<vein_runtime.CasStore> needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        .Some(vein_runtime.CasStore.open(root)?)
+    } catch {
+        e => {
+            complain("warning: cache disabled, ${e.render()}")
+            .None
+        }
+    }
+}
+
+priv fn relay(outcome: vein_runtime.RunOutcome) -> u8 needs { std.sys.Stdio } {
+    let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(outcome.stdout.view_of())
+    let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_err_bytes(outcome.stderr.view_of())
+    exit_byte(outcome.exit_code)
+}
+
+pub fn run_passthrough(args: [str], root: str, cwd: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        let outcome = match open_or_warn(root) {
+            .Some(store) => vein_runtime.run_blood(args, cwd, store)?,
+            .None => vein_runtime.run_uncached(args, cwd)?,
+        }
+        relay(outcome)
+    } catch {
+        vein_runtime.DriverError.CompilerNotFound { detail } => {
+            complain("cannot find the blood compiler: $detail")
+            COMPILER_MISSING_EXIT
+        }
+        vein_runtime.DriverError.Execution { detail } => {
+            complain("cannot run the blood compiler: $detail")
+            1
+        }
+    }
+}

@@ -1,0 +1,42 @@
+namespace vein_cli
+
+test "vein_cli bench reports the median and range of unsorted samples" {
+    let odd = summarize([50u64, 10, 30])
+    assert odd.median == 30
+    assert odd.low == 10
+    assert odd.high == 50
+    let even = summarize([40u64, 10, 20, 30])
+    assert even.median == 25
+    assert summary_text(odd) == "median 0.0 ms (range 0.0 ms to 0.0 ms)"
+    assert millis_text(1_234_567) == "1234.5 ms"
+}
+
+test "vein_cli bench words slowdowns as plainly as speedups" {
+    assert ratio_text(1_000, 250) == "ratio 4.00: VEIN is 4.00x faster"
+    assert ratio_text(500, 1_100) == "ratio 0.45: VEIN is 2.20x SLOWER"
+    assert ratio_text(100, 103) == "ratio 0.97: VEIN is 1.03x SLOWER"
+    assert ratio_text(205, 100) == "ratio 2.05: VEIN is 2.05x faster"
+    assert ratio_text(700, 700) == "ratio 1.00: no difference"
+    assert ratio_text(0, 700) == "not measurable"
+}
+
+test "vein_cli bench reads the disposition from the VEIN_LOG line only" {
+    let hit = "warning: x\nvein: hit total=3ms compile=0ms hydrate=0ms snapshot=0ms exit=0\n"
+    assert disposition_of(hit) == "hit"
+    assert !forked_in(hit)
+    let forked = "vein: miss forked total=9ms compile=1ms hydrate=1ms snapshot=1ms exit=0\n"
+    assert disposition_of(forked) == "miss"
+    assert forked_in(forked)
+    assert disposition_of("vein: warning: cache disabled, x\n") == ""
+    assert disposition_of("") == ""
+}
+
+test "vein_cli bench fixture has distinct modules and a one-line edit" {
+    let before = module_source(EDITED_MODULE, 0)
+    let after = module_source(EDITED_MODULE, 7)
+    assert before.split("\n").len() == after.split("\n").len()
+    assert before.replace("const TWEAK: u64 = 0", "const TWEAK: u64 = 7") == after
+    assert module_name(3) == "m03"
+    assert main_source().contains("fx.m39.total(24)")
+    assert before.split("pub fn ").len() == FIXTURE_FUNCTIONS_PER_MODULE + 1
+}

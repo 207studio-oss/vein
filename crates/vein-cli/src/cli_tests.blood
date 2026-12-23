@@ -1,0 +1,130 @@
+namespace vein_cli
+
+priv fn check_shape(args: [str]) -> str {
+    try {
+        match parse(args)? {
+            .Help => "help",
+            .Version => "version",
+            .Doctor => "doctor",
+            .Status => "status",
+            .Du => "du",
+            .Verify => "verify",
+            .Gc { cap, dry_run } => {
+                let size: str = match cap {
+                    .Some(bytes) => "$bytes",
+                    .None => "default",
+                }
+                "gc cap=$size dry=$dry_run"
+            }
+            .Serve { bind, dir, token } => {
+                let at: str = dir ?? "default"
+                let secret: str = token ?? "none"
+                "serve ${bind.host} ${bind.port} dir=$at token=$secret"
+            }
+            .Blood { args } => "blood ${std.text.join(args, "|")}",
+            .Bench => "bench",
+        }
+    } catch {
+        e => "error: ${e.render()}",
+    }
+}
+
+priv fn check_line(line: str) -> str {
+    check_shape(line.split(" ").view_of())
+}
+
+test "vein_cli parses every command and its aliases" {
+    assert check_line("help") == "help"
+    assert check_line("--help") == "help"
+    assert check_line("-h") == "help"
+    assert check_line("version") == "version"
+    assert check_line("--version") == "version"
+    assert check_line("-V") == "version"
+    assert check_line("doctor") == "doctor"
+    assert check_line("status") == "status"
+    assert check_line("du") == "du"
+    assert check_line("verify") == "verify"
+    assert check_line("bench") == "bench"
+    assert check_line("verify --help") == "help"
+    assert check_line("gc -h") == "help"
+    assert check_line("serve --help") == "help"
+}
+
+test "vein_cli gc takes a cap and dry run in either spelling" {
+    assert check_line("gc") == "gc cap=default dry=false"
+    assert check_line("gc --dry-run") == "gc cap=default dry=true"
+    assert check_line("gc --cap 8G") == "gc cap=8589934592 dry=false"
+    assert check_line("gc --cap=512M --dry-run") == "gc cap=536870912 dry=true"
+    assert check_line("gc --cap") == "error: --cap needs a value"
+    assert check_line("gc --cap=") == "error: --cap needs a value"
+    assert check_line("gc --cap lots") == "error: bad size in --cap: byte size is not a number"
+    assert check_line("gc --force") == "error: unknown flag '--force' for gc (see vein --help)"
+    assert check_line("gc now") == "error: unexpected argument for gc (see vein --help)"
+}
+
+test "vein_cli resolves the cap from the flag, then VEIN_CAP, then 20 GiB" {
+    assert (try resolve_cap(.Some(5), .Some("1G"))).ok() == .Some(5)
+    assert (try resolve_cap(.None, .Some("1G"))).ok() == .Some(1_073_741_824)
+    assert (try resolve_cap(.None, .None)).ok() == .Some(21_474_836_480)
+    assert (try resolve_cap(.None, .Some(""))).ok() == .Some(21_474_836_480)
+    assert (try resolve_cap(.None, .Some("huge"))).is_err()
+}
+
+test "vein_cli serve has loopback defaults and validates its flags" {
+    assert check_line("serve") == "serve 127.0.0.1 7878 dir=default token=none"
+    assert check_line("serve --bind 0.0.0.0:0 --dir /x --token t") == "serve 0.0.0.0 0 dir=/x token=t"
+    assert check_line("serve --bind=localhost:9 --dir=/y --token=u") == "serve localhost 9 dir=/y token=u"
+    assert check_line("serve --bind nowhere") == "error: bad --bind address 'nowhere', expected HOST:PORT"
+    assert check_line("serve --bind h:70000") == "error: bad --bind address 'h:70000', expected HOST:PORT"
+    assert check_line("serve --bind :80") == "error: bad --bind address ':80', expected HOST:PORT"
+    assert check_line("serve --token") == "error: --token needs a value"
+    assert check_line("serve --port 1") == "error: unknown flag '--port' for serve (see vein --help)"
+}
+
+test "vein_cli rejects missing and unknown commands and flags in one line" {
+    let none: Vec<str> = []
+    assert check_shape(none.view_of()) == "error: no command given"
+    assert check_line("frob") == "error: unknown command 'frob' (see vein --help)"
+    assert check_line("--frob") == "error: unknown flag '--frob' for vein (see vein --help)"
+    assert check_line("status --json") == "error: unknown flag '--json' for status (see vein --help)"
+    assert check_line("du here") == "error: unexpected argument for du (see vein --help)"
+}
+
+test "vein_cli passes everything after blood through untouched" {
+    assert check_line("blood") == "blood "
+    assert check_line("blood --help") == "blood --help"
+    assert check_line("blood --version") == "blood --version"
+    assert check_line("blood gc --cap 1G") == "blood gc|--cap|1G"
+    assert check_line("blood test -- --cap=x -h") == "blood test|--|--cap=x|-h"
+}
+
+test "vein_cli never renders the serve token" {
+    for line in [
+        "serve --tokn=hunter2",
+        "serve --token hunter2 hunter2",
+        "serve hunter2",
+        "serve --token=hunter2 --bind bad",
+        "--token=hunter2 serve",
+        "gc --token=hunter2",
+        "status --token hunter2",
+    ] {
+        let shown = check_line(line)
+        assert shown.starts_with("error: ")
+        assert !shown.contains("hunter2")
+    }
+    assert !listening_line("/d", "127.0.0.1", 7878, true).contains("hunter2")
+    assert listening_line("/d", "127.0.0.1", 81, true) == "vein: serving /d on http://127.0.0.1:81 (bearer token required)\n"
+    assert redact("Bearer hunter2 refused hunter2", "hunter2") == "Bearer *** refused ***"
+    assert redact("unchanged", "") == "unchanged"
+    assert endpoint_of("http://cache.example:7/p?key=hunter2") == "http://cache.example:7/p"
+}
+
+test "vein_cli prefers the serve flag over VEIN_SERVE_TOKEN" {
+    assert serve_token(.Some("flag"), .Some("env")) == "flag"
+    assert serve_token(.None, .Some("env")) == "env"
+    assert serve_token(.None, .None) == ""
+}
+
+test "vein_cli help warns that the token flag is visible in ps" {
+    assert USAGE.contains("--token is visible in ps; VEIN_SERVE_TOKEN is safer")
+}

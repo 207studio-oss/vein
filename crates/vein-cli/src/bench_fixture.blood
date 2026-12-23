@@ -1,0 +1,52 @@
+namespace vein_cli
+
+pub const FIXTURE_MODULES: u64 = 40
+pub const FIXTURE_FUNCTIONS_PER_MODULE: u64 = 9
+pub const EDITED_MODULE: u64 = 17
+
+const FIXTURE_MANIFEST: str = "Package {\n    name: \"fx\"\n    entry: \"fx.main\"\n}\n"
+
+pub fn module_name(index: u64) -> str {
+    if index < 10 { "m0$index" } else { "m$index" }
+}
+
+pub fn module_source(index: u64, tweak: u64) -> str {
+    let name = module_name(index)
+    let out: str = "namespace fx.$name\n\n"
+    out.push("const TWEAK: u64 = $tweak\n")
+    out.push("const SEED: u64 = ${index * 31 + 7}\n\n")
+    out.push("pub struct Item {\n    pub id: u64\n    pub score: u64\n}\n\n")
+    out.push("pub enum Shape {\n    Dot\n    Line { len: u64 }\n    Box { w: u64, h: u64 }\n}\n\n")
+    out.push("pub fn mix(x: u64) -> u64 {\n    (x * 1_103 + SEED) % 1_000_003\n}\n\n")
+    out.push("pub fn items(n: u64) -> Vec<Item> {\n    let found: Vec<Item> = []\n    for i in 0..n {\n        found.push(Item { id: i, score: mix(i + SEED) })\n    }\n    found\n}\n\n")
+    out.push("pub fn best(all: [Item]) -> u64 {\n    let top: u64 = 0\n    for item in all {\n        if item.score > top { top = item.score }\n    }\n    top\n}\n\n")
+    out.push("pub fn label(all: [Item]) -> str {\n    let text: str = \"$name:\"\n    for item in all {\n        if item.score % 3 == 0 { text.push(\"$${item.id},\") }\n    }\n    text\n}\n\n")
+    out.push("pub fn area(shape: Shape) -> u64 {\n    match shape {\n        .Dot => 1,\n        .Line { len } => len,\n        .Box { w, h } => w * h,\n    }\n}\n\n")
+    out.push("pub fn shapes(n: u64) -> u64 {\n    let sum: u64 = 0\n    for i in 0..n {\n        let shape: Shape = if i % 3 == 0 { .Dot } else if i % 3 == 1 { .Line { len: i } } else { .Box { w: i, h: 2 } }\n        sum = (sum + area(shape)) % 1_000_003\n    }\n    sum\n}\n\n")
+    out.push("pub fn histogram(all: [Item]) -> u64 {\n    let buckets: Map<u64, u64> = Map.new()\n    for item in all {\n        let key = item.score % 8\n        let seen: u64 = buckets.lookup(key) ?? 0\n        buckets.insert(key, seen + 1)\n    }\n    buckets.len()\n}\n\n")
+    out.push("pub fn ranked(all: [Item]) -> u64 {\n    let scores: Vec<u64> = [item.score for item in all]\n    scores.sort()\n    if scores.len() == 0 { 0 } else { scores[scores.len() / 2] }\n}\n\n")
+    out.push("pub fn total(n: u64) -> u64 {\n    let all = items(n)\n    let base = best(all.view_of()) + label(all.view_of()).len() + shapes(n) + histogram(all.view_of()) + ranked(all.view_of())\n    (base + TWEAK) % 1_000_003\n}\n")
+    out
+}
+
+pub fn main_source() -> str {
+    let out: str = "namespace fx\n\npub fn main() -> u8 {\n    let sum: u64 = 0\n"
+    for i in 0..FIXTURE_MODULES {
+        out.push("    sum = (sum + fx.${module_name(i)}.total(24)) % 1_000_003\n")
+    }
+    out.push("    (sum % 100).to_u8()\n}\n")
+    out
+}
+
+pub fn write_module(project: str, index: u64, tweak: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(std.path.join(project, "src/${module_name(index)}.blood"), module_source(index, tweak))?
+}
+
+pub fn write_fixture(project: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(project, "src"))?
+    std.sys.write_text(std.path.join(project, "package.blood"), FIXTURE_MANIFEST)?
+    std.sys.write_text(std.path.join(project, "src/main.blood"), main_source())?
+    for i in 0..FIXTURE_MODULES {
+        write_module(project, i, 0)?
+    }
+}

@@ -1,0 +1,246 @@
+namespace vein_cli
+
+pub const DEFAULT_BIND: str = "127.0.0.1:7878"
+pub const DEFAULT_CAP_BYTES: u64 = 21_474_836_480
+
+pub const USAGE: str = """
+vein - content-addressed build accelerator for Blood
+
+usage: vein <command> [options]
+
+commands:
+  blood <args...>          run the Blood compiler through the cache; all args pass through
+  doctor                   check host, compiler, store and remote
+  status                   store contents, live leases and recorded memory peaks
+  du                       store disk usage
+  verify                   re-hash the store offline; exit 1 on damage
+  gc [--cap SIZE] [--dry-run]
+                           shrink the store (default cap: VEIN_CAP, else 20 GiB)
+  serve [--bind ADDR] [--dir DIR] [--token TOKEN]
+                           run a cache server (default 127.0.0.1:7878,
+                           dir $$VEIN_HOME/remote-server, token VEIN_SERVE_TOKEN).
+                           --token is visible in ps; VEIN_SERVE_TOKEN is safer
+  bench                    measure cache behaviour on a generated project
+  help, --help, -h         show this text
+  version, --version, -V   show the version
+"""
+
+pub struct Bind {
+    pub host: str
+    pub port: u16
+}
+
+pub enum Command {
+    Help
+    Version
+    Doctor
+    Status
+    Du
+    Verify
+    Gc { cap: Option<u64>, dry_run: bool }
+    Serve { bind: Bind, dir: Option<str>, token: Option<str> }
+    Blood { args: Vec<str> }
+    Bench
+}
+
+pub enum UsageError {
+    NoCommand
+    UnknownCommand { name: str }
+    UnknownFlag { command: str, flag: str }
+    UnexpectedArgument { command: str }
+    MissingValue { flag: str }
+    BadSize { origin: str, detail: str }
+    BadBind { value: str }
+}
+
+pub fn UsageError.render(e: UsageError) -> str {
+    match e {
+        .NoCommand => "no command given",
+        .UnknownCommand { name } => "unknown command '$name' (see vein --help)",
+        .UnknownFlag { command, flag } => "unknown flag '$flag' for $command (see vein --help)",
+        .UnexpectedArgument { command } => "unexpected argument for $command (see vein --help)",
+        .MissingValue { flag } => "$flag needs a value",
+        .BadSize { origin, detail } => "bad size in $origin: $detail",
+        .BadBind { value } => "bad --bind address '$value', expected HOST:PORT",
+    }
+}
+
+priv fn flag_name(arg: str) -> str {
+    let at: u64 = arg.find("=") ?? arg.len()
+    arg[0..at].clone()
+}
+
+priv fn inline_value(arg: str) -> Option<str> {
+    let at: u64 = arg.find("=") ?? arg.len()
+    if at == arg.len() { return .None }
+    .Some(arg[at + 1..arg.len()].clone())
+}
+
+priv struct Taken {
+    value: str
+    next: u64
+}
+
+priv fn take_value(args: [str], at: u64) -> Taken fails { UsageError } {
+    let flag = flag_name(args[at])
+    let value: str = ""
+    let next = at + 1
+    if inline_value(args[at]) is .Some(inline) {
+        value = inline.clone()
+    } else {
+        if next >= args.len() { fail UsageError.MissingValue { flag: flag.clone() } }
+        value = args[next].clone()
+        next += 1
+    }
+    if value.is_empty() { fail UsageError.MissingValue { flag: flag.clone() } }
+    Taken { value, next }
+}
+
+priv fn stray(command: str, arg: str) -> UsageError {
+    if arg.starts_with("-") {
+        UsageError.UnknownFlag { command: command.clone(), flag: flag_name(arg) }
+    } else {
+        UsageError.UnexpectedArgument { command: command.clone() }
+    }
+}
+
+priv fn asks_help(arg: str) -> bool { arg == "--help" || arg == "-h" }
+
+pub fn parse_bind(text: str) -> Bind fails { UsageError } {
+    let parts = text.split(":")
+    if parts.len() != 2 || parts[0].is_empty() { fail UsageError.BadBind { value: text.clone() } }
+    let port = try {
+        std.num.parse_u64(parts[1])?
+    } catch {
+        std.Malformed { .. } => fail UsageError.BadBind { value: text.clone() },
+        std.Overflow { .. } => fail UsageError.BadBind { value: text.clone() },
+    }
+    if port > 65_535 { fail UsageError.BadBind { value: text.clone() } }
+    Bind { host: parts[0].clone(), port: port.to_u16() }
+}
+
+pub fn parse_size(origin: str, text: str) -> u64 fails { UsageError } {
+    try {
+        vein_core.parse_byte_size(text)?
+    } catch {
+        e => fail UsageError.BadSize { origin: origin.clone(), detail: e.render() },
+    }
+}
+
+pub fn resolve_cap(flag: Option<u64>, env: Option<str>) -> u64 fails { UsageError } {
+    if flag is .Some(cap) { return cap }
+    match env {
+        .None => DEFAULT_CAP_BYTES,
+        .Some(text) => if text.is_empty() { DEFAULT_CAP_BYTES } else { parse_size("VEIN_CAP", text)? },
+    }
+}
+
+priv fn parse_gc(args: [str]) -> Command fails { UsageError } {
+    let cap: Option<u64> = .None
+    let dry_run = false
+    loop (at: u64 = 1) {
+        if at >= args.len() { break }
+        let arg: str = args[at].clone()
+        if asks_help(arg) { return .Help }
+        if flag_name(arg) == "--cap" {
+            let taken = take_value(args, at)?
+            cap = .Some(parse_size("--cap", taken.value)?)
+            continue(taken.next)
+        }
+        if arg != "--dry-run" { fail stray("gc", arg) }
+        dry_run = true
+        continue(at + 1)
+    }
+    .Gc { cap, dry_run }
+}
+
+priv fn parse_serve(args: [str]) -> Command fails { UsageError } {
+    let bind = parse_bind(DEFAULT_BIND)?
+    let dir: Option<str> = .None
+    let token: Option<str> = .None
+    loop (at: u64 = 1) {
+        if at >= args.len() { break }
+        let arg: str = args[at].clone()
+        if asks_help(arg) { return .Help }
+        let flag = flag_name(arg)
+        if flag != "--bind" && flag != "--dir" && flag != "--token" { fail stray("serve", arg) }
+        let taken = take_value(args, at)?
+        if flag == "--bind" {
+            bind = parse_bind(taken.value)?
+        } else if flag == "--dir" {
+            dir = .Some(taken.value.clone())
+        } else {
+            token = .Some(taken.value.clone())
+        }
+        continue(taken.next)
+    }
+    .Serve { bind, dir, token }
+}
+
+priv fn parse_bare(args: [str], command: str, move parsed: Command) -> Command fails { UsageError } {
+    if args.len() == 1 { return parsed }
+    if asks_help(args[1]) && args.len() == 2 { return .Help }
+    fail stray(command, args[1])
+}
+
+pub fn parse(args: [str]) -> Command fails { UsageError } {
+    if args.len() == 0 { fail UsageError.NoCommand }
+    let name: str = args[0].clone()
+    match name {
+        "help" | "--help" | "-h" => parse_bare(args, "help", .Help)?,
+        "version" | "--version" | "-V" => parse_bare(args, "version", .Version)?,
+        "doctor" => parse_bare(args, "doctor", .Doctor)?,
+        "status" => parse_bare(args, "status", .Status)?,
+        "du" => parse_bare(args, "du", .Du)?,
+        "verify" => parse_bare(args, "verify", .Verify)?,
+        "bench" => parse_bare(args, "bench", .Bench)?,
+        "gc" => parse_gc(args)?,
+        "serve" => parse_serve(args)?,
+        "blood" => .Blood { args: [args[i].clone() for i in 1..args.len()] },
+        _ => {
+            if name.starts_with("-") { fail UsageError.UnknownFlag { command: "vein", flag: flag_name(name) } }
+            fail UsageError.UnknownCommand { name: name.clone() }
+        }
+    }
+}
+
+pub fn run(args: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } {
+    try {
+        execute(parse(args)?)?
+    } catch {
+        UsageError.NoCommand => {
+            say("$USAGE\n")
+            complain("no command given")
+            2
+        }
+        e => {
+            complain(e.render())
+            2
+        }
+    }
+}
+
+priv fn execute(command: Command) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } fails { UsageError } {
+    let root = vein_runtime.default_store_root()
+    match command {
+        .Help => {
+            say("$USAGE\n")
+            0
+        }
+        .Version => {
+            say("vein ${vein_core.version()}\n")
+            0
+        }
+        .Doctor => run_doctor(root).emit(),
+        .Status => status_report(root).emit(),
+        .Du => du_report(root).emit(),
+        .Verify => verify_report(root).emit(),
+        .Gc { cap, dry_run } => gc_report(root, resolve_cap(cap, std.sys.Env.var("VEIN_CAP"))?, dry_run).emit(),
+        .Serve { bind, dir, token } => {
+            let served: str = dir ?? std.path.join(root, "remote-server")
+            run_serve(bind, served, serve_token(token, std.sys.Env.var("VEIN_SERVE_TOKEN")))
+        }
+        .Blood { args } => run_passthrough(args.view_of(), root, "."),
+        .Bench => run_bench(),
+    }
+}
