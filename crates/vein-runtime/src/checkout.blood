@@ -1,0 +1,210 @@
+namespace vein_runtime
+
+pub struct Checkout {
+    pub root: str
+    pub cwd_rel: str
+}
+
+pub struct Declined {
+    pub why: str
+}
+
+priv const UNBOUNDED_LINK_FIELDS: str = "c_sources: include_dirs: lib_dirs: ld_flags: c_flags: libs: frameworks:"
+
+priv fn has_file(dir: str, name: str) -> bool needs { std.sys.Fs } {
+    path_exists(std.path.join(dir, name))
+}
+
+priv fn nearest_with(start: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    loop (dir: str = start.clone()) {
+        if has_file(dir, name) { return .Some(dir.clone()) }
+        let up = parent_of(dir)
+        if up == dir || up == "." { return .None }
+        continue(up)
+    }
+}
+
+pub fn Checkout.discover(cwd: str) -> Checkout needs { std.sys.Fs } fails { Declined } {
+    let here = try {
+        std.sys.Fs.resolve(cwd)?
+    } catch {
+        e => fail Declined { why: "cannot resolve working directory: $e" },
+    }
+    let found = match nearest_with(here, "workspace.blood") {
+        .Some(dir) => Option.Some(dir.clone()),
+        .None => nearest_with(here, "package.blood"),
+    }
+    let .Some(root) = found else { fail Declined { why: "not inside a Blood package" } }
+    let .Some(cwd_rel) = below(root, here) else { fail Declined { why: "working directory is outside the workspace" } }
+    Checkout { root: root.clone(), cwd_rel }
+}
+
+priv fn ancestor_inputs(cache: DigestCache, root: str, mut into: Vec<vein_core.EnvInput>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    loop (dir: str = root.clone(), depth: u64 = 1) {
+        let up = parent_of(dir)
+        if up == dir || up == "." { break }
+        for name in ["blood-lint.json", "workspace.blood", "package.blood", "package.lock"] {
+            let path = std.path.join(up, name)
+            if path_exists(path) {
+                into.push(vein_core.EnvInput { name: "@ancestor/$depth/$name", value: cache.digest(path)? })
+            }
+        }
+        continue(up, depth + 1)
+    }
+}
+
+pub struct Inputs {
+    pub reads: Vec<vein_core.Read>
+    pub sources: Vec<vein_core.SourceFile>
+}
+
+priv fn gather(cache: DigestCache, dir: str, prefix: str, excluded: Exclusions, mut found: Inputs) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    let listing = std.sys.Fs.list_lossless(dir)?
+    if !listing.invalid.is_empty() { fail PathError { path: dir.clone() } }
+    for entry in listing.entries {
+        if excluded.names.contains(entry.name) { continue }
+        let path = std.path.join(dir, entry.name)
+        if excluded.paths.contains(path) { continue }
+        let rel: str = if prefix.is_empty() { entry.name.clone() } else { "$prefix/${entry.name}" }
+        if entry.kind is .Dir {
+            gather(cache, path, rel, excluded, mut found)?
+        } else if is_source_name(entry.name) {
+            let .Some(digest) = cache.digest(path)? else { fail PathError { path: path.clone() } }
+            let at = try {
+                vein_core.RPath.new(.Ws, rel)?
+            } catch {
+                _ => fail PathError { path: path.clone() },
+            }
+            found.reads.push(.File { path: at.clone(), digest })
+            found.sources.push(vein_core.SourceFile { path: at, digest })
+        }
+    }
+}
+
+pub fn trace_inputs(cache: DigestCache, root: str, excluded: Exclusions) -> Inputs needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    let reads: Vec<vein_core.Read> = []
+    let sources: Vec<vein_core.SourceFile> = []
+    let found = Inputs { reads, sources }
+    gather(cache, root, "", excluded, mut found)?
+    found.reads.sort()
+    found.sources.sort()
+    let whole = try {
+        vein_core.RPath.new(.Ws, "")?
+    } catch {
+        _ => fail PathError { path: root.clone() },
+    }
+    found.reads.push(.Tree { path: whole, digest: tree_digest_of(cache, root, excluded)? })
+    found
+}
+
+priv fn collect_manifests(dir: str, excluded: Exclusions, mut found: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, PathError } {
+    let listing = std.sys.Fs.list_lossless(dir)?
+    if !listing.invalid.is_empty() { fail PathError { path: dir.clone() } }
+    for entry in listing.entries {
+        if excluded.names.contains(entry.name) { continue }
+        let path = std.path.join(dir, entry.name)
+        if excluded.paths.contains(path) { continue }
+        if entry.kind is .Dir {
+            collect_manifests(path, excluded, mut found)?
+        } else if entry.name == "package.blood" || entry.name == "workspace.blood" {
+            found.push(path.clone())
+        }
+    }
+}
+
+pub fn find_manifests(root: str, excluded: Exclusions) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, PathError } {
+    let found: Vec<str> = []
+    collect_manifests(root, excluded, mut found)?
+    found.sort()
+    found
+}
+
+priv fn refuse_outside_operands(root: str, here: str, args: [str]) needs { std.sys.Fs } fails { Declined } {
+    for arg in args {
+        if arg.starts_with("-") { continue }
+        let joined: str = if arg.starts_with("/") { arg.clone() } else { std.path.join(here, arg) }
+        if !path_exists(joined) { continue }
+        let real = try {
+            std.sys.Fs.resolve(joined)?
+        } catch {
+            e => fail Declined { why: "cannot resolve operand: $e" },
+        }
+        if below(root, real).is_none() { fail Declined { why: "operand is outside the workspace: $arg" } }
+        if real != root && has_file(real, "workspace.blood") { fail Declined { why: "operand is another workspace: $arg" } }
+    }
+}
+
+priv fn quoted_strings(line: str) -> Vec<str> {
+    let parts = line.split("\"")
+    let found: Vec<str> = []
+    for i in 0..parts.len() {
+        if i % 2 == 1 { found.push(parts[i].clone()) }
+    }
+    found
+}
+
+priv fn leaves_root(root: str, manifest: str, value: str) -> bool {
+    let joined: str = if value.starts_with("/") { value.clone() } else { std.path.join(parent_of(manifest), value) }
+    below(root, std.path.normalize(joined)).is_none()
+}
+
+pub fn manifest_objection(root: str, manifest: str, text: str, compiler_version: Option<str>, pin_ignored: bool) -> Option<str> {
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        for field in UNBOUNDED_LINK_FIELDS.split(" ") {
+            if line.contains(field) { return .Some("native link inputs are not traced ($field)") }
+        }
+        if line.starts_with("toolchain:") && !pin_ignored {
+            let pins = quoted_strings(line)
+            if pins.len() != 1 || !pin_matches(pins[0], compiler_version) {
+                return .Some("manifest pins another toolchain")
+            }
+        }
+        for value in quoted_strings(line) {
+            if (value.contains("..") || value.starts_with("/")) && leaves_root(root, manifest, value) {
+                return .Some("manifest refers outside the workspace: $value")
+            }
+        }
+    }
+    .None
+}
+
+priv fn refuse_manifests(root: str, manifests: Vec<str>, compiler: Compiler) needs { std.sys.Fs, std.sys.Env } fails { Declined } {
+    let choice = std.sys.Env.var("BLOOD_TOOLCHAIN")
+    let ignored = choice.is_some()
+    if choice is .Some(wanted) && wanted != "local" && !wanted.is_empty() && !pin_matches(wanted, compiler.version()) {
+        fail Declined { why: "BLOOD_TOOLCHAIN names another version" }
+    }
+    for manifest in manifests {
+        let text = try {
+            std.sys.Fs.read_text(manifest)?
+        } catch {
+            std.sys.IoError { .. } => fail Declined { why: "cannot read $manifest" },
+            std.Malformed { .. } => fail Declined { why: "manifest is not UTF-8: $manifest" },
+        }
+        if manifest_objection(root, manifest, text, compiler.version(), ignored) is .Some(why) {
+            fail Declined { why: why.clone() }
+        }
+    }
+}
+
+priv fn package_family(manifests: Vec<str>) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for manifest in manifests {
+        let text = try {
+            std.sys.Fs.read_text(manifest)?
+        } catch {
+            std.sys.IoError { .. } => continue,
+            std.Malformed { .. } => continue,
+        }
+        for raw in text.split("\n") {
+            let line = raw.trim()
+            if line.starts_with("name:") && quoted_strings(line).len() == 1 {
+                names.push(quoted_strings(line)[0].clone())
+                break
+            }
+        }
+    }
+    names.sort()
+    std.text.join(names, ",")
+}

@@ -1,0 +1,388 @@
+namespace vein_runtime
+
+pub const REMOTE_COOLDOWN_SECS: u64 = 15
+pub const MAX_BLOB_BYTES: u64 = 536_870_912
+pub const MAX_GENERATION_BYTES: u64 = 8_388_608
+priv const MAX_INDEX_BYTES: u64 = 65_536
+priv const CONNECT_MS: u64 = 2_000
+priv const EXCHANGE_MS: u64 = 120_000
+priv const PULL_CANDIDATES: u64 = 4
+
+pub enum RemoteError {
+    BadUrl { detail: str }
+    InsecureToken
+    BadToken
+    Unavailable { detail: str }
+    Rejected { detail: str }
+}
+
+pub fn RemoteError.render(e: RemoteError) -> str {
+    match e {
+        .BadUrl { detail } => "bad remote URL: $detail",
+        .InsecureToken => "refusing to send VEIN_REMOTE_TOKEN over plaintext http to a non-loopback host (set VEIN_REMOTE_ALLOW_INSECURE_TOKEN=1 to override)",
+        .BadToken => "VEIN_REMOTE_TOKEN cannot be sent as a header",
+        .Unavailable { detail } => "remote unavailable: $detail",
+        .Rejected { detail } => "remote refused: $detail",
+    }
+}
+
+pub enum RemoteBackend {
+    Directory(str)
+    Http(str)
+}
+
+pub struct RemoteConfig {
+    priv backend: RemoteBackend
+    priv token: str
+    pub write: bool
+}
+
+priv fn is_ipv4_loopback(host: str) -> bool {
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    for i in 0..4 {
+        let part: str = parts[i].clone()
+        if part.is_empty() || part.len() > 3 { return false }
+        let value = try {
+            std.num.parse_u64(part)?
+        } catch {
+            std.Malformed { .. } => return false,
+            std.Overflow { .. } => return false,
+        }
+        if value > 255 || (i == 0 && value != 127) { return false }
+    }
+    true
+}
+
+priv fn authority_of(url: str) -> str {
+    let start: u64 = url.find("://") ?? 0
+    let rest: str = url[start + 3..url.len()].clone()
+    let end = rest.len()
+    for mark in ["/", "?", "#"] {
+        let at: u64 = rest.find(mark) ?? end
+        if at < end { end = at }
+    }
+    rest[0..end].clone()
+}
+
+priv fn host_of(authority: str) -> str {
+    if authority.starts_with("[") {
+        let close: u64 = authority.find("]") ?? 0
+        if close == 0 { return authority.clone() }
+        let after: str = authority[close + 1..authority.len()].clone()
+        if !after.is_empty() && !after.starts_with(":") { return authority.clone() }
+        return authority[1..close].clone()
+    }
+    let parts = authority.split(":")
+    if parts.len() > 2 { return authority.clone() }
+    parts[0].clone()
+}
+
+pub fn is_loopback_url(url: str) -> bool {
+    let authority = authority_of(url)
+    if authority.contains("@") || authority.contains("\\") || authority.contains("%") { return false }
+    let host = host_of(authority)
+    host == "localhost" || host == "::1" || is_ipv4_loopback(host)
+}
+
+pub fn RemoteConfig.parse(url: str, token: str, write: bool, allow_insecure_token: bool) -> RemoteConfig fails { RemoteError } {
+    let trimmed: str = if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() }
+    if trimmed.starts_with("file://") {
+        let path: str = trimmed[7..trimmed.len()].clone()
+        if !path.starts_with("/") { fail RemoteError.BadUrl { detail: "file:// needs an absolute path" } }
+        return RemoteConfig { backend: .Directory(path), token: "", write }
+    }
+    let plain = trimmed.starts_with("http://")
+    if !plain && !trimmed.starts_with("https://") { fail RemoteError.BadUrl { detail: "expected file://, http:// or https://" } }
+    let authority = authority_of(trimmed)
+    if authority.is_empty() || authority.contains("@") || authority.contains("\\") {
+        fail RemoteError.BadUrl { detail: "the authority must be a plain host and port" }
+    }
+    for i in 0..token.len() {
+        if token.byte(i) <= 32 || token.byte(i) >= 127 { fail RemoteError.BadToken }
+    }
+    if plain && !token.is_empty() && !allow_insecure_token && !is_loopback_url(trimmed) { fail RemoteError.InsecureToken }
+    RemoteConfig { backend: .Http(trimmed.clone()), token: token.clone(), write }
+}
+
+pub fn RemoteConfig.from_env() -> Option<RemoteConfig> needs { std.sys.Env } fails { RemoteError } {
+    let url: str = std.sys.Env.var("VEIN_REMOTE_URL") ?? ""
+    if url.is_empty() { return .None }
+    let token: str = std.sys.Env.var("VEIN_REMOTE_TOKEN") ?? ""
+    let write = std.sys.Env.var("VEIN_REMOTE_WRITE") == .Some("1")
+    let allow = std.sys.Env.var("VEIN_REMOTE_ALLOW_INSECURE_TOKEN") == .Some("1")
+    .Some(RemoteConfig.parse(url, token, write, allow)?)
+}
+
+@derive(Copy, Eq)
+priv enum RemoteKind { Blob, Generation, Probe }
+
+priv fn kind_route(kind: RemoteKind) -> str {
+    match kind {
+        .Blob => "blobs",
+        .Generation => "generations",
+        .Probe => "probes",
+    }
+}
+
+priv fn kind_cap(kind: RemoteKind) -> u64 {
+    match kind {
+        .Blob => MAX_BLOB_BYTES,
+        .Generation => MAX_GENERATION_BYTES,
+        .Probe => MAX_INDEX_BYTES,
+    }
+}
+
+struct Exchange {
+    status: u16
+    body: Vec<u8>
+}
+
+priv fn authorised(move request: http.ClientRequest, token: str) -> http.ClientRequest fails { RemoteError } {
+    if token.is_empty() { return request }
+    try {
+        request.with_bearer(token)?
+    } catch {
+        _ => fail RemoteError.BadToken,
+    }
+}
+
+priv fn exchange(move request: http.ClientRequest) -> Exchange needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
+    let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { http.DnsLookup, http.ClientFetch(config) } {
+        try {
+            let response = http.Client.execute(request)?
+            Exchange { status: response.status, body: response.body.clone() }
+        } catch {
+            e => fail RemoteError.Unavailable { detail: "$e" },
+        }
+    }
+}
+
+priv fn call(config: RemoteConfig, base: str, method: http.Method, kind: RemoteKind, hex: str, body: [u8]) -> Exchange needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
+    let request = http.ClientRequest.new(method, "$base/v1/${kind_route(kind)}/$hex")
+    if method == .Put {
+        request = request.with_bytes_body([b for b in body])
+    }
+    let timed = request.with_timeout(http.ClientTimeout { connect_ms: CONNECT_MS, headers_ms: EXCHANGE_MS, total_ms: EXCHANGE_MS, idle_ms: 30_000 })
+        .with_max_response_bytes(kind_cap(kind))
+    exchange(authorised(move timed, config.token)?)?
+}
+
+priv fn directory_store(path: str) -> CasStore needs { std.sys.Fs } fails { RemoteError } {
+    try {
+        CasStore.open(path)?
+    } catch {
+        e => fail RemoteError.Unavailable { detail: e.render() },
+    }
+}
+
+priv fn directory_fetch(path: str, kind: RemoteKind, digest: vein_core.Digest) -> Option<Vec<u8>> needs { std.sys.Fs } fails { RemoteError } {
+    let store = directory_store(path)?
+    let at: str = match kind {
+        .Blob => store.blob_path(digest),
+        .Generation => store.path("generations/${digest.to_hex()}"),
+        .Probe => store.path("probes/${digest.to_hex()}"),
+    }
+    if !path_exists(at) { return .None }
+    try {
+        if std.sys.Fs.lstat(at)?.len > kind_cap(kind) { fail RemoteError.Rejected { detail: "oversized object" } }
+        .Some(std.sys.Fs.read(at)?)
+    } catch {
+        std.sys.IoError { kind: why, .. } => fail RemoteError.Unavailable { detail: std.sys.IoKind.message(why) },
+        _ => ?,
+    }
+}
+
+priv fn fetch(config: RemoteConfig, kind: RemoteKind, digest: vein_core.Digest) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
+    match config.backend {
+        .Directory(path) => directory_fetch(path, kind, digest)?,
+        .Http(base) => {
+            let empty: Vec<u8> = []
+            let reply = call(config, base, .Get, kind, digest.to_hex(), empty.view_of())?
+            if reply.status == 404 { return .None }
+            if reply.status != 200 { fail RemoteError.Rejected { detail: "GET answered ${reply.status}" } }
+            .Some(reply.body.clone())
+        }
+    }
+}
+
+priv fn holds_blob(config: RemoteConfig, digest: vein_core.Digest) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
+    match config.backend {
+        .Directory(path) => directory_store(path)?.has_blob(digest),
+        .Http(base) => {
+            let empty: Vec<u8> = []
+            let reply = call(config, base, .Head, .Blob, digest.to_hex(), empty.view_of())?
+            if reply.status != 200 && reply.status != 404 { fail RemoteError.Rejected { detail: "HEAD answered ${reply.status}" } }
+            reply.status == 200
+        }
+    }
+}
+
+priv fn upload_into(store: CasStore, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError, vein_core.CodecError } {
+    match kind {
+        .Blob => {
+            let _ = store.put_bytes(body)?
+        }
+        .Generation => {
+            let _ = store.put_generation(vein_core.decode_generation(body)?)?
+        }
+        .Probe => {
+            let index = vein_core.decode_probe_index(body)?
+            store.record_probes(vein_core.ProbeId { digest }, oldest_first(index).view_of())?
+        }
+    }
+}
+
+priv fn directory_upload(path: str, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { RemoteError } {
+    let store = directory_store(path)?
+    try {
+        upload_into(store, kind, digest, body)?
+    } catch {
+        StoreError.Io { detail } => fail RemoteError.Unavailable { detail },
+        StoreError.Lock { detail } => fail RemoteError.Unavailable { detail },
+        StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } => fail RemoteError.Rejected { detail: "remote store object unusable" },
+        e => fail RemoteError.Rejected { detail: e.render() },
+    }
+}
+
+priv fn oldest_first(index: vein_core.ProbeIndex) -> Vec<vein_core.Digest> {
+    let newest = index.generations()
+    let ordered: Vec<vein_core.Digest> = []
+    for i in 0..newest.len() {
+        ordered.push(newest[newest.len() - 1 - i])
+    }
+    ordered
+}
+
+priv fn upload(config: RemoteConfig, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
+    if body.len() > kind_cap(kind) { fail RemoteError.Rejected { detail: "object exceeds the remote size limit" } }
+    match config.backend {
+        .Directory(path) => directory_upload(path, kind, digest, body)?,
+        .Http(base) => {
+            let reply = call(config, base, .Put, kind, digest.to_hex(), body)?
+            if reply.status != 200 && reply.status != 201 && reply.status != 204 {
+                fail RemoteError.Rejected { detail: "PUT answered ${reply.status}" }
+            }
+        }
+    }
+}
+
+priv fn health_path(store: CasStore) -> str { store.path("remote-unhealthy") }
+
+pub fn remote_cooling_down(store: CasStore) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let failed = try {
+        std.num.parse_u64(std.sys.Fs.read_text(health_path(store))?.trim())?
+    } catch {
+        std.sys.IoError { .. } => return false,
+        std.Malformed { .. } => return false,
+        std.Overflow { .. } => return false,
+    }
+    let now = vein_sys.now_unix()
+    now >= failed && now - failed < REMOTE_COOLDOWN_SECS
+}
+
+priv fn mark_unhealthy(store: CasStore) needs { std.sys.Fs, std.sys.Clock } {
+    let stamp = "${vein_sys.now_unix()}\n"
+    let _: Result<(), std.sys.IoError> = try vein_sys.atomic_write(health_path(store), std.bytes.of_str(stamp).view_of())
+}
+
+priv fn decode_remote_index(bytes: Vec<u8>) -> vein_core.ProbeIndex fails { RemoteError } {
+    try {
+        vein_core.decode_probe_index(bytes.view_of())?
+    } catch {
+        e => fail RemoteError.Rejected { detail: "probe index: ${e.render()}" },
+    }
+}
+
+priv fn decode_remote_generation(bytes: Vec<u8>, expected: vein_core.Digest) -> vein_core.Generation fails { RemoteError } {
+    let generation = try {
+        vein_core.decode_generation(bytes.view_of())?
+    } catch {
+        e => fail RemoteError.Rejected { detail: "generation: ${e.render()}" },
+    }
+    if generation.digest() != expected { fail RemoteError.Rejected { detail: "generation does not match its digest" } }
+    generation
+}
+
+priv fn import_blob(store: CasStore, config: RemoteConfig, digest: vein_core.Digest) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError, StoreError } {
+    if store.has_blob(digest) { return true }
+    let .Some(bytes) = fetch(config, .Blob, digest)? else { return false }
+    if vein_core.Digest.hash_bytes(bytes.view_of()) != digest { fail RemoteError.Rejected { detail: "blob does not match its digest" } }
+    let _ = store.put_bytes(bytes.view_of())?
+    true
+}
+
+priv fn import_candidate(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, digest: vein_core.Digest, accept: (vein_core.Generation) -> bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError, StoreError } {
+    let .Some(bytes) = fetch(config, .Generation, digest)? else { return false }
+    let generation = decode_remote_generation(bytes, digest)?
+    if generation.probe != probe || generation.exit_code != 0 || !accept(generation) { return false }
+    for blob in generation.required_blobs() {
+        if !import_blob(store, config, blob)? { return false }
+    }
+    let _ = store.put_generation(generation)?
+    store.record_probe(probe, digest)?
+    true
+}
+
+priv fn pull_generations(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, accept: (vein_core.Generation) -> bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError, StoreError } {
+    let .Some(bytes) = fetch(config, .Probe, probe.digest)? else { return false }
+    let index = decode_remote_index(bytes)?
+    let listed = index.generations()
+    let limit: u64 = if listed.len() < PULL_CANDIDATES { listed.len() } else { PULL_CANDIDATES }
+    for i in 0..limit {
+        if import_candidate(store, config, probe, listed[i], accept)? { return true }
+    }
+    false
+}
+
+pub fn CasStore.pull(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, accept: (vein_core.Generation) -> bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
+    if remote_cooling_down(store) { fail RemoteError.Unavailable { detail: "cooling down after a recent failure" } }
+    try {
+        pull_generations(store, config, probe, accept)?
+    } catch {
+        RemoteError.Unavailable { detail } => {
+            mark_unhealthy(store)
+            fail RemoteError.Unavailable { detail: detail.clone() }
+        }
+        StoreError.Io { detail } => fail RemoteError.Rejected { detail: detail.clone() },
+        StoreError.Lock { detail } => fail RemoteError.Rejected { detail: detail.clone() },
+        StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } => fail RemoteError.Rejected { detail: "local store object unusable" },
+        RemoteError.BadUrl { detail } => fail RemoteError.BadUrl { detail: detail.clone() },
+        RemoteError.Rejected { detail } => fail RemoteError.Rejected { detail: detail.clone() },
+        RemoteError.InsecureToken => fail RemoteError.InsecureToken,
+        RemoteError.BadToken => fail RemoteError.BadToken,
+    }
+}
+
+priv fn push_generation(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, digest: vein_core.Digest) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError, StoreError } {
+    let generation = store.load_generation(digest)?
+    for blob in generation.required_blobs() {
+        if !holds_blob(config, blob)? {
+            upload(config, .Blob, blob, store.get_blob(blob)?.view_of())?
+        }
+    }
+    upload(config, .Generation, digest, vein_core.encode_generation(generation).view_of())?
+    let index = vein_core.ProbeIndex.new()
+    index.record(digest)
+    upload(config, .Probe, probe.digest, vein_core.encode_probe_index(index).view_of())?
+}
+
+pub fn CasStore.push(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, digest: vein_core.Digest) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
+    if remote_cooling_down(store) { fail RemoteError.Unavailable { detail: "cooling down after a recent failure" } }
+    try {
+        push_generation(store, config, probe, digest)?
+    } catch {
+        RemoteError.Unavailable { detail } => {
+            mark_unhealthy(store)
+            fail RemoteError.Unavailable { detail: detail.clone() }
+        }
+        StoreError.Io { detail } => fail RemoteError.Rejected { detail: detail.clone() },
+        StoreError.Lock { detail } => fail RemoteError.Rejected { detail: detail.clone() },
+        StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } => fail RemoteError.Rejected { detail: "local store object unusable" },
+        RemoteError.BadUrl { detail } => fail RemoteError.BadUrl { detail: detail.clone() },
+        RemoteError.Rejected { detail } => fail RemoteError.Rejected { detail: detail.clone() },
+        RemoteError.InsecureToken => fail RemoteError.InsecureToken,
+        RemoteError.BadToken => fail RemoteError.BadToken,
+    }
+}

@@ -1,0 +1,102 @@
+namespace vein_runtime
+
+pub struct Compiler {
+    pub path: str
+}
+
+priv fn process_detail(e: vein_sys.ProcessError) -> str {
+    match e {
+        .ProgramNotFound { program } => "program not found: $program",
+        .BadWorkingDirectory { cwd } => "bad working directory: $cwd",
+        .BadEnvironment { name } => "bad environment entry: $name",
+        .Spawn { program, detail } => "cannot start $program: $detail",
+        .Io { detail } => detail.clone(),
+    }
+}
+
+priv fn parent_of(path: str) -> str { std.path.parent(path) ?? "." }
+
+priv fn leaf_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+pub fn Compiler.locate() -> Compiler needs { std.sys.Env, std.sys.Fs } fails { DriverError } {
+    let named: str = std.sys.Env.var("VEIN_BLOOD_BIN") ?? "blood"
+    let found = try {
+        vein_sys.find_program(named)?
+    } catch {
+        e => fail DriverError.CompilerNotFound { detail: process_detail(e) },
+    }
+    try {
+        Compiler { path: std.sys.Fs.resolve(found)? }
+    } catch {
+        e => fail DriverError.CompilerNotFound { detail: "$e" },
+    }
+}
+
+pub fn Compiler.version(c: Compiler) -> Option<str> {
+    let dir = leaf_name(parent_of(c.path))
+    if dir.len() > 1 && dir.starts_with("v") { .Some(dir[1..dir.len()].clone()) } else { .None }
+}
+
+pub fn pin_matches(pin: str, version: Option<str>) -> bool {
+    let wanted: str = if pin.starts_with("v") { pin[1..pin.len()].clone() } else { pin.clone() }
+    version == .Some(wanted)
+}
+
+priv fn hash_present(cache: DigestCache, path: str, mut h: vein_core.CanonicalHasher) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !path_exists(path) { return }
+    if cache.digest(path)? is .Some(digest) {
+        h.str(leaf_name(path))
+        h.digest(digest)
+    }
+}
+
+priv fn program_path(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    match (try vein_sys.find_program(name)) {
+        .Ok(found) => .Some(found.clone()),
+        .Err(_) => .None,
+    }
+}
+
+priv fn host_tool_paths() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let paths: Vec<str> = []
+    for name in ["BLOOD_CC", "BLOOD_RELEASE_CC", "BLOOD_DEV_CC", "BLOOD_LD", "CC"] {
+        if std.sys.Env.var(name) is .Some(chosen) {
+            if program_path(chosen) is .Some(found) { paths.push(found.clone()) }
+        }
+    }
+    let selected: str = std.sys.Env.var("DEVELOPER_DIR") ?? "/var/db/xcode_select_link"
+    let developer: str = if path_exists(selected) { selected } else { "/Library/Developer/CommandLineTools" }
+    if path_exists(developer) {
+        for tool in ["usr/bin/clang", "usr/bin/ld", "Toolchains/XcodeDefault.xctoolchain/usr/bin/clang", "Toolchains/XcodeDefault.xctoolchain/usr/bin/ld", "SDKs/MacOSX.sdk/SDKSettings.json"] {
+            paths.push(std.path.join(developer, tool))
+        }
+    } else {
+        for name in ["cc", "clang", "ld"] {
+            if program_path(name) is .Some(found) { paths.push(found.clone()) }
+        }
+    }
+    paths
+}
+
+pub fn Compiler.identity(c: Compiler, cache: DigestCache) -> vein_core.Digest needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    let h = vein_core.CanonicalHasher.new("toolchain")
+    let .Some(binary) = cache.digest(c.path)? else { fail PathError { path: c.path.clone() } }
+    h.digest(binary)
+    let home = parent_of(c.path)
+    hash_present(cache, std.path.join(home, "blood-dev"), mut h)?
+    for part in ["std-store", "share"] {
+        let dir = std.path.join(home, part)
+        if path_exists(dir) {
+            h.str(part)
+            h.digest(tree_digest_of(cache.for_immutable_installs(), dir, Exclusions.none())?)
+        }
+    }
+    for tool in host_tool_paths() {
+        let real = if path_exists(tool) { std.sys.Fs.resolve(tool)? } else { tool.clone() }
+        hash_present(cache, real, mut h)?
+    }
+    h.finish()
+}

@@ -1,0 +1,86 @@
+namespace vein_runtime
+
+priv fn check_roots(ws: str) -> RootMap {
+    let roots = RootMap.new()
+    roots.bind(.Ws, ws)
+    roots
+}
+
+priv fn check_reads(store: CasStore, ws: str, move generation: vein_core.Generation) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let owned = CasStore.open(store.root()) catch { other => return other.render() }
+    provide { FsOracle(owned, check_roots(ws), Exclusions.workspace()) } {
+        try {
+            let _ = vein_core.validate(generation)?
+            "valid"
+        } catch {
+            e => e.render(),
+        }
+    }
+}
+
+priv fn check_observed(store: CasStore, ws: str, blob: vein_core.Digest) -> vein_core.Generation needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    let generation = check_generation("oracle", blob, 5)
+    let source = std.path.join(ws, "src/main.blood")
+    let .Some(main) = store.digest_cache().digest(source)? else { fail PathError { path: source.clone() } }
+    generation.reads = [
+        .File { path: check_path("src/main.blood"), digest: main },
+        .Absent { path: check_path("blood-lint.json") },
+        .Tree { path: check_path("src"), digest: tree_digest_of(store.digest_cache(), std.path.join(ws, "src"), Exclusions.workspace())? },
+    ]
+    generation
+}
+
+test "vein_runtime oracle invalidates on edit, add, delete and mode change" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-oracle")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "ws")
+        let source = std.path.join(ws, "src/main.blood")
+        check_write(source, "one")?
+        check_write(std.path.join(ws, "src/util.blood"), "util")?
+        let blob = store.put_bytes(std.bytes.of_str("bytes").view_of())?
+        assert check_reads(store, ws, check_observed(store, ws, blob)?) == "valid"
+
+        let edited = check_observed(store, ws, blob)?
+        check_write(source, "two")?
+        assert check_reads(store, ws, edited) == "file changed or unreadable: Ws:src/main.blood"
+
+        let added = check_observed(store, ws, blob)?
+        let extra = std.path.join(ws, "src/extra.blood")
+        check_write(extra, "new")?
+        assert check_reads(store, ws, added) == "directory tree changed or unreadable: Ws:src"
+
+        let deleted = check_observed(store, ws, blob)?
+        std.sys.Fs.remove(extra)?
+        assert check_reads(store, ws, deleted) == "directory tree changed or unreadable: Ws:src"
+
+        let chmodded = check_observed(store, ws, blob)?
+        set_file_bits(std.path.join(ws, "src/util.blood"), true)?
+        assert check_reads(store, ws, chmodded) == "directory tree changed or unreadable: Ws:src"
+
+        let linted = check_observed(store, ws, blob)?
+        check_write(std.path.join(ws, "blood-lint.json"), "{}")?
+        assert check_reads(store, ws, linted) == "file expected to be absent now exists: Ws:blood-lint.json"
+        std.sys.Fs.remove(std.path.join(ws, "blood-lint.json"))?
+
+        let ignored = check_observed(store, ws, blob)?
+        check_write(std.path.join(ws, "src/.blood/cache"), "noise")?
+        assert check_reads(store, ws, ignored) == "valid"
+
+        let damaged = check_observed(store, ws, blob)?
+        check_flip(store.blob_path(blob), 0)?
+        assert check_reads(store, ws, damaged) == "store blob is missing: ${blob.to_hex()}"
+    }
+}
+
+test "vein_runtime root map prefers the longest root and refuses siblings" {
+    let roots = RootMap.new()
+    roots.bind(.Ws, "/w/project/")
+    roots.bind(.Store, "/w/project/.blood")
+    assert roots.relativize("/w/project/src/a.blood") == .Some(check_path("src/a.blood"))
+    let inner = roots.relativize("/w/project/.blood/store-main")
+    assert inner.map({ move p => p.render() }) == .Some("Store:store-main")
+    assert roots.relativize("/w/project-other/a") == .None
+    assert roots.resolve(check_path("src/a.blood")) == .Some("/w/project/src/a.blood")
+}

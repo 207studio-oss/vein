@@ -1,0 +1,32 @@
+namespace vein_runtime
+
+pub const DEFAULT_FLIGHT_TIMEOUT_MS: u64 = 1_800_000
+
+pub linear struct Flight {
+    priv lock: vein_sys.FileLock
+    priv coalesced: bool
+}
+
+pub fn Flight.coalesced(f: Flight) -> bool { f.coalesced }
+
+pub fn Flight.release(move f: Flight) needs { std.sys.Fs } {
+    let Flight { lock, coalesced: _ } = move f
+    vein_sys.FileLock.release(move lock)
+}
+
+priv fn flight_path(store: CasStore, probe: vein_core.ProbeId) -> str {
+    store.path("locks/flight-${probe.digest.to_hex()}")
+}
+
+pub fn CasStore.join_flight(store: CasStore, probe: vein_core.ProbeId, timeout_ms: u64) -> Flight needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+    let path = flight_path(store, probe)
+    try {
+        match vein_sys.FileLock.try_acquire(path)? {
+            .Some(lock) => Flight { lock, coalesced: false },
+            .None => Flight { lock: vein_sys.FileLock.acquire(path, timeout_ms)?, coalesced: true },
+        }
+    } catch {
+        vein_sys.LockError.Timeout { path: at, .. } => fail StoreError.Lock { detail: "timed out on $at" },
+        vein_sys.LockError.Io { path: at, detail } => fail StoreError.Lock { detail: "$at: $detail" },
+    }
+}

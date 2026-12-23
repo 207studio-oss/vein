@@ -1,7 +1,0 @@
-namespace vein_runtime
-
-pub fn schema_version() -> str { "vein-1" }
-
-test "vein_runtime schema_version" {
-    assert schema_version() == "vein-1"
-}

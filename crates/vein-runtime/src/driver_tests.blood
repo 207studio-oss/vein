@@ -1,0 +1,365 @@
+namespace vein_runtime
+
+const FIXTURE_MANIFEST: str = "Package {\n    name: \"tiny\"\n    entry: \"tiny.main\"\n}\n"
+const FIXTURE_MAIN: str = "namespace tiny\n\npub fn main() -> u8 { 0 }\n\ntest \"adds\" { assert 1u64 + 2 == 3 }\n"
+
+priv fn check_store(home: str) -> CasStore needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, StoreError } {
+    let temp: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let shared = std.path.join(temp, "vein-test-digest-records")
+    std.sys.Fs.make_dir_all(shared)?
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.symlink(shared, std.path.join(home, "digest_cache"))?
+    CasStore.open(home)?
+}
+
+priv fn check_fixture(ws: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    check_write(std.path.join(ws, "package.blood"), FIXTURE_MANIFEST)?
+    check_write(std.path.join(ws, "src/main.blood"), FIXTURE_MAIN)?
+}
+
+priv fn check_run_forking(store: CasStore, ws: str, command: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
+    let args = command.split(" ")
+    let outcome = run_blood(args.view_of(), ws, store)?
+    std.sys.Stdio.eprintln("$command: ${log_line(outcome)} lookup")
+    outcome
+}
+
+priv fn check_run(store: CasStore, ws: str, command: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed } {
+    let patch = std.sys.EnvPatch.new().set("VEIN_FORK", "0")?
+    provide { std.sys.Env.Overlay(patch) } { check_run_forking(store, ws, command)? }
+}
+
+priv fn check_text(bytes: Vec<u8>) -> str {
+    std.text.from_utf8_slice(bytes.view_of()) ?? "<binary>"
+}
+
+priv fn check_file(path: str) -> vein_core.Digest needs { std.sys.Fs } {
+    try {
+        vein_core.Digest.hash_bytes(std.sys.Fs.read(path)?.view_of())
+    } catch {
+        std.sys.IoError { .. } => digest_of_text("<absent>"),
+    }
+}
+
+priv fn check_runs_binary(path: str) -> i32 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    match (try vein_sys.run_command(vein_sys.CommandSpec.new(path))) {
+        .Ok(out) => out.exit_code,
+        .Err(_) => -1,
+    }
+}
+
+test "vein_runtime driver replays a build byte for byte and from a second worktree" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-driver")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        check_fixture(ws)?
+        let binary = std.path.join(ws, "tiny")
+
+        let cold = check_run(store, ws, "build")?
+        assert cold.disposition == .Miss && cold.exit_code == 0
+        assert cold.note == ""
+        let built = check_file(binary)
+        assert check_text(cold.stdout.clone()) == "ok: built tiny.main -> tiny\n"
+
+        let warm = check_run(store, ws, "build")?
+        assert warm.disposition == .Hit
+        assert warm.stdout == cold.stdout && warm.stderr == cold.stderr && warm.exit_code == 0
+
+        std.sys.Fs.remove(binary)?
+        let restored = check_run(store, ws, "build")?
+        assert restored.disposition == .Hit
+        assert check_file(binary) == built
+        assert check_runs_binary(binary) == 0
+
+        let other = std.path.join(t.path(), "b")
+        check_fixture(other)?
+        let shared = check_run(store, other, "build")?
+        assert shared.disposition == .Hit
+        assert check_file(std.path.join(other, "tiny")) == built
+    }
+}
+
+test "vein_runtime driver misses on edits, additions and new compiler variables" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-driver-miss")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        check_fixture(ws)?
+        assert check_run(store, ws, "check")?.disposition == .Miss
+        assert check_run(store, ws, "check")?.disposition == .Hit
+
+        check_write(std.path.join(ws, "src/main.blood"), FIXTURE_MAIN.replace("{ 0 }", "{ 1 }"))?
+        assert check_run(store, ws, "check")?.disposition == .Miss
+        assert check_run(store, ws, "check")?.disposition == .Hit
+
+        check_write(std.path.join(ws, "src/extra.blood"), "namespace tiny\n\npub fn extra() -> u8 { 2 }\n")?
+        assert check_run(store, ws, "check")?.disposition == .Miss
+
+    }
+}
+
+test "vein_runtime driver misses when lint configuration appears in or above the workspace" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-driver-config")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        check_fixture(ws)?
+        assert check_run(store, ws, "check")?.disposition == .Miss
+        check_write(std.path.join(ws, "blood-lint.json"), "{}\n")?
+        assert check_run(store, ws, "check")?.disposition == .Miss
+        assert check_run(store, ws, "check")?.disposition == .Hit
+
+        check_write(std.path.join(t.path(), "blood-lint.json"), "{}\n")?
+        assert check_run(store, ws, "check")?.disposition == .Miss
+    }
+}
+
+test "vein_runtime driver never caches a compile error and bypasses unsafe requests" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-driver-error")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        check_fixture(ws)?
+        check_write(std.path.join(ws, "src/main.blood"), "namespace tiny\n\npub fn main() -> u8 { true }\n")?
+        let first = check_run(store, ws, "check")?
+        let second = check_run(store, ws, "check")?
+        assert first.disposition == .Miss && second.disposition == .Miss
+        assert first.exit_code != 0 && second.exit_code == first.exit_code
+        assert "${check_text(first.stdout.clone())}${check_text(first.stderr.clone())}".contains("type_mismatch")
+        assert store.usage()?.generations.count == 0
+        check_fixture(ws)?
+        let ran = check_run(store, ws, "run")?
+        assert ran.disposition == .Bypass && ran.exit_code == 0
+        assert check_run(store, ws, "lint --fix")?.disposition == .Bypass
+        assert store.usage()?.generations.count == 0
+    }
+}
+
+test "vein_runtime driver treats a corrupted blob as a miss and rebuilds correctly" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-driver-corrupt")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        check_fixture(ws)?
+        assert check_run(store, ws, "build -o out/app")?.disposition == .Miss
+        let app = std.path.join(ws, "out/app")
+        let built = check_file(app)
+        check_flip(store.blob_path(built), 100)?
+        std.sys.Fs.remove(app)?
+        let rebuilt = check_run(store, ws, "build -o out/app")?
+        assert rebuilt.disposition == .Miss && rebuilt.exit_code == 0
+        assert check_file(app) == built
+        assert store.has_blob(built)
+        std.sys.Fs.remove(app)?
+        assert check_run(store, ws, "build -o out/app")?.disposition == .Hit
+        assert check_file(app) == built
+    }
+}
+
+test "vein_runtime driver replays test results and hydrates a fresh worktree" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-driver-fork")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        check_fixture(ws)?
+        let cold = check_run_forking(store, ws, "test")?
+        assert cold.disposition == .Miss && cold.exit_code == 0
+        let warm = check_run_forking(store, ws, "test")?
+        assert warm.disposition == .Hit && warm.stdout == cold.stdout && warm.stderr == cold.stderr
+
+        let fork = std.path.join(t.path(), "b")
+        check_fixture(fork)?
+        check_write(std.path.join(fork, "src/extra.blood"), "namespace tiny\n\ntest \"subtracts\" { assert 3u64 - 2 == 1 }\n")?
+        assert !has_live_store(fork)
+        let forked = check_run_forking(store, fork, "test")?
+        assert forked.disposition == .Miss && forked.exit_code == 0
+        assert !cold.forked && forked.forked
+        assert has_live_store(fork)
+        assert check_text(forked.stdout.clone()).contains("passed=2")
+    }
+}
+
+test "vein_runtime driver reuses test verdicts in a hydrated worktree" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-driver-reuse")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        check_fixture(ws)?
+        assert check_run_forking(store, ws, "test")?.disposition == .Miss
+        let commented = std.path.join(t.path(), "c")
+        check_fixture(commented)?
+        check_write(std.path.join(commented, "src/main.blood"), "${FIXTURE_MAIN}// note\n")?
+        let reused = check_run_forking(store, commented, "test")?
+        assert reused.forked && reused.disposition == .Miss
+        assert check_text(reused.stdout.clone()).contains("cached=1")
+    }
+}
+
+priv fn check_run_with_remote(store: CasStore, ws: str, url: str, write: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed } {
+    let patch = std.sys.EnvPatch.new().set("VEIN_REMOTE_URL", url)?.set("VEIN_REMOTE_WRITE", write)?
+    provide { std.sys.Env.Overlay(patch) } { check_run(store, ws, "build")? }
+}
+
+test "vein_runtime driver serves a second machine from a file remote and ignores a broken one" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-driver-remote")?
+        defer std.test.TempDir.close_quiet(move t)
+        let url = "file://${std.path.join(t.path(), "shared")}"
+        let ws = std.path.join(t.path(), "a")
+        check_fixture(ws)?
+        let first = check_store(std.path.join(t.path(), "machine-one"))?
+        let built = check_run_with_remote(first, ws, url, "1")?
+        assert built.disposition == .Miss && built.note == ""
+        let artifact = check_file(std.path.join(ws, "tiny"))
+
+        let other = std.path.join(t.path(), "b")
+        check_fixture(other)?
+        let second = check_store(std.path.join(t.path(), "machine-two"))?
+        let pulled = check_run_with_remote(second, other, url, "0")?
+        assert pulled.disposition == .RemoteHit
+        assert pulled.stdout == built.stdout && pulled.stderr == built.stderr
+        assert check_file(std.path.join(other, "tiny")) == artifact
+
+        let third = check_store(std.path.join(t.path(), "machine-three"))?
+        let unreachable = check_run_with_remote(third, other, "http://127.0.0.1:1", "1")?
+        assert unreachable.disposition == .Miss && unreachable.exit_code == 0
+        assert unreachable.note.contains("remote")
+    }
+}
+
+const PUBLISHER_SCRIPT: str = "import fcntl,os,sys,time\nf=open(sys.argv[1],'a+')\nfcntl.flock(f,fcntl.LOCK_EX)\nopen(sys.argv[2],'w').close()\ntime.sleep(float(sys.argv[3]))\nos.rename(sys.argv[4],sys.argv[5])"
+
+priv fn check_publisher(lock: str, ready: str, parked: str, published: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/python3")
+    for a in ["-I", "-c", PUBLISHER_SCRIPT] {
+        std.sys.arg(mut cmd, a)
+    }
+    std.sys.arg(mut cmd, lock)
+    std.sys.arg(mut cmd, ready)
+    std.sys.arg(mut cmd, "5")
+    std.sys.arg(mut cmd, parked)
+    std.sys.arg(mut cmd, published)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    })?
+    for _ in 0..1000 {
+        if path_exists(ready) { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    child
+}
+
+priv fn check_only_entry(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir)?
+    if entries.len() == 1 { entries[0].name.clone() } else { "expected one entry" }
+}
+
+test "vein_runtime driver waits on another process building the same probe and replays its result" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-driver-coalesce")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        check_fixture(ws)?
+        let binary = std.path.join(ws, "tiny")
+        let first = check_run(store, ws, "build")?
+        assert first.disposition == .Miss
+        let built = check_file(binary)
+        assert check_run(store, ws, "build")?.disposition == .Hit
+
+        let probe = check_only_entry(store.path("probes"))?
+        let published = store.path("probes/$probe")
+        let parked = store.path("tmp/parked-probe")
+        std.sys.Fs.rename(published, parked)?
+        std.sys.Fs.remove(binary)?
+        {
+            let other = check_publisher(store.path("locks/flight-$probe"), std.path.join(t.path(), "ready"), parked, published)?
+            defer check_reap_child(move other)
+            let followed = try {
+                let outcome = check_run(store, ws, "build")?
+                "${outcome.disposition.name()} ${outcome.exit_code} ${outcome.stdout == first.stdout}"
+            } catch {
+                DriverError.CompilerNotFound { .. } | DriverError.Execution { .. } => "driver error",
+                std.Malformed { .. } => "bad environment",
+            }
+            assert followed == "coalesced 0 true"
+        }
+        assert check_file(binary) == built
+        assert store.usage()?.generations.count == 1
+    }
+}
+
+priv fn check_reap_child(move child: std.sys.IoChild) needs { std.sys.Process } {
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn check_redirect(store: CasStore, redirected: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+    let probe_files = store.path("probes")
+    let names = try {
+        std.sys.Fs.list(probe_files)?
+    } catch {
+        e => fail StoreError.Io { detail: "$e" },
+    }
+    for entry in names {
+        let probe = vein_core.ProbeId { digest: digest_from_name(entry.name) }
+        for digest in store.probe_generations(probe) {
+            let generation = store.load_generation(digest)?
+            for output in mut generation.outputs {
+                output.path = check_path(redirected)
+            }
+            store.record_probe(probe, store.put_generation(generation)?)?
+        }
+    }
+}
+
+priv fn digest_from_name(name: str) -> vein_core.Digest {
+    match (try vein_core.Digest.from_hex(name)) {
+        .Ok(digest) => digest,
+        .Err(_) => digest_of_text(name),
+    }
+}
+
+test "vein_runtime driver refuses a generation that writes somewhere the build would not" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-driver-hostile")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        check_fixture(ws)?
+        assert check_run(store, ws, "build")?.disposition == .Miss
+        check_redirect(store, ".git/hooks/post-checkout")?
+        std.sys.Fs.remove(std.path.join(ws, "tiny"))?
+        let again = check_run(store, ws, "build")?
+        assert again.disposition == .Hit
+        assert !path_exists(std.path.join(ws, ".git/hooks/post-checkout"))
+        assert path_exists(std.path.join(ws, "tiny"))
+    }
+}
+
+test "vein_runtime driver bypasses an operand outside the workspace" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-driver-outside")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        let other = std.path.join(t.path(), "b")
+        check_fixture(ws)?
+        check_fixture(other)?
+        let outside = check_run(store, ws, "check $other")?
+        assert outside.disposition == .Bypass
+        assert outside.note.starts_with("operand is outside the workspace")
+        assert store.usage()?.generations.count == 0
+    }
+}

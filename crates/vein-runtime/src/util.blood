@@ -1,0 +1,109 @@
+namespace vein_runtime
+
+const IO_CHUNK: u64 = 1_048_576
+
+pub struct PathError {
+    pub path: str
+}
+
+priv fn digest_of_text(text: str) -> vein_core.Digest {
+    vein_core.Digest.hash_bytes(std.bytes.of_str(text).view_of())
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(path)
+}
+
+priv fn remove_tree_quiet(path: str) needs { std.sys.Fs } {
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove_tree(path)
+}
+
+priv fn touch_quiet(path: str) needs { std.sys.Fs } {
+    let _: Result<(), std.sys.IoError> = try vein_sys.touch(path)
+}
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn set_file_bits(path: str, executable: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.close_quiet(move fd)
+    std.sys.set_file_mode(fd, if executable { 493 } else { 420 })?
+}
+
+priv fn read_chunk(fd: std.os.Fd, at: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    into.clear()
+    std.sys.Fs.read_at(fd, at, IO_CHUNK, mut into)?
+}
+
+priv fn hash_file(path: str) -> vein_core.Digest needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.close_quiet(move fd)
+    let hasher = std.hash.Blake3.new()
+    let chunk = std.bytes.Bytes.with_capacity(IO_CHUNK)
+    loop (at: u64 = 0) {
+        let got = read_chunk(fd, at, mut chunk)?
+        if got == 0 { break }
+        hasher.update(chunk.view_of())
+        continue(at + got)
+    }
+    vein_core.Digest.from_bytes(hasher.finish())
+}
+
+priv fn contains_bytes(haystack: [u8], needle: [u8]) -> bool {
+    let n = needle.len()
+    if n == 0 || n > haystack.len() { return false }
+    let last = haystack.len() - n + 1
+    loop (from: u64 = 0) {
+        if from >= last { return false }
+        let at = std.bytes.find_byte(haystack, from, last, needle[0])
+        if at >= last { return false }
+        let matched = loop (i: u64 = 1) {
+            if i == n { break true }
+            if haystack[at + i] != needle[i] { break false }
+            continue(i + 1)
+        }
+        if matched { return true }
+        continue(at + 1)
+    }
+}
+
+priv fn scan_file(path: str, needles: [str]) -> (vein_core.Digest, u64, bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let longest: u64 = 0
+    for needle in needles {
+        if needle.len() > longest { longest = needle.len() }
+    }
+    let keep: u64 = if longest == 0 { 0 } else { longest - 1 }
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.close_quiet(move fd)
+    let hasher = std.hash.Blake3.new()
+    let chunk = std.bytes.Bytes.with_capacity(IO_CHUNK)
+    let window = std.bytes.Bytes.new()
+    let carried = std.bytes.Bytes.new()
+    let found = false
+    let total: u64 = 0
+    loop {
+        let got = read_chunk(fd, total, mut chunk)?
+        if got == 0 { break }
+        hasher.update(chunk.view_of())
+        total += got
+        if longest > 0 && !found {
+            window.clear()
+            window.push_bytes(carried.view_of())
+            window.push_bytes(chunk.view_of())
+            for needle in needles {
+                if contains_bytes(window.view_of(), std.bytes.of_str(needle).view_of()) { found = true }
+            }
+            let held = window.len()
+            let tail = if held > keep { keep } else { held }
+            carried.clear()
+            carried.push_bytes(window.view_of()[held - tail..held])
+        }
+    }
+    (vein_core.Digest.from_bytes(hasher.finish()), total, found)
+}

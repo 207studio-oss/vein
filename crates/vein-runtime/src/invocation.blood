@@ -1,0 +1,174 @@
+namespace vein_runtime
+
+pub struct Invocation {
+    pub kind: vein_core.UnitKind
+    pub emit: vein_core.EmitKind
+    pub entry: str
+    pub target: str
+    pub output: Option<str>
+    pub header: Option<str>
+    pub json: bool
+}
+
+pub enum Classification {
+    Cacheable(Invocation)
+    Bypass(str)
+}
+
+priv fn verb_kind(verb: str) -> Option<vein_core.UnitKind> {
+    match verb {
+        "build" => .Some(.Build),
+        "check" => .Some(.Check),
+        "test" => .Some(.Test),
+        "lint" => .Some(.Lint),
+        _ => .None,
+    }
+}
+
+priv fn is_global_value_flag(flag: str) -> bool { flag == "--color" || flag == "--format" }
+
+priv fn is_global_switch(flag: str) -> bool { flag == "--json" || flag == "--no-color" || flag == "--all-errors" }
+
+priv fn takes_value(kind: vein_core.UnitKind, flag: str) -> bool {
+    if is_global_value_flag(flag) { return true }
+    match kind {
+        .Build => "-o --emit --opt --lto --pgo --emit-header --rt-prefix --state-type --target".split(" ").contains(flag),
+        .Test => "-k --tag --skip-tag --engine --timeout --slowest --trials --shrink-probes".split(" ").contains(flag),
+        .Lint => flag == "--entry",
+        .Check | .Run => false,
+    }
+}
+
+priv fn is_switch(kind: vein_core.UnitKind, flag: str) -> bool {
+    if is_global_switch(flag) { return true }
+    match kind {
+        .Build => "--dev --release --asan --tsan --ubsan".split(" ").contains(flag),
+        .Test => "--exact -x --fail-fast --all-reaching --list --dev --release --guard --asan --tsan --ubsan --show-output".split(" ").contains(flag),
+        .Lint => flag == "--dead" || flag == "--dry-run",
+        .Check | .Run => false,
+    }
+}
+
+pub fn split_flag(arg: str) -> (str, Option<str>) {
+    if !arg.starts_with("-") { return (arg.clone(), .None) }
+    let at = try {
+        arg.find("=")?
+    } catch {
+        std.NotFound => return (arg.clone(), .None),
+    }
+    (arg[0..at].clone(), .Some(arg[at + 1..arg.len()].clone()))
+}
+
+priv fn emit_kind(value: str) -> Option<vein_core.EmitKind> {
+    match value {
+        "exe" => .Some(vein_core.EmitKind.Exe),
+        "dylib" => .Some(vein_core.EmitKind.Dylib),
+        "cdylib" => .Some(vein_core.EmitKind.Cdylib),
+        "staticlib" => .Some(vein_core.EmitKind.Staticlib),
+        _ => Option<vein_core.EmitKind>.None,
+    }
+}
+
+priv fn apply_value(mut found: Invocation, flag: str, value: str) -> bool {
+    match flag {
+        "-o" => found.output = .Some(value.clone()),
+        "--emit-header" => found.header = .Some(value.clone()),
+        "--emit" => {
+            let .Some(kind) = emit_kind(value) else { return false }
+            found.emit = kind
+        }
+        "--target" => {
+            if !value.contains("apple-darwin") && !value.contains("linux") { return false }
+            found.target = value.clone()
+        }
+        "--pgo" => return value == "off",
+        _ => {}
+    }
+    true
+}
+
+pub fn classify(args: [str]) -> Classification {
+    let kind: Option<vein_core.UnitKind> = .None
+    let start: u64 = 0
+    loop (at: u64 = 0) {
+        if at >= args.len() { break }
+        let (flag, inline) = split_flag(args[at])
+        if is_global_value_flag(flag) {
+            continue(if inline.is_some() { at + 1 } else { at + 2 })
+        }
+        if is_global_switch(flag) {
+            continue(at + 1)
+        }
+        kind = verb_kind(args[at])
+        start = at + 1
+        break
+    }
+    let .Some(verb) = kind else { return .Bypass("not a cacheable subcommand") }
+    let found = Invocation {
+        kind: verb,
+        emit: if verb == .Build { vein_core.EmitKind.Exe } else { vein_core.EmitKind.None },
+        entry: "",
+        target: "host",
+        output: .None,
+        header: .None,
+        json: false,
+    }
+    let positionals: u64 = 0
+    loop (at: u64 = 0) {
+        if at >= args.len() { break }
+        if at == start - 1 {
+            continue(at + 1)
+        }
+        let (flag, inline) = split_flag(args[at])
+        if !flag.starts_with("-") {
+            positionals += 1
+            found.entry = if found.entry.is_empty() { args[at].clone() } else { "${found.entry} ${args[at]}" }
+            continue(at + 1)
+        }
+        if takes_value(verb, flag) {
+            let next: u64 = if inline.is_some() { at + 1 } else { at + 2 }
+            if next > args.len() { return .Bypass("flag is missing its value: $flag") }
+            let value: str = match inline {
+                .Some(v) => v.clone(),
+                .None => args[at + 1].clone(),
+            }
+            if !apply_value(mut found, flag, value) { return .Bypass("unsupported value for $flag") }
+            continue(next)
+        }
+        let known = if inline.is_some() { flag == "--guard" } else { is_switch(verb, flag) }
+        if !known { return .Bypass("unsupported flag: ${args[at]}") }
+        if flag == "--json" { found.json = true }
+        continue(at + 1)
+    }
+    if verb == .Build && positionals > 1 { return .Bypass("more than one entry") }
+    if verb == .Build && found.json && found.output.is_none() { return .Bypass("output name is not recoverable from --json") }
+    .Cacheable(found)
+}
+
+priv const FIXED_ENV: str = "SDKROOT MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET DEVELOPER_DIR TOOLCHAINS CC CFLAGS LDFLAGS CPATH C_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX CCC_OVERRIDE_OPTIONS SOURCE_DATE_EPOCH NO_COLOR CLICOLOR CLICOLOR_FORCE FORCE_COLOR TERM COLORTERM COLUMNS CI AGENT TZ"
+
+priv const UNTRACKABLE_ENV: str = "BLOOD_DB BLOOD_STD_STORE BLOOD_SYSROOT BLOOD_STD_SNAPSHOT BLOOD_REPO_ROOT BLOOD_PGO_GENERATE BLOOD_PGO_USE BLOOD_MUSL_SYSROOT BLOOD_UPDATE_TEST_CTRL BLOOD_LIBLLVM BLOOD_LLVM_BIN"
+
+priv fn untrackable_env() -> Option<str> needs { std.sys.Env } {
+    for name in UNTRACKABLE_ENV.split(" ") {
+        if std.sys.Env.var_bytes(name) is .Some(value) && !value.is_empty() { return .Some(name.clone()) }
+    }
+    .None
+}
+
+priv fn compile_env() -> Vec<vein_core.EnvInput> needs { std.sys.Env } {
+    let fixed = FIXED_ENV.split(" ")
+    let found: Vec<vein_core.EnvInput> = []
+    for entry in std.sys.Env.vars_bytes() {
+        let name = try {
+            std.text.from_utf8_slice(entry.key.view_of())?
+        } catch {
+            std.Malformed { .. } => continue,
+        }
+        if name.starts_with("BLOOD_") || fixed.contains(name) {
+            found.push(vein_core.EnvInput { name, value: .Some(env_value_digest(entry.value.view_of())) })
+        }
+    }
+    found.sort()
+    found
+}

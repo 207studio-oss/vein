@@ -1,0 +1,190 @@
+namespace vein_runtime
+
+priv const EXEC_MASK: u16 = 73
+
+struct RootBinding {
+    root: vein_core.Root
+    path: str
+}
+
+pub struct RootMap {
+    priv bindings: Vec<RootBinding>
+}
+
+pub fn RootMap.new() -> RootMap { RootMap { bindings: [] } }
+
+pub fn RootMap.bind(mut m: RootMap, root: vein_core.Root, absolute: str) {
+    let trimmed: str = if absolute.len() > 1 && absolute.ends_with("/") { absolute[0..absolute.len() - 1].clone() } else { absolute.clone() }
+    let next: Vec<RootBinding> = []
+    for binding in m.bindings {
+        if binding.root != root { next.push(RootBinding { root: binding.root, path: binding.path.clone() }) }
+    }
+    next.push(RootBinding { root, path: trimmed })
+    m.bindings = next
+}
+
+pub fn RootMap.lookup(m: RootMap, root: vein_core.Root) -> Option<str> {
+    for binding in m.bindings {
+        if binding.root == root { return .Some(binding.path.clone()) }
+    }
+    .None
+}
+
+pub fn RootMap.resolve(m: RootMap, p: vein_core.RPath) -> Option<str> {
+    let base = m.lookup(p.root())?
+    let rel = p.rel()
+    .Some(if rel.is_empty() { base } else { std.path.join(base, rel) })
+}
+
+priv fn below(base: str, absolute: str) -> Option<str> {
+    if absolute == base { return .Some("") }
+    let prefix: str = if base.ends_with("/") { base.clone() } else { "$base/" }
+    if !absolute.starts_with(prefix) { return .None }
+    .Some(absolute[prefix.len()..absolute.len()].clone())
+}
+
+pub fn rpath_of(root: vein_core.Root, rel: str) -> Option<vein_core.RPath> {
+    match (try vein_core.RPath.new(root, rel)) {
+        .Ok(path) => .Some(path.clone()),
+        .Err(_) => .None,
+    }
+}
+
+pub fn RootMap.relativize(m: RootMap, absolute: str) -> Option<vein_core.RPath> {
+    let longest: u64 = 0
+    let best: Option<vein_core.RPath> = .None
+    for binding in m.bindings {
+        if binding.path.len() < longest { continue }
+        if below(binding.path, absolute) is .Some(rel) {
+            let candidate = rpath_of(binding.root, rel)
+            if candidate.is_some() {
+                longest = binding.path.len()
+                best = candidate
+            }
+        }
+    }
+    best
+}
+
+pub struct Exclusions {
+    pub names: Vec<str>
+    pub paths: Vec<str>
+    pub sources_only: bool = false
+}
+
+pub fn Exclusions.none() -> Exclusions {
+    let names: Vec<str> = []
+    let paths: Vec<str> = []
+    Exclusions { names, paths }
+}
+
+pub fn Exclusions.workspace() -> Exclusions {
+    let paths: Vec<str> = []
+    Exclusions { names: [".git", ".blood", ".swarm-logs"], paths }
+}
+
+pub fn root_value_of(path: str) -> vein_core.Digest { digest_of_text(path) }
+
+pub fn env_value_digest(value: [u8]) -> vein_core.Digest { vein_core.Digest.hash_bytes(value) }
+
+pub fn is_source_name(name: str) -> bool {
+    name.ends_with(".blood") || name == "package.lock" || name == "blood-lint.json"
+}
+
+priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .Dir
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn tree_walk(cache: DigestCache, dir: str, prefix: str, excluded: Exclusions, mut hasher: vein_core.CanonicalHasher) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    let listing = std.sys.Fs.list_lossless(dir)?
+    if !listing.invalid.is_empty() { fail PathError { path: dir.clone() } }
+    let names = [entry.name.clone() for entry in listing.entries]
+    names.sort()
+    for name in names {
+        if excluded.names.contains(name) { continue }
+        let path = std.path.join(dir, name)
+        if excluded.paths.contains(path) { continue }
+        let relative: str = if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
+        let meta = std.sys.Fs.lstat(path)?
+        if meta.kind is .Dir {
+            tree_walk(cache, path, relative, excluded, mut hasher)?
+        } else if meta.kind is .File {
+            if excluded.sources_only && !is_source_name(name) { continue }
+            let .Some(digest) = cache.digest(path)? else { fail PathError { path: path.clone() } }
+            hasher.str("file")
+            hasher.str(relative)
+            hasher.bool(meta.mode & EXEC_MASK != 0)
+            hasher.digest(digest)
+        } else if meta.kind is .Symlink {
+            if excluded.sources_only && !is_source_name(name) && !is_directory(path) { continue }
+            hasher.str("link")
+            hasher.str(relative)
+            hasher.str(std.sys.Fs.read_link(path)?)
+            if path_exists(path) {
+                let followed = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+                if !(followed.kind is .File) { fail PathError { path: path.clone() } }
+                let .Some(digest) = cache.digest(path)? else { fail PathError { path: path.clone() } }
+                hasher.bool(followed.mode & EXEC_MASK != 0)
+                hasher.digest(digest)
+            }
+        } else {
+            fail PathError { path: path.clone() }
+        }
+    }
+}
+
+pub fn tree_digest_of(cache: DigestCache, dir: str, excluded: Exclusions) -> vein_core.Digest needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    let hasher = vein_core.CanonicalHasher.new("tree")
+    tree_walk(cache, dir, "", excluded, mut hasher)?
+    hasher.finish()
+}
+
+priv fn read_digest(cache: DigestCache, roots: RootMap, p: vein_core.RPath) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } {
+    let path = roots.resolve(p)?
+    try {
+        cache.digest(path)?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn may_exist(roots: RootMap, p: vein_core.RPath) -> bool needs { std.sys.Fs } {
+    let .Some(path) = roots.resolve(p) else { return true }
+    try {
+        let _ = std.sys.Fs.lstat(path)?
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => !(kind is .NotFound | .NotDir),
+    }
+}
+
+priv fn read_tree(cache: DigestCache, roots: RootMap, p: vein_core.RPath, excluded: Exclusions) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } {
+    let path = roots.resolve(p)?
+    try {
+        .Some(tree_digest_of(cache, path, excluded)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        PathError { .. } => .None,
+    }
+}
+
+priv fn current_env(name: str) -> Option<vein_core.Digest> needs { std.sys.Env } {
+    let value = std.sys.Env.var_bytes(name)?
+    .Some(env_value_digest(value.view_of()))
+}
+
+pub layer FsOracle(move store: CasStore, move roots: RootMap, move excluded: Exclusions): vein_core.InputOracle needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    fn read_file(path: vein_core.RPath) -> Option<vein_core.Digest> { read_digest(store.digest_cache(), roots, path) }
+    fn exists(path: vein_core.RPath) -> bool { may_exist(roots, path) }
+    fn env_digest(name: str) -> Option<vein_core.Digest> { current_env(name) }
+    fn tree_digest(path: vein_core.RPath) -> Option<vein_core.Digest> { read_tree(store.digest_cache(), roots, path, excluded) }
+    fn root_value_digest(root: vein_core.Root) -> Option<vein_core.Digest> {
+        let path = roots.lookup(root)?
+        .Some(root_value_of(path))
+    }
+    fn has_blob(digest: vein_core.Digest) -> bool { store.has_blob(digest) }
+}

@@ -1,0 +1,181 @@
+namespace vein_runtime
+
+const HOLDER_SCRIPT: str = "import fcntl,sys,time\nf=open(sys.argv[1],'a+')\nfcntl.flock(f,fcntl.LOCK_EX)\nopen(sys.argv[2],'w').close()\ntime.sleep(float(sys.argv[3]))\nif len(sys.argv)>4: open(sys.argv[4],'w').write('published')"
+
+priv fn check_holder(lock: str, ready: str, seconds: str, result: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/python3")
+    for a in ["-I", "-c", HOLDER_SCRIPT] {
+        std.sys.arg(mut cmd, a)
+    }
+    std.sys.arg(mut cmd, lock)
+    std.sys.arg(mut cmd, ready)
+    std.sys.arg(mut cmd, seconds)
+    if !result.is_empty() { std.sys.arg(mut cmd, result) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    })?
+    for _ in 0..1000 {
+        if path_exists(ready) { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    child
+}
+
+priv fn check_reap(move child: std.sys.IoChild) needs { std.sys.Process } {
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn check_join(store: CasStore, probe: vein_core.ProbeId, timeout_ms: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try {
+        let flight = store.join_flight(probe, timeout_ms)?
+        let role: str = if flight.coalesced() { "follower" } else { "leader" }
+        Flight.release(move flight)
+        role
+    } catch {
+        other => other.render(),
+    }
+}
+
+priv fn check_budget(available: u64) -> vein_core.Budget {
+    vein_core.Budget {
+        total_bytes: 1000,
+        limit_bytes: .None,
+        available_bytes: available,
+        headroom_bytes: 0,
+        swap_used_bytes: 0,
+        swap_ceiling_bytes: 1000,
+        pressure: .Normal,
+        cpu_slots: 4,
+    }
+}
+
+priv fn check_request(name: str, bytes: u64) -> vein_core.AdmissionRequest {
+    vein_core.AdmissionRequest {
+        unit: check_unit(name),
+        family: name.clone(),
+        phase: .Back,
+        predicted_bytes: bytes,
+        cpu_slots: 1,
+        priority: false,
+    }
+}
+
+priv fn check_admit(table: LeaseTable, name: str, bytes: u64, timeout_ms: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try {
+        let (guard, admission) = table.admit_with(check_request(name, bytes), timeout_ms) { check_budget(1000) }?
+        LeaseGuard.release(move guard)
+        if admission.oversized { "oversized" } else { "admitted" }
+    } catch {
+        other => other.render(),
+    }
+}
+
+priv fn check_live(table: LeaseTable) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try {
+        table.live()?.len()
+    } catch {
+        other => {
+            let _ = dbg(other.render())
+            999
+        }
+    }
+}
+
+priv fn check_second(table: LeaseTable) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try {
+        let (guard, admission) = table.admit_with(check_request("huge", 5000), 100) { check_budget(1000) }?
+        let second = check_admit(table, "other", 600, 100)
+        let live = check_live(table)
+        LeaseGuard.release(move guard)
+        "${admission.oversized} $second $live ${check_live(table)}"
+    } catch {
+        other => other.render(),
+    }
+}
+
+test "vein_runtime singleflight follower waits for a live leader process and takes over a dead one" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-flight")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let probe = vein_core.ProbeId { digest: digest_of_text("probe") }
+        assert check_join(store, probe, 1000) == "leader"
+
+        let result = std.path.join(t.path(), "result")
+        {
+            let leader = check_holder(flight_path(store, probe), std.path.join(t.path(), "ready"), "0.4", result)?
+            defer check_reap(move leader)
+            let early = path_exists(result)
+            let role = check_join(store, probe, 20_000)
+            let published = path_exists(result)
+            assert !early && role == "follower" && published
+        }
+        {
+            let stuck = check_holder(flight_path(store, probe), std.path.join(t.path(), "ready2"), "60", "")?
+            defer check_reap(move stuck)
+            let refused = check_join(store, probe, 150)
+            assert refused.starts_with("store lock: timed out")
+        }
+        assert check_join(store, probe, 5000) == "leader"
+    }
+}
+
+test "vein_runtime a lease disappears with the process that held it" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-lease")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let table = LeaseTable.open(store)
+        let stem = store.path("leases/foreign")
+        {
+            let owner = check_holder("$stem.lock", std.path.join(t.path(), "ready"), "60", "")?
+            defer check_reap(move owner)
+            let lease = vein_core.Lease { unit: check_unit("x"), family: "x", phase: .Link, bytes: 900, cpu_slots: 1 }
+            vein_sys.atomic_write("$stem.lease", std.bytes.of_str(encode_lease(lease)).view_of())?
+            let live = check_live(table)
+            let blocked = check_admit(table, "next", 600, 100)
+            assert live == 1 && blocked.starts_with("store lock: timed out")
+        }
+        assert table.live()?.len() == 0
+        assert !path_exists("$stem.lease")
+        assert check_admit(table, "next", 600, 1000) == "admitted"
+    }
+}
+
+test "vein_runtime admission runs an oversized request alone and frees its lease on release" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-admit")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        assert check_second(LeaseTable.open(store)) == "true store lock: timed out waiting for memory admission 1 0"
+    }
+}
+
+test "vein_runtime rss history predicts from the last peaks and survives reload" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-rss")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let key = vein_core.RssKey { unit: check_unit("u"), phase: .Back, warmth: .Cold }
+        assert RssStore.open(store).predict(key) == vein_core.Phase.Back.default_rss_bytes()
+        RssStore.open(store).record(key, 9000)?
+        for _ in 0..7 {
+            RssStore.open(store).record(key, 100)?
+        }
+        assert RssStore.open(store).predict(key) == 9000
+        RssStore.open(store).record(key, 100)?
+        assert RssStore.open(store).predict(key) == 100
+    }
+}
+
+test "vein_runtime budget keeps headroom under a quarter of a small host" {
+    let snapshot = vein_sys.MemorySnapshot { total_bytes: 4_000_000_000, available_bytes: 1_000_000_000, swap_used_bytes: 7, pressure: .Critical, estimated: false }
+    let budget = budget_from(snapshot, 8, .Some(3_000_000_000))
+    assert budget.headroom_bytes == 1_000_000_000
+    assert budget.pressure == .Critical
+    assert budget.effective_limit() == 2_000_000_000
+}

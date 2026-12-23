@@ -1,0 +1,78 @@
+namespace vein_runtime
+
+priv fn check_source(rel: str, text: str) -> vein_core.SourceFile {
+    vein_core.SourceFile { path: check_path(rel), digest: digest_of_text(text) }
+}
+
+priv fn check_fake_store(ws: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = live_store_dir(ws)
+    check_write(std.path.join(dir, "k2/HEAD"), "head")?
+    check_write(std.path.join(dir, "k2/owner"), "123 test\n")?
+    check_write(std.path.join(dir, "k2/owner.info"), "123 test\n")?
+    check_write(std.path.join(dir, "test-runs/run-000001.json"), "{}")?
+}
+
+priv fn check_writer_blocked(store: CasStore, ws: str, sources: [vein_core.SourceFile]) -> SnapshotOutcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, StoreError } {
+    let owner = std.sys.Fs.open(std.path.join(live_store_dir(ws), "k2/owner"), .ReadWrite)?
+    defer std.sys.close_quiet(move owner)
+    std.sys.Fs.lock(owner, .Exclusive)?
+    store.snapshot_session(ws, check_unit("unit"), sources)?
+}
+
+test "vein_runtime session snapshot skips a store being written and hydrate never overwrites or leaves partials" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-session")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let donor = std.path.join(t.path(), "donor")
+        let fresh = std.path.join(t.path(), "fresh")
+        let unit = check_unit("unit")
+        let sources: [vein_core.SourceFile; 1] = [check_source("src/a.blood", "v1")]
+        assert store.snapshot_session(donor, unit, sources)? == .Absent
+        check_fake_store(donor)?
+        assert check_writer_blocked(store, donor, sources)? == .Busy
+        assert store.list_sessions(unit)?.len() == 0
+        assert store.hydrate_worktree(fresh, unit, sources)? == .NoCandidate
+        assert store.snapshot_session(donor, unit, sources)? == .Saved
+        assert store.snapshot_session(donor, unit, sources)? == .Current
+        check_write(std.path.join(live_store_dir(donor), "k2-tests/verdicts"), "passed")?
+        assert store.snapshot_session(donor, unit, sources)? == .Saved
+        assert store.list_sessions(unit)?.len() == 1
+        assert store.hydrate_worktree(fresh, unit, sources)? == .Hydrated
+        let target = live_store_dir(fresh)
+        assert check_read(std.path.join(target, "k2/HEAD"))? == "head"
+        assert check_read(std.path.join(target, "k2-tests/verdicts"))? == "passed"
+        assert check_read(std.path.join(target, "k2/owner"))? == ""
+        assert !path_exists(std.path.join(target, "k2/owner.info"))
+        assert !path_exists(std.path.join(target, "test-runs"))
+        check_write(std.path.join(target, "k2/HEAD"), "mine")?
+        assert store.hydrate_worktree(fresh, unit, sources)? == .ExistingStore
+        assert check_read(std.path.join(target, "k2/HEAD"))? == "mine"
+
+        check_flip(store.blob_path(digest_of_text("head")), 0)?
+        let broken = std.path.join(t.path(), "broken")
+        assert store.hydrate_worktree(broken, unit, sources)? == .Failed
+        assert !has_live_store(broken)
+        assert std.sys.Fs.list(std.path.join(broken, ".blood"))?.len() == 0
+    }
+}
+
+test "vein_runtime session history keeps the latest three per unit" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-session-bound")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let donor = std.path.join(t.path(), "donor")
+        check_fake_store(donor)?
+        let unit = check_unit("unit")
+        for i in 0..5 {
+            let sources: [vein_core.SourceFile; 1] = [check_source("src/a.blood", "v$i")]
+            assert store.snapshot_session(donor, unit, sources)? == .Saved
+            std.sys.Clock.sleep(std.time.millis(15))
+        }
+        let kept = kept_sessions(store, unit)?
+        assert kept.len() == 3
+        assert kept[0].files()[0].digest == digest_of_text("v4")
+        assert kept[2].files()[0].digest == digest_of_text("v2")
+    }
+}

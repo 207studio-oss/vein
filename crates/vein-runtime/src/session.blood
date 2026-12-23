@@ -1,0 +1,228 @@
+namespace vein_runtime
+
+priv const SESSIONS_KEPT: u64 = 3
+
+@derive(Copy, Eq, Show)
+pub enum SnapshotOutcome { Saved, Current, Busy, Absent }
+
+@derive(Copy, Eq, Show)
+pub enum HydrateOutcome { Hydrated, ExistingStore, NoCandidate, Failed }
+
+struct StoreFile {
+    rel: str
+    path: str
+    stamp: str
+    executable: bool
+    marker: bool
+}
+
+priv fn live_store_dir(ws: str) -> str { std.path.join(ws, ".blood/store-main") }
+
+priv fn is_marker(name: str) -> bool { name == "owner" || name.ends_with(".lock") }
+
+priv fn is_transient(name: str) -> bool { name == "owner.info" || name.contains(".blood-tmp") || name == "test-runs" }
+
+priv fn collect_store(dir: str, prefix: str, mut found: Vec<StoreFile>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir)?
+    for entry in entries {
+        if is_transient(entry.name) { continue }
+        let path = std.path.join(dir, entry.name)
+        let rel: str = if prefix.is_empty() { entry.name.clone() } else { "$prefix/${entry.name}" }
+        if entry.kind is .Dir {
+            collect_store(path, rel, mut found)?
+        } else if entry.kind is .File {
+            let marker = is_marker(entry.name)
+            let .Some(stamp) = vein_sys.file_stamp(path)? else { continue }
+            let meta = std.sys.Fs.lstat(path)?
+            let key: str = if marker { "" } else { content_stamp_key(stamp) }
+            found.push(StoreFile { rel, path, stamp: key, executable: meta.mode & EXEC_MASK != 0, marker })
+        }
+    }
+}
+
+priv fn store_files(dir: str) -> Vec<StoreFile> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<StoreFile> = []
+    collect_store(dir, "", mut found)?
+    found.sort_by { a, b => a.rel.cmp(b.rel) }
+    found
+}
+
+priv fn same_files(before: Vec<StoreFile>, after: Vec<StoreFile>) -> bool {
+    if before.len() != after.len() { return false }
+    for i in 0..before.len() {
+        if before[i].rel != after[i].rel || before[i].stamp != after[i].stamp { return false }
+    }
+    true
+}
+
+priv fn share_marker(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
+    let fd = try {
+        std.sys.Fs.open(path, .Read)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let locked = try {
+        std.sys.Fs.lock(fd, .SharedNonBlocking)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !locked {
+        std.sys.close_quiet(move fd)
+        return .None
+    }
+    .Some(fd)
+}
+
+priv fn capture_locked(store: CasStore, files: Vec<StoreFile>, at: u64, mut entries: Vec<vein_core.OutputArtifact>) -> bool needs { std.sys.Fs, std.sys.Clock } fails { StoreError, std.sys.IoError } {
+    if at < files.len() {
+        if !files[at].marker { return capture_locked(store, files, at + 1, mut entries)? }
+        match share_marker(files[at].path) {
+            .Some(fd) => {
+                defer std.sys.close_quiet(move fd)
+                return capture_locked(store, files, at + 1, mut entries)?
+            }
+            .None => return false,
+        }
+    }
+    let empty: Vec<u8> = []
+    for file in files {
+        let blob = if file.marker { store.put_bytes(empty.view_of())? } else { store.put_file(file.path)? }
+        let size = size_of_file(store.blob_path(blob))
+        let .Some(path) = rpath_of(.Store, file.rel) else { return false }
+        entries.push(vein_core.OutputArtifact { path: path.clone(), blob, size, executable: file.executable })
+    }
+    true
+}
+
+priv fn same_sources(session: vein_core.Session, sources: [vein_core.SourceFile]) -> bool {
+    let held = session.files()
+    if held.len() != sources.len() { return false }
+    let wanted: Set<vein_core.SourceFile> = Set.new()
+    for file in sources {
+        let _ = wanted.insert(file.clone())
+    }
+    for file in held {
+        if !wanted.contains(file) { return false }
+    }
+    true
+}
+
+priv fn kept_sessions(store: CasStore, unit: vein_core.UnitId) -> Vec<vein_core.Session> needs { std.sys.Fs } fails { StoreError } {
+    let sessions: Vec<vein_core.Session> = []
+    for id in store.list_sessions(unit)? {
+        try {
+            sessions.push(store.load_session(unit, id)?)
+        } catch {
+            StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => remove_quiet(store.session_path(unit, id)),
+        }
+    }
+    sessions
+}
+
+priv fn prune_sessions(store: CasStore, unit: vein_core.UnitId, keep: vein_core.SessionId) needs { std.sys.Fs } fails { StoreError } {
+    let older = 1u64
+    for id in store.list_sessions(unit)? {
+        if id == keep { continue }
+        if older >= SESSIONS_KEPT { remove_quiet(store.session_path(unit, id)) }
+        older += 1
+    }
+}
+
+priv fn drop_superseded(store: CasStore, unit: vein_core.UnitId, sources: [vein_core.SourceFile]) needs { std.sys.Fs } fails { StoreError } {
+    for session in kept_sessions(store, unit)? {
+        if same_sources(session, sources) { remove_quiet(store.session_path(unit, session.id())) }
+    }
+}
+
+priv fn snapshot_files(store: CasStore, dir: str, unit: vein_core.UnitId, sources: [vein_core.SourceFile]) -> SnapshotOutcome needs { std.sys.Fs, std.sys.Clock } fails { StoreError, std.sys.IoError } {
+    let before = store_files(dir)?
+    let entries: Vec<vein_core.OutputArtifact> = []
+    if !capture_locked(store, before, 0, mut entries)? { return .Busy }
+    if !same_files(before, store_files(dir)?) { return .Busy }
+    let files: Vec<vein_core.SourceFile> = [f.clone() for f in sources]
+    let session = try {
+        vein_core.Session.new(unit, files, entries)?
+    } catch {
+        e => fail StoreError.BadRecord { path: dir.clone(), detail: e.render() },
+    }
+    let id = session.id()
+    if path_exists(store.session_path(unit, id)) {
+        touch_quiet(store.session_path(unit, id))
+        return .Current
+    }
+    drop_superseded(store, unit, sources)?
+    let _ = store.save_session(session)?
+    prune_sessions(store, unit, id)?
+    .Saved
+}
+
+pub fn CasStore.snapshot_session(
+    store: CasStore,
+    ws: str,
+    unit: vein_core.UnitId,
+    sources: [vein_core.SourceFile],
+) -> SnapshotOutcome needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let dir = live_store_dir(ws)
+    if !path_exists(dir) { return .Absent }
+    let _ = kept_sessions(store, unit)?
+    try {
+        snapshot_files(store, dir, unit, sources)?
+    } catch {
+        std.sys.IoError { .. } => .Busy,
+        StoreError.Io { detail } => fail StoreError.Io { detail },
+        StoreError.Missing { digest } => fail StoreError.Missing { digest },
+        StoreError.Corrupt { path } => fail StoreError.Corrupt { path },
+        StoreError.BadRecord { path, detail } => fail StoreError.BadRecord { path, detail },
+        StoreError.Lock { detail } => fail StoreError.Lock { detail },
+    }
+}
+
+priv fn materialize_session(store: CasStore, session: vein_core.Session, staging: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(staging)?
+    for entry in session.store_entries() {
+        if entry.path.root() != .Store || !store.has_blob(entry.blob) { return false }
+        let dest = std.path.join(staging, entry.path.rel())
+        std.sys.Fs.make_dir_all(std.path.parent(dest) ?? staging)?
+        let _ = std.sys.Fs.copy_file_with(store.blob_path(entry.blob), dest, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default })?
+        set_file_bits(dest, entry.executable)?
+    }
+    true
+}
+
+priv fn install_session(store: CasStore, ws: str, session: vein_core.Session) -> HydrateOutcome needs { std.sys.Fs, std.sys.Clock } {
+    let blood = std.path.join(ws, ".blood")
+    let staging = vein_sys.unique_staging_path(blood, "vein-hydrate")
+    let outcome = try {
+        if materialize_session(store, session, staging)? {
+            std.sys.Fs.rename(staging, live_store_dir(ws))?
+            HydrateOutcome.Hydrated
+        } else {
+            HydrateOutcome.Failed
+        }
+    } catch {
+        std.sys.IoError { .. } => HydrateOutcome.Failed,
+    }
+    if outcome != .Hydrated { remove_tree_quiet(staging) }
+    outcome
+}
+
+pub fn has_live_store(ws: str) -> bool needs { std.sys.Fs } {
+    path_exists(live_store_dir(ws)) || path_exists(std.path.join(ws, ".blood/store"))
+}
+
+pub fn CasStore.hydrate_worktree(
+    store: CasStore,
+    ws: str,
+    unit: vein_core.UnitId,
+    sources: [vein_core.SourceFile],
+) -> HydrateOutcome needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if has_live_store(ws) { return .ExistingStore }
+    let sessions = kept_sessions(store, unit)?
+    let candidates = [vein_core.SessionForkCandidate.from_session(s) for s in sessions]
+    let .Some(chosen) = vein_core.select_fork_base(unit, sources, candidates.view_of()) else { return .NoCandidate }
+    for session in sessions {
+        if session.id() == chosen { return install_session(store, ws, session) }
+    }
+    .NoCandidate
+}

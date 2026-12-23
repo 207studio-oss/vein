@@ -1,0 +1,666 @@
+namespace vein_runtime
+
+priv const ADMISSION_TIMEOUT_MS: u64 = 600_000
+
+@derive(Copy, Eq, Show)
+pub enum Disposition { Hit, RemoteHit, Coalesced, Miss, Bypass }
+
+pub fn Disposition.name(d: Disposition) -> str {
+    match d {
+        .Hit => "hit",
+        .RemoteHit => "remote-hit",
+        .Coalesced => "coalesced",
+        .Miss => "miss",
+        .Bypass => "bypass",
+    }
+}
+
+pub struct Timings {
+    pub total_ms: u64 = 0
+    pub compile_ms: u64 = 0
+    pub hydrate_ms: u64 = 0
+    pub snapshot_ms: u64 = 0
+}
+
+pub struct RunOutcome {
+    pub exit_code: i32
+    pub stdout: Vec<u8>
+    pub stderr: Vec<u8>
+    pub disposition: Disposition
+    pub timings: Timings
+    pub forked: bool = false
+    pub note: str
+}
+
+pub enum DriverError {
+    CompilerNotFound { detail: str }
+    Execution { detail: str }
+}
+
+pub fn DriverError.render(e: DriverError) -> str {
+    match e {
+        .CompilerNotFound { detail } => "cannot find the blood compiler: $detail",
+        .Execution { detail } => "cannot run the blood compiler: $detail",
+    }
+}
+
+struct Prepared {
+    invocation: Invocation
+    checkout: Checkout
+    unit: vein_core.UnitId
+    session_unit: vein_core.UnitId
+    probe: vein_core.ProbeId
+    excluded_paths: Vec<str>
+}
+
+struct Replayed {
+    stdout: Vec<u8>
+    stderr: Vec<u8>
+}
+
+priv fn elapsed_ms(since: u64) -> u64 needs { std.sys.Clock } {
+    (std.sys.Clock.now() - since) / 1_000_000
+}
+
+priv fn exclusions_for(prepared: Prepared) -> Exclusions {
+    let paths: Vec<str> = [p.clone() for p in prepared.excluded_paths]
+    Exclusions { names: [".git", ".blood", ".swarm-logs"], paths, sources_only: prepared.invocation.kind != .Test }
+}
+
+priv fn roots_for(prepared: Prepared) -> RootMap {
+    let roots = RootMap.new()
+    roots.bind(.Ws, prepared.checkout.root)
+    roots
+}
+
+
+priv fn path_token(checkout: Checkout, value: str) -> Option<vein_core.ArgToken> {
+    if !value.starts_with("/") { return .None }
+    let roots = RootMap.new()
+    roots.bind(.Ws, checkout.root)
+    let inside = roots.relativize(std.path.normalize(value))?
+    .Some(vein_core.ArgToken.Path(inside.clone()))
+}
+
+priv fn key_tokens(checkout: Checkout, args: [str]) -> Vec<vein_core.ArgToken> {
+    let tokens: Vec<vein_core.ArgToken> = [.Literal("cwd=${checkout.cwd_rel}")]
+    for arg in args {
+        let (flag, inline) = split_flag(arg)
+        match inline {
+            .Some(value) => {
+                match path_token(checkout, value) {
+                    .Some(token) => {
+                        tokens.push(.Literal("$flag="))
+                        tokens.push(token.clone())
+                    }
+                    .None => tokens.push(.Literal(arg.clone())),
+                }
+            }
+            .None => {
+                match path_token(checkout, arg) {
+                    .Some(token) => tokens.push(token.clone()),
+                    .None => tokens.push(.Literal(arg.clone())),
+                }
+            }
+        }
+    }
+    tokens
+}
+
+priv fn output_path(prepared_root: str, cwd: str, value: str) -> str fails { Declined } {
+    let joined: str = if value.starts_with("/") { value.clone() } else { std.path.join(cwd, value) }
+    let absolute = std.path.normalize(joined)
+    if below(prepared_root, absolute).is_none() { fail Declined { why: "output is outside the workspace: $value" } }
+    absolute
+}
+
+priv fn working_dir(checkout: Checkout) -> str {
+    if checkout.cwd_rel.is_empty() { checkout.root.clone() } else { std.path.join(checkout.root, checkout.cwd_rel) }
+}
+
+priv fn prepare(invocation: Invocation, args: [str], cwd: str, store: CasStore, compiler: Compiler) -> Prepared needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Declined } {
+    if untrackable_env() is .Some(name) { fail Declined { why: "$name points at inputs VEIN cannot trace" } }
+    let checkout = Checkout.discover(cwd)?
+    let here = working_dir(checkout)
+    let excluded_paths: Vec<str> = [store.root()]
+    for named in [invocation.output.clone(), invocation.header.clone()] {
+        if named is .Some(value) {
+            let target = output_path(checkout.root, here, value)?
+            excluded_paths.push(target)
+        }
+    }
+    try {
+        let cache = store.digest_cache()
+        let toolchain = compiler.identity(cache)?
+        let listing_rules = Exclusions { names: [".git", ".blood", ".swarm-logs"], paths: [store.root()] }
+        let manifests = find_manifests(checkout.root, listing_rules)?
+        refuse_outside_operands(checkout.root, here, args)?
+        refuse_manifests(checkout.root, manifests, compiler)?
+        let family = package_family(manifests)
+        let unit = vein_core.UnitSpec {
+            package: "$family@${checkout.cwd_rel}",
+            kind: invocation.kind,
+            emit: invocation.emit,
+            entry: invocation.entry.clone(),
+            target: invocation.target.clone(),
+            toolchain,
+        }.id()
+        let session_unit = vein_core.UnitSpec {
+            package: family,
+            kind: .Build,
+            emit: .None,
+            entry: "",
+            target: "session",
+            toolchain,
+        }.id()
+        let env = compile_env()
+        ancestor_inputs(cache, checkout.root, mut env)?
+        let probe = vein_core.ProbeSpec { unit, args: key_tokens(checkout, args), env, toolchain }.id()
+        let kept = Invocation {
+            kind: invocation.kind,
+            emit: invocation.emit,
+            entry: invocation.entry.clone(),
+            target: invocation.target.clone(),
+            output: invocation.output.clone(),
+            header: invocation.header.clone(),
+            json: invocation.json,
+        }
+        Prepared { invocation: kept, checkout, unit, session_unit, probe, excluded_paths }
+    } catch {
+        Declined { why } => fail Declined { why: why.clone() },
+        std.sys.IoError { kind, path } => fail Declined { why: "${std.sys.IoKind.message(kind)}: $path" },
+        PathError { path } => fail Declined { why: "unsupported file in inputs: $path" },
+    }
+}
+
+priv fn inputs_hold(store: CasStore, prepared: Prepared, move generation: vein_core.Generation, with_blobs: bool) -> Option<vein_core.Generation> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let oracle_store = store.duplicate()
+    provide { FsOracle(oracle_store, roots_for(prepared), exclusions_for(prepared)) } {
+        try {
+            if with_blobs {
+                .Some(vein_core.validate(generation)?.into_inner())
+            } else {
+                vein_core.validate_inputs(generation)?
+                .Some(generation)
+            }
+        } catch {
+            vein_core.ValidationError.FileMismatch(_) | vein_core.ValidationError.UnexpectedFile(_) | vein_core.ValidationError.EnvMismatch(_) => .None,
+            vein_core.ValidationError.TreeMismatch(_) | vein_core.ValidationError.RootValueMismatch(_) | vein_core.ValidationError.MissingBlob(_) => .None,
+        }
+    }
+}
+
+priv fn expected_output(prepared: Prepared, dest: str) -> bool {
+    if prepared.invocation.kind != .Build { return false }
+    if prepared.excluded_paths.contains(dest) && dest != prepared.excluded_paths[0] { return true }
+    if prepared.invocation.output.is_some() { return false }
+    let here = working_dir(prepared.checkout)
+    if parent_of(dest) != here { return false }
+    let name = leaf_of(dest)
+    !name.starts_with(".") && !is_source_name(name)
+}
+
+priv fn stage_outputs(store: CasStore, prepared: Prepared, outputs: Vec<vein_core.OutputArtifact>, mut staged: Vec<(str, str)>) -> bool needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let roots = roots_for(prepared)
+    for output in outputs {
+        if output.path.root() != .Ws { return false }
+        let .Some(dest) = roots.resolve(output.path) else { return false }
+        if !expected_output(prepared, dest) { return false }
+        let staging = store.stage_blob(output.blob, dest, output.executable)?
+        staged.push((staging, dest.clone()))
+    }
+    true
+}
+
+priv fn commit_outputs(staged: Vec<(str, str)>) -> bool needs { std.sys.Fs } {
+    for pair in staged {
+        try {
+            std.sys.Fs.rename(pair.0, pair.1)?
+        } catch {
+            std.sys.IoError { .. } => return false,
+        }
+    }
+    true
+}
+
+priv fn replay_generation(store: CasStore, prepared: Prepared, digest: vein_core.Digest) -> Option<Replayed> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let staged: Vec<(str, str)> = []
+    let replayed: Option<Replayed> = try {
+        let loaded = store.load_generation(digest)?
+        if loaded.probe != prepared.probe || loaded.exit_code != 0 { return .None }
+        let generation = inputs_hold(store, prepared, move loaded, true)?
+        let stdout = store.get_blob(generation.stdout)?
+        let stderr = store.get_blob(generation.stderr)?
+        if stage_outputs(store, prepared, generation.outputs, mut staged)? && commit_outputs(staged) {
+            .Some(Replayed { stdout, stderr })
+        } else {
+            .None
+        }
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => .None,
+    }
+    if replayed.is_none() {
+        for pair in staged {
+            remove_quiet(pair.0)
+        }
+    } else {
+        store.touch_generation(digest)
+    }
+    replayed
+}
+
+priv fn lookup(store: CasStore, prepared: Prepared) -> Option<Replayed> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    for digest in store.probe_generations(prepared.probe) {
+        match replay_generation(store, prepared, digest) {
+            .Some(found) => return .Some(Replayed { stdout: found.stdout.clone(), stderr: found.stderr.clone() }),
+            .None => {}
+        }
+    }
+    .None
+}
+
+priv fn replayed_outcome(found: Replayed, disposition: Disposition) -> RunOutcome {
+    RunOutcome {
+        exit_code: 0,
+        stdout: found.stdout.clone(),
+        stderr: found.stderr.clone(),
+        disposition,
+        timings: Timings {},
+        note: "",
+    }
+}
+
+priv fn compiler_command(compiler: Compiler, args: [str], cwd: str) -> vein_sys.CommandSpec {
+    let spec = vein_sys.CommandSpec.new(compiler.path)
+    for arg in args {
+        spec.arg(arg)
+    }
+    spec.cwd = cwd.clone()
+    spec
+}
+
+priv fn inherit_child(compiler: Compiler, args: [str], cwd: str) -> i32 needs { std.sys.Process, std.sys.Env } fails { DriverError } {
+    let cmd = std.sys.command(compiler.path)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    cmd.cwd = cwd.clone()
+    let options = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    let pid = try {
+        let child = std.sys.spawn_io(cmd, options)?
+        let pid = child.pid()
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => pid,
+            .Err(refused) => {
+                let std.sys.IoDetachError { child: orphan, error } = move refused
+                std.sys.IoChild.abort(move orphan)
+                fail error
+            },
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail DriverError.Execution { detail: "${std.sys.IoKind.message(kind)}: $path" },
+    }
+    let status = try {
+        let (status, _) = std.perf.wait4_rusage(pid.to_i32())?
+        status
+    } catch {
+        std.os.Errno { code } => fail DriverError.Execution { detail: "wait4 failed with errno $code" },
+    }
+    match status {
+        .Code { code } => code.to_i32(),
+        .Signal { number } => 128 + number.to_i32(),
+        .Unknown => fail DriverError.Execution { detail: "compiler exit status is unavailable" },
+    }
+}
+
+priv fn bypass(compiler: Compiler, args: [str], cwd: str, why: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { DriverError } {
+    let started = std.sys.Clock.now()
+    let exit_code = inherit_child(compiler, args, cwd)?
+    let stdout: Vec<u8> = []
+    let stderr: Vec<u8> = []
+    RunOutcome {
+        exit_code,
+        stdout,
+        stderr,
+        disposition: .Bypass,
+        timings: Timings { compile_ms: elapsed_ms(started) },
+        note: why.clone(),
+    }
+}
+
+priv fn checkout_needles(root: str) -> Vec<str> {
+    let needles: Vec<str> = [root.clone()]
+    if root.starts_with("/private/") { needles.push(root[8..root.len()].clone()) }
+    needles
+}
+
+priv fn built_output(stdout: [u8]) -> Option<str> {
+    let text = try {
+        std.text.from_utf8_slice(stdout)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    for line in text.split("\n") {
+        if !line.starts_with("ok: built ") { continue }
+        let parts = line.split(" -> ")
+        if parts.len() == 2 { return .Some(parts[1].clone()) }
+    }
+    .None
+}
+
+priv fn produced_paths(prepared: Prepared, stdout: [u8]) -> Vec<str> fails { Declined } {
+    let paths: Vec<str> = []
+    if prepared.invocation.kind != .Build { return paths }
+    let here = working_dir(prepared.checkout)
+    let main: str = match prepared.invocation.output {
+        .Some(value) => value.clone(),
+        .None => {
+            let .Some(reported) = built_output(stdout) else { fail Declined { why: "cannot tell what the build wrote" } }
+            reported.clone()
+        }
+    }
+    paths.push(output_path(prepared.checkout.root, here, main)?)
+    if prepared.invocation.header is .Some(header) {
+        paths.push(output_path(prepared.checkout.root, here, header)?)
+    }
+    paths
+}
+
+priv fn capture_outputs(store: CasStore, prepared: Prepared, stdout: [u8], needles: [str], mut outputs: Vec<vein_core.OutputArtifact>) -> bool needs { std.sys.Fs, std.sys.Clock } fails { Declined, StoreError, std.sys.IoError } {
+    let tainted = false
+    let roots = roots_for(prepared)
+    for path in produced_paths(prepared, stdout)? {
+        let executable = vein_sys.is_executable_file(path)?
+        let put = store.put_file_and_scan(path, needles)?
+        let .Some(at) = roots.relativize(path) else { fail Declined { why: "output is outside the workspace" } }
+        outputs.push(vein_core.OutputArtifact { path: at.clone(), blob: put.digest, size: put.size, executable })
+        if put.tainted { tainted = true }
+    }
+    tainted
+}
+
+priv fn publish(store: CasStore, prepared: Prepared, before: Inputs, out: vein_sys.ProcessOutput) -> vein_core.Digest needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Declined, StoreError, std.sys.IoError, PathError } {
+    let after = trace_inputs(store.digest_cache(), prepared.checkout.root, exclusions_for(prepared))?
+    if after.reads != before.reads { fail Declined { why: "inputs changed while the compiler ran" } }
+    let needles = checkout_needles(prepared.checkout.root)
+    let outputs: Vec<vein_core.OutputArtifact> = []
+    let tainted = capture_outputs(store, prepared, out.stdout.view_of(), needles.view_of(), mut outputs)?
+    for needle in needles {
+        let bytes = std.bytes.of_str(needle)
+        if contains_bytes(out.stdout.view_of(), bytes.view_of()) || contains_bytes(out.stderr.view_of(), bytes.view_of()) {
+            tainted = true
+        }
+    }
+    let reads: Vec<vein_core.Read> = [r.clone() for r in before.reads]
+    if tainted { reads.push(.RootValue { root: .Ws, digest: root_value_of(prepared.checkout.root) }) }
+    let generation = vein_core.Generation {
+        unit: prepared.unit,
+        probe: prepared.probe,
+        reads,
+        outputs,
+        stdout: store.put_bytes(out.stdout.view_of())?,
+        stderr: store.put_bytes(out.stderr.view_of())?,
+        exit_code: out.exit_code,
+        peak_rss_bytes: out.max_rss_bytes ?? 0,
+        duration_ms: out.duration_ms,
+        created_unix: vein_sys.now_unix(),
+    }
+    let digest = store.put_generation(generation)?
+    store.record_probe(prepared.probe, digest)?
+    digest
+}
+
+struct Recorded {
+    digest: Option<vein_core.Digest>
+    note: str
+}
+
+priv fn unrecorded(note: str) -> Recorded { Recorded { digest: .None, note: note.clone() } }
+
+priv fn record_miss(store: CasStore, prepared: Prepared, before: Inputs, out: vein_sys.ProcessOutput) -> Recorded needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if out.exit_code != 0 { return unrecorded("failure is not cached") }
+    try {
+        Recorded { digest: .Some(publish(store, prepared, before, out)?), note: "" }
+    } catch {
+        Declined { why } => unrecorded(why),
+        StoreError.Io { detail } => unrecorded("not stored: $detail"),
+        StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } => unrecorded("not stored: store object unusable"),
+        StoreError.Lock { detail } => unrecorded("not stored: $detail"),
+        std.sys.IoError { kind, path } => unrecorded("not stored: ${std.sys.IoKind.message(kind)}: $path"),
+        PathError { path } => unrecorded("not stored: unsupported file $path"),
+    }
+}
+
+struct Remote {
+    config: Option<RemoteConfig>
+    note: str
+}
+
+priv fn configured_remote() -> Remote needs { std.sys.Env } {
+    try {
+        Remote { config: RemoteConfig.from_env()?, note: "" }
+    } catch {
+        e => Remote { config: .None, note: e.render() },
+    }
+}
+
+priv fn inputs_still_match(store: CasStore, prepared: Prepared, generation: vein_core.Generation) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let oracle_store = store.duplicate()
+    provide { FsOracle(oracle_store, roots_for(prepared), exclusions_for(prepared)) } {
+        try {
+            vein_core.validate_inputs(generation)?
+            true
+        } catch {
+            vein_core.ValidationError.FileMismatch(_) | vein_core.ValidationError.UnexpectedFile(_) | vein_core.ValidationError.EnvMismatch(_) => false,
+            vein_core.ValidationError.TreeMismatch(_) | vein_core.ValidationError.RootValueMismatch(_) | vein_core.ValidationError.MissingBlob(_) => false,
+        }
+    }
+}
+
+priv fn pull_remote(store: CasStore, prepared: Prepared, mut remote: Remote) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    match remote.config {
+        .None => false,
+        .Some(config) => {
+            try {
+                store.pull(config, prepared.probe) { generation => inputs_still_match(store, prepared, generation) }?
+            } catch {
+                e => {
+                    remote.note = e.render()
+                    false
+                }
+            }
+        }
+    }
+}
+
+priv fn push_remote(store: CasStore, prepared: Prepared, mut remote: Remote, digest: vein_core.Digest) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    match remote.config {
+        .None => {}
+        .Some(config) => {
+            if !config.write { return }
+            try {
+                store.push(config, prepared.probe, digest)?
+            } catch {
+                e => remote.note = e.render(),
+            }
+        }
+    }
+}
+
+priv fn forking_enabled() -> bool needs { std.sys.Env } { std.sys.Env.var("VEIN_FORK") != .Some("0") }
+
+priv fn hydrate_quietly(store: CasStore, prepared: Prepared, sources: Vec<vein_core.SourceFile>) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if prepared.invocation.kind == .Lint { return false }
+    try {
+        store.hydrate_worktree(prepared.checkout.root, prepared.session_unit, sources.view_of())? == .Hydrated
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => false,
+    }
+}
+
+priv fn snapshot_quietly(store: CasStore, prepared: Prepared, sources: Vec<vein_core.SourceFile>) needs { std.sys.Fs, std.sys.Clock } {
+    let _: Result<SnapshotOutcome, StoreError> = try store.snapshot_session(prepared.checkout.root, prepared.session_unit, sources.view_of())
+}
+
+priv fn rss_key(prepared: Prepared) -> vein_core.RssKey {
+    vein_core.RssKey { unit: prepared.unit, phase: .Back, warmth: .Cold }
+}
+
+priv fn run_admitted(store: CasStore, prepared: Prepared, spec: vein_sys.CommandSpec) -> vein_sys.ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { vein_sys.ProcessError } {
+    let request = vein_core.AdmissionRequest {
+        unit: prepared.unit,
+        family: prepared.checkout.cwd_rel.clone(),
+        phase: .Back,
+        predicted_bytes: RssStore.open(store).predict(rss_key(prepared)),
+        cpu_slots: 1,
+        priority: false,
+    }
+    let slots = host_cpu_slots()
+    let admitted = try {
+        let (guard, _) = LeaseTable.open(store).admit_with(request, ADMISSION_TIMEOUT_MS) { live_host_budget(slots) }?
+        Option.Some(guard)
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => Option<LeaseGuard>.None,
+    }
+    defer release_admission(move admitted)
+    vein_sys.run_command(spec)?
+}
+
+priv fn release_admission(move admitted: Option<LeaseGuard>) needs { std.sys.Fs } {
+    match move admitted {
+        .Some(guard) => LeaseGuard.release(move guard),
+        .None => {}
+    }
+}
+
+priv fn execute_miss(store: CasStore, prepared: Prepared, compiler: Compiler, args: [str], cwd: str, mut remote: Remote) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
+    let before = try {
+        let found = trace_inputs(store.digest_cache(), prepared.checkout.root, exclusions_for(prepared))?
+        Option.Some(found)
+    } catch {
+        std.sys.IoError { .. } => Option<Inputs>.None,
+        PathError { .. } => Option<Inputs>.None,
+    }
+    let .Some(inputs) = move before else { return bypass(compiler, args, cwd, "cannot trace inputs")? }
+    let hydrating = std.sys.Clock.now()
+    let forking = forking_enabled()
+        let forked = forking && hydrate_quietly(store, prepared, inputs.sources)
+    let hydrate_ms = elapsed_ms(hydrating)
+    let started = std.sys.Clock.now()
+    let out = try {
+        run_admitted(store, prepared, compiler_command(compiler, args, cwd))?
+    } catch {
+        e => fail DriverError.Execution { detail: process_detail(e) },
+    }
+    let compile_ms = elapsed_ms(started)
+    let recorded = record_miss(store, prepared, inputs, out)
+    if recorded.digest is .Some(digest) { push_remote(store, prepared, mut remote, digest) }
+    let note: str = if remote.note.is_empty() { recorded.note.clone() } else { "${recorded.note} remote: ${remote.note}" }
+    let snapshotting = std.sys.Clock.now()
+    if forking && out.exit_code == 0 { snapshot_quietly(store, prepared, inputs.sources) }
+    let snapshot_ms = elapsed_ms(snapshotting)
+    if out.max_rss_bytes is .Some(peak) {
+        let _: Result<(), StoreError> = try RssStore.open(store).record(rss_key(prepared), peak)
+    }
+    RunOutcome {
+        exit_code: out.exit_code,
+        stdout: out.stdout.clone(),
+        stderr: out.stderr.clone(),
+        disposition: .Miss,
+        timings: Timings { compile_ms, hydrate_ms, snapshot_ms },
+        forked,
+        note,
+    }
+}
+
+priv fn join_or_none(store: CasStore, probe: vein_core.ProbeId) -> Option<Flight> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try {
+        Option.Some(store.join_flight(probe, DEFAULT_FLIGHT_TIMEOUT_MS)?)
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => Option<Flight>.None,
+    }
+}
+
+priv fn release_flight(move flight: Option<Flight>) needs { std.sys.Fs } {
+    match move flight {
+        .Some(held) => Flight.release(move held),
+        .None => {}
+    }
+}
+
+priv fn followed(flight: Option<Flight>) -> bool {
+    match flight {
+        .Some(held) => held.coalesced(),
+        .None => false,
+    }
+}
+
+priv fn serve_or_execute(store: CasStore, prepared: Prepared, compiler: Compiler, args: [str], cwd: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
+    if lookup(store, prepared) is .Some(found) { return replayed_outcome(found, .Hit) }
+    let flight = join_or_none(store, prepared.probe)
+    let waited = followed(flight)
+    defer release_flight(move flight)
+    if lookup(store, prepared) is .Some(found) {
+        return replayed_outcome(found, if waited { .Coalesced } else { .Hit })
+    }
+    let remote = configured_remote()
+    if pull_remote(store, prepared, mut remote) && lookup(store, prepared) is .Some(found) {
+        return replayed_outcome(found, .RemoteHit)
+    }
+    execute_miss(store, prepared, compiler, args, cwd, mut remote)?
+}
+
+priv fn release_lease(move lease: Option<StoreLease>) needs { std.sys.Fs } {
+    match move lease {
+        .Some(held) => StoreLease.release(move held),
+        .None => {}
+    }
+}
+
+priv fn dispatch(args: [str], cwd: str, store: CasStore, compiler: Compiler) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
+    let invocation = match classify(args) {
+        .Bypass(why) => return bypass(compiler, args, cwd, why)?,
+        .Cacheable(found) => found,
+    }
+    let lease = try {
+        Option.Some(store.lease_build()?)
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => Option<StoreLease>.None,
+    }
+    if lease.is_none() {
+        release_lease(move lease)
+        return bypass(compiler, args, cwd, "store lease unavailable")?
+    }
+    defer release_lease(move lease)
+    let prepared = try {
+        prepare(invocation, args, cwd, store, compiler)?
+    } catch {
+        Declined { why } => return bypass(compiler, args, cwd, why)?,
+    }
+    serve_or_execute(store, prepared, compiler, args, cwd)?
+}
+
+priv fn log_line(outcome: RunOutcome) -> str {
+    let fork: str = if outcome.forked { " forked" } else { "" }
+    let line = "vein: ${outcome.disposition.name()}$fork total=${outcome.timings.total_ms}ms compile=${outcome.timings.compile_ms}ms hydrate=${outcome.timings.hydrate_ms}ms snapshot=${outcome.timings.snapshot_ms}ms exit=${outcome.exit_code}"
+    if outcome.note.is_empty() { line } else { "$line (${outcome.note})" }
+}
+
+pub fn run_uncached(args: [str], cwd: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+    bypass(Compiler.locate()?, args, cwd, "uncached on request")?
+}
+
+pub fn run_blood(args: [str], cwd: str, store: CasStore) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { DriverError } {
+    let started = std.sys.Clock.now()
+    let compiler = Compiler.locate()?
+    let outcome = dispatch(args, cwd, store, compiler)?
+    outcome.timings.total_ms = elapsed_ms(started)
+    if std.sys.Env.var("VEIN_LOG") == .Some("1") { std.sys.Stdio.eprintln(log_line(outcome)) }
+    outcome
+}

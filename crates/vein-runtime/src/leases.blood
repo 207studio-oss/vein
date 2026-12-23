@@ -1,0 +1,288 @@
+namespace vein_runtime
+
+const COORDINATION_TIMEOUT_MS: u64 = 60_000
+const LONGEST_ADMISSION_BACKOFF_MS: u64 = 500
+const DEFAULT_HEADROOM_BYTES: u64 = 2_147_483_648
+const DEFAULT_SWAP_CEILING_BYTES: u64 = 4_294_967_296
+const LEASE_MAGIC: str = "VEIN-LEASE-1"
+
+pub linear struct LeaseGuard {
+    priv lock: vein_sys.FileLock
+    priv stem: str
+}
+
+pub struct LeaseTable {
+    priv dir: str
+}
+
+pub struct Admission {
+    pub oversized: bool
+    pub waited_ms: u64
+}
+
+pub fn LeaseTable.open(store: CasStore) -> LeaseTable {
+    LeaseTable { dir: store.path("leases") }
+}
+
+priv fn phase_tag(phase: vein_core.Phase) -> str {
+    match phase {
+        .Front => "front",
+        .Back => "back",
+        .Link => "link",
+    }
+}
+
+priv fn phase_from_tag(tag: str) -> Option<vein_core.Phase> {
+    match tag {
+        "front" => .Some(.Front),
+        "back" => .Some(.Back),
+        "link" => .Some(.Link),
+        _ => .None,
+    }
+}
+
+priv fn encode_lease(lease: vein_core.Lease) -> str {
+    "$LEASE_MAGIC\n${lease.unit.digest.to_hex()}\n${phase_tag(lease.phase)}\n${lease.bytes}\n${lease.cpu_slots}\n${lease.family}\n"
+}
+
+priv fn decode_lease(text: str) -> Option<vein_core.Lease> {
+    let lines = text.split("\n")
+    if lines.len() != 7 || lines[0] != LEASE_MAGIC { return .None }
+    let phase = phase_from_tag(lines[2])?
+    try {
+        .Some(vein_core.Lease {
+            unit: vein_core.UnitId { digest: vein_core.Digest.from_hex(lines[1])? },
+            family: lines[5].clone(),
+            phase,
+            bytes: std.num.parse_u64(lines[3])?,
+            cpu_slots: std.num.parse_u64(lines[4])?,
+        })
+    } catch {
+        vein_core.DigestError.InvalidLength(_) | vein_core.DigestError.InvalidHexByte(_) => .None,
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+priv fn read_lease(path: str) -> Option<vein_core.Lease> needs { std.sys.Fs } {
+    try {
+        decode_lease(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn scan_leases(dir: str) -> Vec<vein_core.Lease> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, vein_sys.LockError } {
+    let live: Vec<vein_core.Lease> = []
+    for entry in std.sys.Fs.list(dir)? {
+        if !entry.name.ends_with(".lock") { continue }
+        let lock_path = std.path.join(dir, entry.name)
+        let data_path = "${lock_path[0..lock_path.len() - 5]}.lease"
+        match vein_sys.FileLock.try_acquire(lock_path)? {
+            .Some(orphan) => {
+                remove_quiet(data_path)
+                remove_quiet(lock_path)
+                vein_sys.FileLock.release(move orphan)
+            }
+            .None => {
+                if read_lease(data_path) is .Some(lease) { live.push(lease) }
+            }
+        }
+    }
+    live
+}
+
+priv fn coordination_path(dir: str) -> str { "$dir/coordination" }
+
+pub fn LeaseTable.live(table: LeaseTable) -> Vec<vein_core.Lease> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+    try {
+        let held = vein_sys.FileLock.acquire(coordination_path(table.dir), COORDINATION_TIMEOUT_MS)?
+        defer vein_sys.FileLock.release(move held)
+        scan_leases(table.dir)?
+    } catch {
+        vein_sys.LockError.Timeout { path, .. } => fail StoreError.Lock { detail: "timed out on $path" },
+        vein_sys.LockError.Io { path, detail } => fail StoreError.Lock { detail: "$path: $detail" },
+        std.sys.IoError { kind, path } => fail store_io(std.sys.io(kind, path)),
+    }
+}
+
+priv fn create_lease(stem: str, lease: vein_core.Lease) -> LeaseGuard needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, vein_sys.LockError } {
+    let lock = vein_sys.FileLock.acquire("$stem.lock", COORDINATION_TIMEOUT_MS)?
+    let written = try std.sys.Fs.write_atomic("$stem.lease", std.bytes.of_str(encode_lease(lease)).view_of())
+    match written {
+        .Ok(_) => LeaseGuard { lock, stem: stem.clone() },
+        .Err(e) => {
+            vein_sys.FileLock.release(move lock)
+            fail e
+        }
+    }
+}
+
+priv fn try_admit(dir: str, budget: vein_core.Budget, request: vein_core.AdmissionRequest) -> Option<(LeaseGuard, bool)> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, vein_sys.LockError } {
+    let held = vein_sys.FileLock.acquire(coordination_path(dir), COORDINATION_TIMEOUT_MS)?
+    defer vein_sys.FileLock.release(move held)
+    let live = scan_leases(dir)?
+    let oversized = match vein_core.evaluate_admission(budget, live.view_of(), request) {
+        .Admit => false,
+        .AdmitOversizedSolo => true,
+        .Wait(_) => return .None,
+    }
+    let lease = vein_core.Lease {
+        unit: request.unit,
+        family: request.family.clone(),
+        phase: request.phase,
+        bytes: request.predicted_bytes,
+        cpu_slots: request.cpu_slots,
+    }
+    let (pid, nonce) = std.sys.Fs.temp_seed("vein-lease")
+    .Some((create_lease("$dir/$pid-$nonce-${std.sys.Clock.now()}", lease)?, oversized))
+}
+
+pub fn LeaseTable.admit_with(
+    table: LeaseTable,
+    request: vein_core.AdmissionRequest,
+    timeout_ms: u64,
+    budget_now: () -> vein_core.Budget fails E,
+) -> (LeaseGuard, Admission) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError, E } {
+    let started = std.sys.Clock.now()
+    loop (nap: u64 = 10) {
+        let budget = budget_now()?
+        let attempt = try {
+            try_admit(table.dir, budget, request)?
+        } catch {
+            vein_sys.LockError.Timeout { path, .. } => fail StoreError.Lock { detail: "timed out on $path" },
+            vein_sys.LockError.Io { path, detail } => fail StoreError.Lock { detail: "$path: $detail" },
+            std.sys.IoError { kind, path } => fail store_io(std.sys.io(kind, path)),
+        }
+        let waited = (std.sys.Clock.now() - started) / 1_000_000
+        match move attempt {
+            .Some((guard, oversized)) => return (guard, Admission { oversized, waited_ms: waited }),
+            .None => {}
+        }
+        if waited >= timeout_ms { fail StoreError.Lock { detail: "timed out waiting for memory admission" } }
+        std.sys.Clock.sleep(std.time.millis(nap.to_i64()))
+        continue(if nap >= LONGEST_ADMISSION_BACKOFF_MS { nap } else { nap * 2 })
+    }
+}
+
+pub fn LeaseGuard.release(move guard: LeaseGuard) needs { std.sys.Fs } {
+    let LeaseGuard { lock, stem } = move guard
+    remove_quiet("$stem.lease")
+    remove_quiet("$stem.lock")
+    vein_sys.FileLock.release(move lock)
+}
+
+priv fn core_pressure(p: vein_sys.MemoryPressure) -> vein_core.MemoryPressure {
+    match p {
+        .Normal => .Normal,
+        .Warn => .Warn,
+        .Critical => .Critical,
+    }
+}
+
+pub fn budget_from(snapshot: vein_sys.MemorySnapshot, cpu_slots: u64, limit_bytes: Option<u64>) -> vein_core.Budget {
+    let quarter = snapshot.total_bytes / 4
+    let three_quarters = snapshot.total_bytes / 4 * 3
+    vein_core.Budget {
+        total_bytes: snapshot.total_bytes,
+        limit_bytes,
+        available_bytes: snapshot.available_bytes,
+        headroom_bytes: if quarter < DEFAULT_HEADROOM_BYTES { quarter } else { DEFAULT_HEADROOM_BYTES },
+        swap_used_bytes: snapshot.swap_used_bytes,
+        swap_ceiling_bytes: if three_quarters > DEFAULT_SWAP_CEILING_BYTES { three_quarters } else { DEFAULT_SWAP_CEILING_BYTES },
+        pressure: core_pressure(snapshot.pressure),
+        cpu_slots,
+    }
+}
+
+priv fn configured_limit() -> Option<u64> needs { std.sys.Env } {
+    let text = std.sys.Env.var("VEIN_MEM_LIMIT")?
+    try {
+        .Some(vein_core.parse_byte_size(text)?)
+    } catch {
+        vein_core.SizeError.Empty | vein_core.SizeError.Negative | vein_core.SizeError.InvalidNumber => .None,
+        vein_core.SizeError.UnknownSuffix(_) | vein_core.SizeError.Overflow => .None,
+    }
+}
+
+pub fn live_host_budget(cpu_slots: u64) -> vein_core.Budget needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    budget_from(vein_sys.memory_snapshot(), cpu_slots, configured_limit())
+}
+
+pub fn host_cpu_slots() -> u64 needs { std.sys.Process } {
+    vein_sys.host_profile().cpu_count
+}
+
+pub struct RssStore {
+    priv dir: str
+}
+
+pub fn RssStore.open(store: CasStore) -> RssStore { RssStore { dir: store.path("rss") } }
+
+priv fn rss_file(rss: RssStore, key: vein_core.RssKey) -> str {
+    let h = vein_core.CanonicalHasher.new("rss")
+    h.digest(key.unit.digest)
+    h.str(phase_tag(key.phase))
+    match key.warmth {
+        .Cold => h.u8(0),
+        .Warm { dirty_bucket } => {
+            h.u8(1)
+            h.u8(dirty_bucket)
+        }
+    }
+    "${rss.dir}/${h.finish().to_hex()}"
+}
+
+priv fn read_peaks(path: str) -> Vec<u64> needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return [],
+        std.Malformed { .. } => return [],
+    }
+    let peaks: Vec<u64> = []
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let peak = try {
+            std.num.parse_u64(line)?
+        } catch {
+            std.Malformed { .. } => return [],
+            std.Overflow { .. } => return [],
+        }
+        peaks.push(peak)
+    }
+    peaks
+}
+
+priv fn append_peak(path: str, peak_bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let peaks = read_peaks(path)
+    peaks.push(peak_bytes)
+    let from: u64 = if peaks.len() > vein_core.RSS_PEAK_WINDOW { peaks.len() - vein_core.RSS_PEAK_WINDOW } else { 0 }
+    let out: str = ""
+    for i in from..peaks.len() {
+        out.push("${peaks[i]}\n")
+    }
+    vein_sys.atomic_write(path, std.bytes.of_str(out).view_of())?
+}
+
+pub fn RssStore.record(rss: RssStore, key: vein_core.RssKey, peak_bytes: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+    let path = rss_file(rss, key)
+    try {
+        let held = vein_sys.FileLock.acquire("$path.lock", COORDINATION_TIMEOUT_MS)?
+        defer vein_sys.FileLock.release(move held)
+        append_peak(path, peak_bytes)?
+    } catch {
+        vein_sys.LockError.Timeout { path: at, .. } => fail StoreError.Lock { detail: "timed out on $at" },
+        vein_sys.LockError.Io { path: at, detail } => fail StoreError.Lock { detail: "$at: $detail" },
+        std.sys.IoError { kind, path: at } => fail store_io(std.sys.io(kind, at)),
+    }
+}
+
+pub fn RssStore.predict(rss: RssStore, key: vein_core.RssKey) -> u64 needs { std.sys.Fs } {
+    let predictor = vein_core.RssPredictor.new()
+    for peak in read_peaks(rss_file(rss, key)) {
+        predictor.record(key, peak)
+    }
+    predictor.predict(key)
+}

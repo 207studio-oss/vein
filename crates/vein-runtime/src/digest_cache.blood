@@ -1,0 +1,89 @@
+namespace vein_runtime
+
+const STAMP_MAGIC: str = "VEIN-STAMP-1"
+pub const DEFAULT_RACY_WINDOW_NS: i64 = 100_000_000
+
+pub struct DigestCache {
+    priv dir: str
+    priv window_ns: i64
+    priv trust_ctime: bool = true
+}
+
+pub fn DigestCache.open(dir: str) -> DigestCache {
+    DigestCache { dir: dir.clone(), window_ns: DEFAULT_RACY_WINDOW_NS }
+}
+
+pub fn DigestCache.with_window(dir: str, window_ns: i64) -> DigestCache {
+    DigestCache { dir: dir.clone(), window_ns }
+}
+
+pub fn DigestCache.for_immutable_installs(cache: DigestCache) -> DigestCache {
+    DigestCache { dir: cache.dir.clone(), window_ns: cache.window_ns, trust_ctime: false }
+}
+
+priv fn content_stamp_key(stamp: vein_sys.FileStamp) -> str {
+    "${stamp.size} ${stamp.mtime_secs} ${stamp.mtime_nanos} ${stamp.ino} ${stamp.dev}"
+}
+
+priv fn stamp_key(stamp: vein_sys.FileStamp) -> str {
+    "${content_stamp_key(stamp)} ${stamp.ctime_secs} ${stamp.ctime_nanos}"
+}
+
+priv fn stamp_is_settled(stamp: vein_sys.FileStamp, now_ns: i64, window_ns: i64, trust_ctime: bool) -> bool {
+    let modified = stamp.mtime_secs * 1_000_000_000 + stamp.mtime_nanos.to_i64()
+    let changed = if trust_ctime { stamp.ctime_secs * 1_000_000_000 + stamp.ctime_nanos.to_i64() } else { modified }
+    let newest = if modified > changed { modified } else { changed }
+    now_ns - newest >= window_ns
+}
+
+priv fn record_body(key: str, digest: vein_core.Digest, path: str) -> str {
+    "$STAMP_MAGIC\n$key\n${digest.to_hex()}\n$path\n"
+}
+
+priv fn parse_record(text: str, key: str, path: str) -> Option<vein_core.Digest> {
+    let lines = text.split("\n")
+    if lines.len() != 6 { return .None }
+    let digest = try {
+        vein_core.Digest.from_hex(lines[2])?
+    } catch {
+        vein_core.DigestError.InvalidLength(_) | vein_core.DigestError.InvalidHexByte(_) => return .None,
+    }
+    let body = record_body(key, digest, path)
+    let sealed = "$body${digest_of_text(body).to_hex()}\n"
+    if sealed == text { .Some(digest) } else { .None }
+}
+
+priv fn record_path(cache: DigestCache, path: str) -> str {
+    let name = digest_of_text(path).to_hex()
+    "${cache.dir}/${name[0..2]}/$name"
+}
+
+priv fn cached_digest(record: str, key: str, path: str) -> Option<vein_core.Digest> needs { std.sys.Fs } {
+    try {
+        parse_record(std.sys.Fs.read_text(record)?, key, path)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn store_record(record: str, key: str, digest: vein_core.Digest, path: str) needs { std.sys.Fs } {
+    let body = record_body(key, digest, path)
+    let sealed = "$body${digest_of_text(body).to_hex()}\n"
+    let _: Result<(), std.sys.IoError> = try vein_sys.atomic_write(record, std.bytes.of_str(sealed).view_of())
+}
+
+pub fn DigestCache.digest(cache: DigestCache, path: str) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let .Some(before) = vein_sys.file_stamp(path)? else { return .None }
+    let record = record_path(cache, path)
+    let key = if cache.trust_ctime { stamp_key(before) } else { content_stamp_key(before) }
+    if cached_digest(record, key, path) is .Some(known) { return .Some(known) }
+    let started_ns = std.sys.Clock.wall().ns
+    let digest = hash_file(path)?
+    let .Some(after) = vein_sys.file_stamp(path)? else { return .None }
+    let steady = if cache.trust_ctime { after == before } else { content_stamp_key(after) == content_stamp_key(before) }
+    if steady && stamp_is_settled(before, started_ns, cache.window_ns, cache.trust_ctime) {
+        store_record(record, key, digest, path)
+    }
+    .Some(digest)
+}

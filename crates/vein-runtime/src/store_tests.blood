@@ -1,0 +1,224 @@
+namespace vein_runtime
+
+priv fn check_exclusive(store: CasStore) -> str needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let exclusive = store.lease_gc(150)?
+        GcLease.release(move exclusive)
+        "granted"
+    } catch {
+        StoreError.Lock { .. } => "blocked",
+        other => other.render(),
+    }
+}
+
+priv fn check_shared_again(store: CasStore) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let second = store.lease_build()?
+        StoreLease.release(move second)
+        true
+    } catch {
+        other => {
+            let _ = dbg(other.render())
+            false
+        }
+    }
+}
+
+priv fn check_exclusion(store: CasStore) -> str needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let building = store.lease_build()?
+        defer StoreLease.release(move building)
+        if check_shared_again(store) { check_exclusive(store) } else { "unshared" }
+    } catch {
+        other => other.render(),
+    }
+}
+
+test "vein_runtime store round trips a blob and reports a corrupted one instead of returning it" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-cas")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let digest = store.put_bytes(std.bytes.of_str("payload bytes").view_of())?
+        assert digest == digest_of_text("payload bytes")
+        assert store.has_blob(digest)
+        assert std.text.from_utf8_slice(store.get_blob(digest)?.view_of())? == "payload bytes"
+        check_flip(store.blob_path(digest), 3)?
+        assert !store.has_blob(digest)
+        let refused = try {
+            let _ = store.get_blob(digest)?
+            "returned"
+        } catch {
+            StoreError.Corrupt { .. } => "corrupt",
+            other => other.render(),
+        }
+        assert refused == "corrupt"
+        assert store.put_bytes(std.bytes.of_str("payload bytes").view_of())? == digest
+        assert store.has_blob(digest)
+    }
+}
+
+test "vein_runtime store finds a checkout path that straddles the chunk boundary" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-taint")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let needle = "/checkouts/alpha"
+        let body = std.bytes.Bytes.with_capacity(IO_CHUNK + 64)
+        for _ in 0..IO_CHUNK - 5 {
+            body.push_byte('x')
+        }
+        body.push_str(needle)
+        body.push_str("tail")
+        let path = std.path.join(t.path(), "artifact")
+        vein_sys.atomic_write(path, body.view_of())?
+        let needles: [str; 1] = ["/checkouts/alpha"]
+        let put = store.put_file_and_scan(path, needles)?
+        assert put.tainted
+        assert put.size == body.len()
+        assert put.digest == vein_core.Digest.hash_bytes(body.view_of())
+        assert store.has_blob(put.digest)
+        let absent: [str; 1] = ["/checkouts/beta"]
+        assert !store.put_file_and_scan(path, absent)?.tainted
+    }
+}
+
+test "vein_runtime store keeps probe history newest first and bounded" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-probe")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let probe = vein_core.ProbeId { digest: digest_of_text("probe") }
+        for i in 0..20 {
+            store.record_probe(probe, digest_of_text("gen $i"))?
+        }
+        let known = store.probe_generations(probe)
+        assert known.len() == vein_core.PROBE_INDEX_CAPACITY
+        assert known[0] == digest_of_text("gen 19")
+        assert known[1] == digest_of_text("gen 18")
+        store.record_probe(probe, digest_of_text("gen 10"))?
+        assert store.probe_generations(probe)[0] == digest_of_text("gen 10")
+        assert store.probe_generations(probe).len() == vein_core.PROBE_INDEX_CAPACITY
+    }
+}
+
+test "vein_runtime store verify_all names a flipped byte and a missing blob" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-verify")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let kept = store.put_bytes(std.bytes.of_str("kept object").view_of())?
+        let dropped = store.put_bytes(std.bytes.of_str("dropped object").view_of())?
+        let _ = store.put_generation(check_generation("a", kept, 11))?
+        let _ = store.put_generation(check_generation("b", dropped, 14))?
+        let clean = store.verify_all()?
+        assert clean.blobs_checked == 2 && clean.generations_checked == 2
+        assert clean.corrupt.len() == 0 && clean.missing.len() == 0
+        check_flip(store.blob_path(kept), 0)?
+        std.sys.Fs.remove(store.blob_path(dropped))?
+        let broken = store.verify_all()?
+        assert broken.corrupt.len() == 1 && broken.corrupt[0] == store.blob_path(kept)
+        assert broken.missing.len() == 1 && broken.missing[0] == dropped.to_hex()
+    }
+}
+
+test "vein_runtime gc keeps what a view reaches, evicts the oldest and dry run changes nothing" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-gc")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let blobs: Vec<vein_core.Digest> = []
+        let generations: Vec<vein_core.Digest> = []
+        for i in 0..4 {
+            let body = std.bytes.Bytes.new()
+            for _ in 0..1000 {
+                body.push_byte('a' + i.to_u8())
+            }
+            let blob = store.put_bytes(body.view_of())?
+            let generation = store.put_generation(check_generation("unit $i", blob, 1000))?
+            check_age("${store.root()}/generations/${generation.to_hex()}", 1000 + i.to_i64())?
+            blobs.push(blob)
+            generations.push(generation)
+        }
+        let orphan = store.put_bytes(std.bytes.of_str("nobody refers to this").view_of())?
+        let pinned: Vec<vein_core.Digest> = [generations[0]]
+        let entries: Vec<vein_core.OutputArtifact> = []
+        store.save_view(vein_core.View.new("release", pinned, entries)?)?
+        let cap: u64 = 3600
+        let planned = store.gc(cap, true)?
+        assert check_exists(store.blob_path(orphan))
+        for blob in blobs {
+            assert check_exists(store.blob_path(blob))
+        }
+        assert planned.removed_blobs.contains(store.blob_path(orphan))
+        let done = store.gc(cap, false)?
+        assert done.removed_blobs == planned.removed_blobs
+        assert done.removed_records == planned.removed_records
+        assert done.bytes_after == planned.bytes_after
+        assert done.bytes_after <= cap / 5 * 4
+        assert !check_exists(store.blob_path(orphan))
+        assert check_exists(store.blob_path(blobs[0]))
+        assert !check_exists(store.blob_path(blobs[1]))
+        assert !check_exists(store.blob_path(blobs[2]))
+        assert check_exists(store.blob_path(blobs[3]))
+        let usage = store.usage()?
+        assert usage.blobs.bytes + usage.generations.bytes + usage.views.bytes == done.bytes_after
+        assert store.verify_all()?.missing.len() == 0
+    }
+}
+
+test "vein_runtime gc waits for an in-flight build lease" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-lease")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let blob = store.put_bytes(std.bytes.of_str("in flight").view_of())?
+        let held = check_exclusion(store)
+        assert held == "blocked"
+        assert check_exists(store.blob_path(blob))
+        let swept = store.gc(1_000_000, false)?
+        assert swept.removed_blobs.len() == 1
+        assert !check_exists(store.blob_path(blob))
+    }
+}
+
+test "vein_runtime digest cache sees a same-size edit" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-digest-edit")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "input")
+        let cache = DigestCache.with_window(std.path.join(t.path(), "cache"), 0)
+        check_write(path, "aaaa")?
+        assert cache.digest(path)? == .Some(digest_of_text("aaaa"))
+        assert check_exists(record_path(cache, path))
+        assert cache.digest(path)? == .Some(digest_of_text("aaaa"))
+        std.sys.Clock.sleep(std.time.millis(5))
+        check_write(path, "bbbb")?
+        assert cache.digest(path)? == .Some(digest_of_text("bbbb"))
+        std.sys.Clock.sleep(std.time.millis(5))
+        check_flip(path, 0)?
+        assert cache.digest(path)? == .Some(digest_of_text("cbbb"))
+        assert cache.digest(std.path.join(t.path(), "absent"))? == .None
+    }
+}
+
+test "vein_runtime digest cache treats a racy file and a corrupt record as misses" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-digest-racy")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "input")
+        check_write(path, "fresh")?
+        let wary = DigestCache.with_window(std.path.join(t.path(), "cache"), 3_600_000_000_000)
+        assert wary.digest(path)? == .Some(digest_of_text("fresh"))
+        assert !check_exists(record_path(wary, path))
+        let eager = DigestCache.with_window(std.path.join(t.path(), "cache"), 0)
+        assert eager.digest(path)? == .Some(digest_of_text("fresh"))
+        let record = record_path(eager, path)
+        let honest = check_read(record)?
+        check_write(record, honest.replace(digest_of_text("fresh").to_hex(), digest_of_text("forged").to_hex()))?
+        assert eager.digest(path)? == .Some(digest_of_text("fresh"))
+        assert check_read(record)? == honest
+        check_write(record, "garbage")?
+        assert eager.digest(path)? == .Some(digest_of_text("fresh"))
+    }
+}

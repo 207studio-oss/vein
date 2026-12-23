@@ -1,0 +1,280 @@
+namespace vein_runtime
+
+priv const SERVER_MAX_CONNS: u64 = 64
+
+pub enum ServerError {
+    BadAddress { detail: str }
+    Unauthenticated { address: str }
+    Listen { detail: str }
+    Serve { detail: str }
+}
+
+pub fn ServerError.render(e: ServerError) -> str {
+    match e {
+        .BadAddress { detail } => "bad listen address: $detail",
+        .Unauthenticated { address } => "refusing to listen on $address without VEIN_REMOTE_TOKEN",
+        .Listen { detail } => "cannot listen: $detail",
+        .Serve { detail } => "server failed: $detail",
+    }
+}
+
+pub linear struct VeinServer {
+    priv listener: std.os.Fd
+    priv store: CasStore
+    priv token: str
+}
+
+priv fn parse_listen_host(host: str) -> Option<u32> {
+    if host == "localhost" { return .Some(2_130_706_433) }
+    let parts = host.split(".")
+    if parts.len() != 4 { return .None }
+    let bits: u64 = 0
+    for part in parts {
+        let value = try {
+            std.num.parse_u64(part)?
+        } catch {
+            std.Malformed { .. } => return .None,
+            std.Overflow { .. } => return .None,
+        }
+        if value > 255 { return .None }
+        bits = (bits << 8) | value
+    }
+    .Some(bits.to_u32())
+}
+
+pub fn VeinServer.bind(store: CasStore, host: str, port: u16, token: str) -> VeinServer needs { std.sys.Net } fails { ServerError } {
+    let .Some(address) = parse_listen_host(host) else { fail ServerError.BadAddress { detail: "expected localhost or an IPv4 address, got $host" } }
+    if address >> 24 != 127 && token.is_empty() { fail ServerError.Unauthenticated { address: host.clone() } }
+    let listener = try {
+        std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(address), port), std.sys.ListenOptions {})?
+    } catch {
+        std.sys.IoError { kind, .. } => fail ServerError.Listen { detail: std.sys.IoKind.message(kind) },
+    }
+    VeinServer { listener, store: store.duplicate(), token: token.clone() }
+}
+
+pub fn VeinServer.close(move server: VeinServer) needs { std.sys.Fs } {
+    let VeinServer { listener, store: _, token: _ } = move server
+    std.sys.close_quiet(move listener)
+}
+
+pub fn VeinServer.port(server: VeinServer) -> u16 needs { std.sys.Net } fails { ServerError } {
+    try {
+        std.sys.Net.local_port(server.listener)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail ServerError.Listen { detail: std.sys.IoKind.message(kind) },
+    }
+}
+
+priv enum Route {
+    Health
+    Object { kind: RemoteKind, digest: vein_core.Digest }
+    BadName
+    Unknown
+}
+
+priv fn canonical_digest(name: str) -> Option<vein_core.Digest> {
+    try {
+        let digest = vein_core.Digest.from_hex(name)?
+        if digest.to_hex() == name { .Some(digest) } else { .None }
+    } catch {
+        vein_core.DigestError.InvalidLength(_) | vein_core.DigestError.InvalidHexByte(_) => .None,
+    }
+}
+
+priv fn route_of(path: str) -> Route {
+    if path == "/v1/health" { return .Health }
+    for kind in [RemoteKind.Blob, RemoteKind.Generation, RemoteKind.Probe] {
+        let prefix = "/v1/${kind_route(kind)}/"
+        if path.starts_with(prefix) {
+            let name: str = path[prefix.len()..path.len()].clone()
+            return match canonical_digest(name) {
+                .Some(digest) => .Object { kind, digest },
+                .None => .BadName,
+            }
+        }
+    }
+    .Unknown
+}
+
+priv fn authorised_header(header: Option<str>, token: str) -> bool {
+    if token.is_empty() { return true }
+    let .Some(presented) = header else { return false }
+    let expected = digest_of_text("Bearer $token").as_bytes()
+    let offered = digest_of_text(presented).as_bytes()
+    std.crypto.ct_eq(expected, offered)
+}
+
+priv fn header_value(rx: [u8], head: http.RequestHead, name: str) -> Option<str> {
+    try {
+        let span = http.header(rx, head, name)?
+        let start = span.off.to_u64()
+        .Some(http.text(rx, start, start + span.len.to_u64())?)
+    } catch {
+        std.NotFound { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn reply(mut tx: std.bytes.Bytes, status: u16, content_type: str, body: [u8], date: [u8], close: bool) {
+    http.write_bytes_response(mut tx, status, content_type, body, date, close)
+}
+
+priv fn reply_text(mut tx: std.bytes.Bytes, status: u16, text: str, date: [u8], close: bool) {
+    reply(mut tx, status, "text/plain", std.bytes.of_str(text).view_of(), date, close)
+}
+
+priv fn refusal(token: str, rx: [u8], head: http.RequestHead) -> Option<(u16, str)> {
+    if !authorised_header(header_value(rx, head, "Authorization"), token) { return .Some((401, "unauthorized")) }
+    match route_of(http.path(rx, head)) {
+        .Health => .None,
+        .BadName => .Some((400, "object names are 64 lowercase hex characters")),
+        .Unknown => .Some((404, "no such route")),
+        .Object { kind, .. } => {
+            if head.content_length > kind_cap(kind) { return .Some((413, "object is too large")) }
+            .None
+        }
+    }
+}
+
+priv struct Answer {
+    status: u16
+    body: Vec<u8>
+}
+
+priv fn answer(status: u16, text: str) -> Answer {
+    let body = [b for b in std.bytes.of_str(text)]
+    Answer { status, body }
+}
+
+priv fn read_object(store: CasStore, kind: RemoteKind, digest: vein_core.Digest) -> Answer needs { std.sys.Fs } {
+    try {
+        match kind {
+            .Blob => Answer { status: 200, body: store.get_blob(digest)? },
+            .Generation => Answer { status: 200, body: vein_core.encode_generation(store.load_generation(digest)?) },
+            .Probe => {
+                let index = store.probe_index(vein_core.ProbeId { digest })
+                if index.generations().len() == 0 {
+                    answer(404, "not found")
+                } else {
+                    Answer { status: 200, body: vein_core.encode_probe_index(index) }
+                }
+            }
+        }
+    } catch {
+        StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } => answer(404, "not found"),
+        StoreError.Io { .. } | StoreError.Lock { .. } => answer(500, "store error"),
+    }
+}
+
+priv fn commit_generation(store: CasStore, digest: vein_core.Digest, body: [u8]) -> Answer needs { std.sys.Fs } fails { StoreError } {
+    let generation = try {
+        vein_core.decode_generation(body)?
+    } catch {
+        e => return answer(400, "undecodable generation: ${e.render()}"),
+    }
+    if generation.digest() != digest { return answer(400, "generation does not match its name") }
+    for blob in generation.required_blobs() {
+        if !path_exists(store.blob_path(blob)) { return answer(409, "generation refers to a missing blob") }
+    }
+    let _ = store.put_generation(generation)?
+    answer(201, "stored")
+}
+
+priv fn commit_object(store: CasStore, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+    match kind {
+        .Blob => {
+            if vein_core.Digest.hash_bytes(body) != digest { return answer(400, "blob does not match its name") }
+            let _ = store.put_bytes(body)?
+            answer(201, "stored")
+        }
+        .Generation => commit_generation(store, digest, body)?,
+        .Probe => {
+            let index = try {
+                vein_core.decode_probe_index(body)?
+            } catch {
+                e => return answer(400, "undecodable probe index: ${e.render()}"),
+            }
+            store.record_probes(vein_core.ProbeId { digest }, oldest_first(index).view_of())?
+            answer(201, "merged")
+        }
+    }
+}
+
+priv fn write_object(store: CasStore, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try {
+        let lease = store.lease_build()?
+        defer StoreLease.release(move lease)
+        commit_object(store, kind, digest, body)?
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => answer(500, "store error"),
+    }
+}
+
+priv fn respond(store: CasStore, req: http.WireRequest, rx: [u8]) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match route_of(http.path(rx, req.head)) {
+        .Health => if req.head.method == .Get || req.head.method == .Head { answer(200, "ok") } else { answer(405, "method not allowed") },
+        .BadName => answer(400, "object names are 64 lowercase hex characters"),
+        .Unknown => answer(404, "no such route"),
+        .Object { kind, digest } => {
+            let start = req.body.off.to_u64()
+            let length = req.body.len.to_u64()
+            if length > kind_cap(kind) { return answer(413, "object is too large") }
+            match req.head.method {
+                .Get => read_object(store, kind, digest),
+                .Head => {
+                    if !(kind is .Blob) { return answer(405, "method not allowed") }
+                    if store.has_blob(digest) { answer(200, "") } else { answer(404, "") }
+                }
+                .Put => write_object(store, kind, digest, rx[start..start + length]),
+                _ => answer(405, "method not allowed"),
+            }
+        }
+    }
+}
+
+priv layer VeinHandler(move store: CasStore, move token: str): http.ConnHandler needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    fn check_head(head: http.RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool {
+        match refusal(token, rx, head) {
+            .None => true,
+            .Some((status, why)) => {
+                reply_text(mut tx, status, why, date, true)
+                false
+            }
+        }
+    }
+
+    fn handle(req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let produced = respond(store, req, rx)
+        let body: [u8] = if req.head.method == .Head { b"" } else { produced.body.view_of() }
+        reply(mut tx, produced.status, "application/octet-stream", body, date, close)
+    }
+}
+
+priv fn serve_loop(listener: std.os.Fd) needs { http.ConnHandler, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(listener, true)?
+    let raw = listener.borrow().raw_fd()
+    let sockets = http.SocketTransport { listener: raw }
+    let reactor = http.Reactor.open(http.Config { max_body: MAX_BLOB_BYTES }, raw, SERVER_MAX_CONNS)?
+    defer reactor.close_sockets(sockets)
+    let date = http.DateCache.new()
+    let ms = std.sys.Clock.now() / 1_000_000
+    while !std.tasks.scope_cancelled() {
+        reactor.wait(ms)?
+        let now = date.now()
+        reactor.dispatch_handler_service_sockets(sockets, now)?
+        ms = now.ms
+    }
+}
+
+pub fn VeinServer.run(server: VeinServer) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { ServerError } {
+    let store = server.store.duplicate()
+    let token: str = server.token.clone()
+    provide { VeinHandler(store, token) } {
+        try {
+            serve_loop(server.listener)?
+        } catch {
+            std.sys.IoError { kind, .. } => fail ServerError.Serve { detail: std.sys.IoKind.message(kind) },
+        }
+    }
+}

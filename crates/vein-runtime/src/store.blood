@@ -1,0 +1,717 @@
+namespace vein_runtime
+
+const LEASE_TIMEOUT_MS: u64 = 600_000
+const RECORD_LOCK_TIMEOUT_MS: u64 = 30_000
+
+pub struct CasStore {
+    priv root: str
+}
+
+pub enum StoreError {
+    Io { detail: str }
+    Missing { digest: vein_core.Digest }
+    Corrupt { path: str }
+    BadRecord { path: str, detail: str }
+    Lock { detail: str }
+}
+
+pub fn StoreError.render(e: StoreError) -> str {
+    match e {
+        .Io { detail } => "store I/O: $detail",
+        .Missing { digest } => "store object is missing: ${digest.to_hex()}",
+        .Corrupt { path } => "store object is corrupt: $path",
+        .BadRecord { path, detail } => "bad store record $path: $detail",
+        .Lock { detail } => "store lock: $detail",
+    }
+}
+
+pub struct PutResult {
+    pub digest: vein_core.Digest
+    pub size: u64
+    pub tainted: bool
+}
+
+pub linear struct StoreLease {
+    priv fd: std.os.Fd
+}
+
+pub linear struct GcLease {
+    priv gate: std.os.Fd
+    priv main: std.os.Fd
+}
+
+pub struct Category {
+    pub count: u64 = 0
+    pub bytes: u64 = 0
+}
+
+pub struct StoreUsage {
+    pub blobs: Category
+    pub generations: Category
+    pub probes: Category
+    pub sessions: Category
+    pub views: Category
+    pub digest_cache: Category
+    pub rss: Category
+    pub leases: Category
+}
+
+pub struct VerifyReport {
+    pub blobs_checked: u64
+    pub generations_checked: u64
+    pub corrupt: Vec<str>
+    pub missing: Vec<str>
+}
+
+pub struct GcReport {
+    pub bytes_before: u64
+    pub bytes_after: u64
+    pub removed_records: Vec<str>
+    pub removed_blobs: Vec<str>
+}
+
+priv fn store_io(e: std.sys.IoError) -> StoreError {
+    StoreError.Io { detail: "$e" }
+}
+
+priv fn store_lock_error(e: vein_sys.LockError) -> StoreError {
+    match e {
+        .Timeout { path, .. } => StoreError.Lock { detail: "timed out on $path" },
+        .Io { path, detail } => StoreError.Lock { detail: "$path: $detail" },
+    }
+}
+
+pub fn default_store_root() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("VEIN_HOME") is .Some(home) && !home.is_empty() { return home.clone() }
+    let home: str = std.sys.Env.var("HOME") ?? "."
+    std.path.join(home, ".cache/vein")
+}
+
+pub fn CasStore.open(root: str) -> CasStore needs { std.sys.Fs } fails { StoreError } {
+    try {
+        for name in ["blobs", "generations", "probes", "sessions", "views", "digest_cache", "rss", "leases", "locks", "tmp"] {
+            std.sys.Fs.make_dir_all(std.path.join(root, name))?
+        }
+        CasStore { root: std.sys.Fs.resolve(root)? }
+    } catch {
+        e => fail store_io(e),
+    }
+}
+
+pub fn CasStore.root(s: CasStore) -> str { s.root.clone() }
+
+pub fn CasStore.duplicate(s: CasStore) -> CasStore { CasStore { root: s.root.clone() } }
+
+pub fn CasStore.path(s: CasStore, rel: str) -> str { std.path.join(s.root, rel) }
+
+pub fn CasStore.digest_cache(s: CasStore) -> DigestCache { DigestCache.open(s.path("digest_cache")) }
+
+pub fn CasStore.blob_path(s: CasStore, d: vein_core.Digest) -> str {
+    let hex = d.to_hex()
+    "${s.root}/blobs/${hex[0..2]}/$hex"
+}
+
+priv fn generation_path(s: CasStore, d: vein_core.Digest) -> str {
+    "${s.root}/generations/${d.to_hex()}"
+}
+
+pub fn CasStore.has_blob(s: CasStore, d: vein_core.Digest) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        s.digest_cache().digest(s.blob_path(d))? == .Some(d)
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn CasStore.put_bytes(s: CasStore, bytes: [u8]) -> vein_core.Digest needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let digest = vein_core.Digest.hash_bytes(bytes)
+    if !s.has_blob(digest) {
+        try {
+            vein_sys.atomic_write(s.blob_path(digest), bytes)?
+        } catch {
+            e => fail store_io(e),
+        }
+    }
+    digest
+}
+
+priv fn ingest(s: CasStore, path: str, staging: str, needles: [str]) -> PutResult needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let source = std.sys.Fs.resolve(path)?
+    errdefer remove_quiet(staging)
+    let _ = std.sys.Fs.copy_file_with(source, staging, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default })?
+    let (digest, size, tainted) = scan_file(staging, needles)?
+    if s.has_blob(digest) {
+        std.sys.Fs.remove(staging)?
+    } else {
+        let target = s.blob_path(digest)
+        std.sys.Fs.make_dir_all(std.path.parent(target) ?? ".")?
+        std.sys.Fs.rename(staging, target)?
+    }
+    PutResult { digest, size, tainted }
+}
+
+pub fn CasStore.put_file_and_scan(s: CasStore, path: str, needles: [str]) -> PutResult needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    try {
+        ingest(s, path, vein_sys.unique_staging_path(s.path("tmp"), "put"), needles)?
+    } catch {
+        e => fail store_io(e),
+    }
+}
+
+pub fn CasStore.put_file(s: CasStore, path: str) -> vein_core.Digest needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let known = try {
+        s.digest_cache().digest(path)?
+    } catch {
+        e => fail store_io(e),
+    }
+    if known is .Some(digest) && s.has_blob(digest) { return digest }
+    let none: Vec<str> = []
+    s.put_file_and_scan(path, none.view_of())?.digest
+}
+
+pub fn CasStore.get_blob(s: CasStore, d: vein_core.Digest) -> Vec<u8> needs { std.sys.Fs } fails { StoreError } {
+    let path = s.blob_path(d)
+    let bytes = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { kind, path: at } => {
+            if kind is .NotFound { fail StoreError.Missing { digest: d } }
+            fail store_io(std.sys.io(kind, at))
+        }
+    }
+    if vein_core.Digest.hash_bytes(bytes.view_of()) != d { fail StoreError.Corrupt { path: path.clone() } }
+    bytes
+}
+
+priv fn stage_copy(blob: str, staging: str, d: vein_core.Digest, executable: bool) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    errdefer remove_quiet(staging)
+    let _ = std.sys.Fs.copy_file_with(blob, staging, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default })?
+    set_file_bits(staging, executable)?
+    hash_file(staging)? == d
+}
+
+pub fn CasStore.stage_blob(s: CasStore, d: vein_core.Digest, dest: str, executable: bool) -> str needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let parent: str = std.path.parent(dest) ?? "."
+    let dir: str = if parent.is_empty() { "." } else { parent }
+    let staging = vein_sys.unique_staging_path(dir, "vein-out")
+    let blob = s.blob_path(d)
+    let intact = try {
+        std.sys.Fs.make_dir_all(dir)?
+        stage_copy(blob, staging, d, executable)?
+    } catch {
+        std.sys.IoError { kind, path: at } => {
+            if kind is .NotFound && !path_exists(blob) { fail StoreError.Missing { digest: d } }
+            fail store_io(std.sys.io(kind, at))
+        }
+    }
+    if !intact {
+        remove_quiet(staging)
+        fail StoreError.Corrupt { path: blob.clone() }
+    }
+    staging
+}
+
+priv fn decode_generation_file(path: str) -> vein_core.Generation needs { std.sys.Fs } fails { StoreError } {
+    let bytes = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        e => fail store_io(e),
+    }
+    try {
+        vein_core.decode_generation(bytes.view_of())?
+    } catch {
+        e => fail StoreError.BadRecord { path: path.clone(), detail: e.render() },
+    }
+}
+
+pub fn CasStore.put_generation(s: CasStore, g: vein_core.Generation) -> vein_core.Digest needs { std.sys.Fs } fails { StoreError } {
+    let digest = g.digest()
+    try {
+        vein_sys.atomic_write(generation_path(s, digest), vein_core.encode_generation(g).view_of())?
+    } catch {
+        e => fail store_io(e),
+    }
+    digest
+}
+
+pub fn CasStore.load_generation(s: CasStore, d: vein_core.Digest) -> vein_core.Generation needs { std.sys.Fs } fails { StoreError } {
+    let path = generation_path(s, d)
+    if !path_exists(path) { fail StoreError.Missing { digest: d } }
+    let generation = decode_generation_file(path)?
+    if generation.digest() != d { fail StoreError.Corrupt { path: path.clone() } }
+    generation
+}
+
+pub fn CasStore.touch_generation(s: CasStore, d: vein_core.Digest) needs { std.sys.Fs } {
+    touch_quiet(generation_path(s, d))
+}
+
+priv fn read_probe_index(path: str) -> vein_core.ProbeIndex needs { std.sys.Fs } {
+    let bytes = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => return vein_core.ProbeIndex.new(),
+    }
+    match (try vein_core.decode_probe_index(bytes.view_of())) {
+        .Ok(index) => index,
+        .Err(_) => vein_core.ProbeIndex.new(),
+    }
+}
+
+pub fn CasStore.probe_index(s: CasStore, probe: vein_core.ProbeId) -> vein_core.ProbeIndex needs { std.sys.Fs } {
+    read_probe_index("${s.root}/probes/${probe.digest.to_hex()}")
+}
+
+pub fn CasStore.probe_generations(s: CasStore, probe: vein_core.ProbeId) -> Vec<vein_core.Digest> needs { std.sys.Fs } {
+    let index = s.probe_index(probe)
+    [d for d in index.generations()]
+}
+
+priv fn prepend_generations(path: str, newest_last: [vein_core.Digest]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let index = read_probe_index(path)
+    for generation in newest_last {
+        index.record(generation)
+    }
+    vein_sys.atomic_write(path, vein_core.encode_probe_index(index).view_of())?
+}
+
+pub fn CasStore.record_probes(s: CasStore, probe: vein_core.ProbeId, newest_last: [vein_core.Digest]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+    let hex = probe.digest.to_hex()
+    let lock_path = "${s.root}/locks/probe-$hex"
+    try {
+        let held = vein_sys.FileLock.acquire(lock_path, RECORD_LOCK_TIMEOUT_MS)?
+        defer vein_sys.FileLock.release(move held)
+        prepend_generations("${s.root}/probes/$hex", newest_last)?
+    } catch {
+        vein_sys.LockError.Timeout { path, .. } => fail StoreError.Lock { detail: "timed out on $path" },
+        vein_sys.LockError.Io { path, detail } => fail StoreError.Lock { detail: "$path: $detail" },
+        std.sys.IoError { kind, path } => fail store_io(std.sys.io(kind, path)),
+    }
+}
+
+pub fn CasStore.record_probe(s: CasStore, probe: vein_core.ProbeId, generation: vein_core.Digest) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+    let one: [vein_core.Digest; 1] = [generation]
+    s.record_probes(probe, one)?
+}
+
+priv fn view_path(s: CasStore, name: str) -> str {
+    "${s.root}/views/${digest_of_text(name).to_hex()}"
+}
+
+priv fn decode_view_file(path: str) -> vein_core.View needs { std.sys.Fs } fails { StoreError } {
+    let bytes = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        e => fail store_io(e),
+    }
+    try {
+        vein_core.decode_view(bytes.view_of())?
+    } catch {
+        e => fail StoreError.BadRecord { path: path.clone(), detail: e.render() },
+    }
+}
+
+pub fn CasStore.save_view(s: CasStore, view: vein_core.View) needs { std.sys.Fs } fails { StoreError } {
+    try {
+        vein_sys.atomic_write(view_path(s, view.name()), vein_core.encode_view(view).view_of())?
+    } catch {
+        e => fail store_io(e),
+    }
+}
+
+pub fn CasStore.load_view(s: CasStore, name: str) -> Option<vein_core.View> needs { std.sys.Fs } fails { StoreError } {
+    let path = view_path(s, name)
+    if !path_exists(path) { return .None }
+    .Some(decode_view_file(path)?)
+}
+
+priv fn files_under(dir: str) -> Vec<str> needs { std.sys.Fs } fails { StoreError } {
+    if !path_exists(dir) { return [] }
+    try {
+        let found: Vec<str> = []
+        for entry in vein_sys.walk_files(dir)? {
+            if !(entry.kind is .Dir) { found.push(std.path.join(dir, entry.path)) }
+        }
+        found.sort()
+        found
+    } catch {
+        std.sys.IoError { kind, path } => fail store_io(std.sys.io(kind, path)),
+        vein_sys.NonUtf8Name { dir: at } => fail StoreError.BadRecord { path: at.clone(), detail: "non UTF-8 name" },
+    }
+}
+
+pub fn CasStore.list_views(s: CasStore) -> Vec<vein_core.View> needs { std.sys.Fs } fails { StoreError } {
+    let views: Vec<vein_core.View> = []
+    for path in files_under(s.path("views"))? {
+        if leaf_digest(path).is_some() { views.push(decode_view_file(path)?) }
+    }
+    views
+}
+
+priv fn session_dir(s: CasStore, unit: vein_core.UnitId) -> str {
+    "${s.root}/sessions/${unit.digest.to_hex()}"
+}
+
+pub fn CasStore.session_path(s: CasStore, unit: vein_core.UnitId, id: vein_core.SessionId) -> str {
+    "${session_dir(s, unit)}/${id.digest.to_hex()}"
+}
+
+priv fn decode_session_file(path: str) -> vein_core.Session needs { std.sys.Fs } fails { StoreError } {
+    let bytes = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        e => fail store_io(e),
+    }
+    try {
+        vein_core.decode_session(bytes.view_of())?
+    } catch {
+        e => fail StoreError.BadRecord { path: path.clone(), detail: e.render() },
+    }
+}
+
+pub fn CasStore.save_session(s: CasStore, session: vein_core.Session) -> vein_core.SessionId needs { std.sys.Fs } fails { StoreError } {
+    let id = session.id()
+    try {
+        vein_sys.atomic_write(s.session_path(session.unit(), id), vein_core.encode_session(session).view_of())?
+    } catch {
+        e => fail store_io(e),
+    }
+    id
+}
+
+pub fn CasStore.load_session(s: CasStore, unit: vein_core.UnitId, id: vein_core.SessionId) -> vein_core.Session needs { std.sys.Fs } fails { StoreError } {
+    let path = s.session_path(unit, id)
+    if !path_exists(path) { fail StoreError.Missing { digest: id.digest } }
+    let session = decode_session_file(path)?
+    if session.id() != id || session.unit() != unit { fail StoreError.Corrupt { path: path.clone() } }
+    session
+}
+
+pub fn CasStore.list_sessions(s: CasStore, unit: vein_core.UnitId) -> Vec<vein_core.SessionId> needs { std.sys.Fs } fails { StoreError } {
+    let dated: Vec<(i64, vein_core.Digest)> = []
+    for path in files_under(session_dir(s, unit))? {
+        if leaf_digest(path) is .Some(digest) {
+            dated.push((modified_ns(path), digest))
+        }
+    }
+    dated.sort_by { a, b => b.0.cmp(a.0) }
+    [vein_core.SessionId { digest: entry.1 } for entry in dated]
+}
+
+priv fn leaf_of(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn leaf_digest(path: str) -> Option<vein_core.Digest> {
+    let leaf = leaf_of(path)
+    try {
+        let digest = vein_core.Digest.from_hex(leaf)?
+        if digest.to_hex() == leaf { .Some(digest) } else { .None }
+    } catch {
+        vein_core.DigestError.InvalidLength(_) | vein_core.DigestError.InvalidHexByte(_) => .None,
+    }
+}
+
+priv fn modified_ns(path: str) -> i64 needs { std.sys.Fs } {
+    try {
+        match vein_sys.file_stamp(path)? {
+            .Some(stamp) => stamp.mtime_secs * 1_000_000_000 + stamp.mtime_nanos.to_i64(),
+            .None => 0,
+        }
+    } catch {
+        std.sys.IoError { .. } => 0,
+    }
+}
+
+priv fn size_of_file(path: str) -> u64 needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.lstat(path)?.len
+    } catch {
+        std.sys.IoError { .. } => 0,
+    }
+}
+
+priv fn category(s: CasStore, name: str) -> Category needs { std.sys.Fs } fails { StoreError } {
+    let count: u64 = 0
+    let bytes: u64 = 0
+    for path in files_under(s.path(name))? {
+        count += 1
+        bytes += size_of_file(path)
+    }
+    Category { count, bytes }
+}
+
+pub fn CasStore.usage(s: CasStore) -> StoreUsage needs { std.sys.Fs } fails { StoreError } {
+    StoreUsage {
+        blobs: category(s, "blobs")?,
+        generations: category(s, "generations")?,
+        probes: category(s, "probes")?,
+        sessions: category(s, "sessions")?,
+        views: category(s, "views")?,
+        digest_cache: category(s, "digest_cache")?,
+        rss: category(s, "rss")?,
+        leases: category(s, "leases")?,
+    }
+}
+
+pub fn CasStore.verify_all(s: CasStore) -> VerifyReport needs { std.sys.Fs } fails { StoreError } {
+    let corrupt: Vec<str> = []
+    let missing: Vec<str> = []
+    let blobs: u64 = 0
+    let generations: u64 = 0
+    for path in files_under(s.path("blobs"))? {
+        if leaf_digest(path) is .Some(expected) {
+            blobs += 1
+            let intact = try {
+                hash_file(path)? == expected
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            if !intact { corrupt.push(path.clone()) }
+        }
+    }
+    for path in files_under(s.path("generations"))? {
+        if leaf_digest(path) is .Some(expected) {
+            generations += 1
+            try {
+                let generation = decode_generation_file(path)?
+                if generation.digest() != expected {
+                    corrupt.push(path.clone())
+                } else {
+                    for blob in generation.required_blobs() {
+                        if !path_exists(s.blob_path(blob)) { missing.push(blob.to_hex()) }
+                    }
+                }
+            } catch {
+                StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => corrupt.push(path.clone()),
+            }
+        }
+    }
+    VerifyReport { blobs_checked: blobs, generations_checked: generations, corrupt, missing }
+}
+
+priv fn flock_within(path: str, how: std.os.FlockMode, timeout_ms: u64) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let fd = try {
+        std.sys.Fs.open(path, .ReadWriteCreate)?
+    } catch {
+        e => fail store_io(e),
+    }
+    let started = std.sys.Clock.now()
+    loop (nap: u64 = 1) {
+        let held = try {
+            std.sys.Fs.lock(fd, how)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if held { break }
+        if (std.sys.Clock.now() - started) / 1_000_000 >= timeout_ms {
+            std.sys.close_quiet(move fd)
+            fail StoreError.Lock { detail: "timed out on $path" }
+        }
+        std.sys.Clock.sleep(std.time.millis(nap.to_i64()))
+        continue(if nap >= 25 { nap } else { nap * 2 })
+    }
+    fd
+}
+
+pub fn CasStore.lease_build(s: CasStore) -> StoreLease needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let gate = flock_within(s.path("locks/gc.gate"), .SharedNonBlocking, LEASE_TIMEOUT_MS)?
+    defer std.sys.close_quiet(move gate)
+    StoreLease { fd: flock_within(s.path("locks/gc.lock"), .SharedNonBlocking, LEASE_TIMEOUT_MS)? }
+}
+
+pub fn StoreLease.release(move lease: StoreLease) needs { std.sys.Fs } {
+    let StoreLease { fd } = move lease
+    std.sys.close_quiet(move fd)
+}
+
+pub fn CasStore.lease_gc(s: CasStore, timeout_ms: u64) -> GcLease needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let gate = flock_within(s.path("locks/gc.gate"), .ExclusiveNonBlocking, timeout_ms)?
+    try {
+        let main = flock_within(s.path("locks/gc.lock"), .ExclusiveNonBlocking, timeout_ms)?
+        GcLease { gate, main }
+    } catch {
+        e => {
+            std.sys.close_quiet(move gate)
+            fail e
+        }
+    }
+}
+
+pub fn GcLease.release(move lease: GcLease) needs { std.sys.Fs } {
+    let GcLease { gate, main } = move lease
+    std.sys.close_quiet(move main)
+    std.sys.close_quiet(move gate)
+}
+
+struct GcRecord {
+    path: str
+    size: u64
+    modified: i64
+    blobs: Vec<str>
+}
+
+struct GcBlob {
+    path: str
+    size: u64
+    refs: u64 = 0
+    pinned: bool = false
+}
+
+priv fn generation_record(path: str, pinned: Set<str>, mut records: Vec<GcRecord>, mut pinned_blobs: Set<str>, mut garbage: Vec<str>) needs { std.sys.Fs } {
+    let .Some(expected) = leaf_digest(path) else {
+        garbage.push(path.clone())
+        return
+    }
+    try {
+        let generation = decode_generation_file(path)?
+        let blobs = [d.to_hex() for d in generation.required_blobs()]
+        if pinned.contains(expected.to_hex()) {
+            for blob in blobs {
+                let _ = pinned_blobs.insert(blob.clone())
+            }
+        } else {
+            records.push(GcRecord { path: path.clone(), size: size_of_file(path), modified: modified_ns(path), blobs })
+        }
+    } catch {
+        StoreError.BadRecord { .. } | StoreError.Io { .. } => garbage.push(path.clone()),
+        StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.Lock { .. } => garbage.push(path.clone()),
+    }
+}
+
+priv fn session_record(path: str, mut records: Vec<GcRecord>, mut garbage: Vec<str>) needs { std.sys.Fs } {
+    try {
+        let session = decode_session_file(path)?
+        let blobs: Vec<str> = []
+        for entry in session.store_entries() {
+            blobs.push(entry.blob.to_hex())
+        }
+        records.push(GcRecord { path: path.clone(), size: size_of_file(path), modified: modified_ns(path), blobs })
+    } catch {
+        StoreError.BadRecord { .. } | StoreError.Io { .. } => garbage.push(path.clone()),
+        StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.Lock { .. } => garbage.push(path.clone()),
+    }
+}
+
+priv fn gc_plan(s: CasStore, cap_bytes: u64) -> GcReport needs { std.sys.Fs } fails { StoreError } {
+    let pinned_generations: Set<str> = Set.new()
+    let pinned_blobs: Set<str> = Set.new()
+    let view_bytes: u64 = 0
+    for path in files_under(s.path("views"))? {
+        view_bytes += size_of_file(path)
+        if leaf_digest(path).is_none() { continue }
+        let view = decode_view_file(path)?
+        for generation in view.generations() {
+            let _ = pinned_generations.insert(generation.to_hex())
+        }
+        for entry in view.entries() {
+            let _ = pinned_blobs.insert(entry.blob.to_hex())
+        }
+    }
+    let records: Vec<GcRecord> = []
+    let garbage: Vec<str> = []
+    let pinned_bytes: u64 = view_bytes
+    for path in files_under(s.path("generations"))? {
+        if leaf_digest(path) is .Some(d) && pinned_generations.contains(d.to_hex()) { pinned_bytes += size_of_file(path) }
+        generation_record(path, pinned_generations, mut records, mut pinned_blobs, mut garbage)
+    }
+    for path in files_under(s.path("sessions"))? {
+        session_record(path, mut records, mut garbage)
+    }
+    for path in files_under(s.path("tmp"))? {
+        garbage.push(path.clone())
+    }
+    let blobs: Map<str, GcBlob> = Map.new()
+    let names: Vec<str> = []
+    let total: u64 = pinned_bytes
+    let before: u64 = pinned_bytes
+    for path in files_under(s.path("blobs"))? {
+        let size = size_of_file(path)
+        before += size
+        if leaf_digest(path).is_none() {
+            garbage.push(path.clone())
+            continue
+        }
+        let name = leaf_of(path)
+        total += size
+        names.push(name.clone())
+        blobs.insert(name.clone(), GcBlob { path: path.clone(), size, pinned: pinned_blobs.contains(name) })
+    }
+    for record in records {
+        total += record.size
+        before += record.size
+        for name in record.blobs {
+            if blobs.remove(name) is .Some(blob) {
+                blob.refs += 1
+                blobs.insert(name.clone(), blob)
+            }
+        }
+    }
+    for path in garbage {
+        if !path.contains("/blobs/") { before += size_of_file(path) }
+    }
+    let removed_records: Vec<str> = []
+    let removed_blobs: Vec<str> = []
+    for path in garbage {
+        removed_records.push(path.clone())
+    }
+    for name in names {
+        if blobs.get_view(name) is .Some(blob) && blob.refs == 0 && !blob.pinned {
+            removed_blobs.push(blob.path.clone())
+            total -= blob.size
+        }
+    }
+    if total > cap_bytes {
+        let target = cap_bytes / 5 * 4
+        records.sort_by { a, b => match a.modified.cmp(b.modified) {
+            .Equal => a.path.cmp(b.path),
+            other => other,
+        } }
+        for record in records {
+            if total <= target { break }
+            removed_records.push(record.path.clone())
+            total -= record.size
+            for name in record.blobs {
+                if blobs.remove(name) is .Some(blob) {
+                    blob.refs -= 1
+                    if blob.refs == 0 && !blob.pinned {
+                        removed_blobs.push(blob.path.clone())
+                        total -= blob.size
+                    }
+                    blobs.insert(name.clone(), blob)
+                }
+            }
+        }
+    }
+    removed_records.sort()
+    removed_blobs.sort()
+    GcReport { bytes_before: before, bytes_after: total, removed_records, removed_blobs }
+}
+
+priv fn prune_probes(s: CasStore) needs { std.sys.Fs } fails { StoreError } {
+    for path in files_under(s.path("probes"))? {
+        let index = read_probe_index(path)
+        let live = (index.generations()).any({ d => path_exists(generation_path(s, d)) })
+        if !live { remove_quiet(path) }
+    }
+}
+
+priv fn gc_apply(s: CasStore, plan: GcReport) needs { std.sys.Fs } fails { StoreError } {
+    for path in plan.removed_records {
+        remove_quiet(path)
+    }
+    for path in plan.removed_blobs {
+        remove_quiet(path)
+    }
+    prune_probes(s)?
+}
+
+pub fn CasStore.gc(s: CasStore, cap_bytes: u64, dry_run: bool) -> GcReport needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let lease = s.lease_gc(LEASE_TIMEOUT_MS)?
+    defer GcLease.release(move lease)
+    let plan = gc_plan(s, cap_bytes)?
+    if !dry_run { gc_apply(s, plan)? }
+    plan
+}

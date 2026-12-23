@@ -1,0 +1,127 @@
+namespace vein_runtime
+
+priv fn check_status(method: http.Method, url: str, token: str, body: str) -> u64 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        let request = http.ClientRequest.new(method, url)
+        if !body.is_empty() { request = request.with_text_body(body) }
+        exchange(authorised(move request, token)?)?.status.to_u64()
+    } catch {
+        e => {
+            let _ = dbg(e.render())
+            0
+        }
+    }
+}
+
+priv fn check_serve(roots: std.sync.Channel<str>, ports: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    try {
+        let store = CasStore.open(roots.recv()?)?
+        let server = VeinServer.bind(store, "127.0.0.1", 0, "sesame")?
+        defer VeinServer.close(move server)
+        let _ = ports.try_send(server.port()?.to_u64())
+        server.run()?
+    } catch {
+        ServerError.BadAddress { .. } | ServerError.Unauthenticated { .. } | ServerError.Listen { .. } | ServerError.Serve { .. } => { let _ = ports.try_send(0) }
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => { let _ = ports.try_send(0) }
+        std.sync.ChannelClosed { .. } => { let _ = ports.try_send(0) }
+    }
+}
+
+priv fn check_statuses(base: str) -> Vec<u64> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let good = digest_of_text("hello").to_hex()
+    let other = digest_of_text("other").to_hex()
+    let huge = std.bytes.Bytes.with_capacity(MAX_GENERATION_BYTES + 1)
+    for _ in 0..MAX_GENERATION_BYTES + 1 {
+        huge.push_byte('x')
+    }
+    let oversized = huge.to_str() ?? ""
+    [
+        check_status(.Get, "$base/v1/health", "sesame", ""),
+        check_status(.Get, "$base/v1/health", "", ""),
+        check_status(.Get, "$base/v1/health", "wrong", ""),
+        check_status(.Put, "$base/v1/blobs/$good", "", "hello"),
+        check_status(.Put, "$base/v1/blobs/$other", "sesame", "hello"),
+        check_status(.Get, "$base/v1/blobs/$other", "sesame", ""),
+        check_status(.Put, "$base/v1/blobs/abc", "sesame", "hello"),
+        check_status(.Put, "$base/v1/blobs/..%2f..%2fescape", "sesame", "hello"),
+        check_status(.Get, "$base/v1/blobs/../../etc/passwd", "sesame", ""),
+        check_status(.Put, "$base/v1/generations/$good", "sesame", oversized),
+        check_status(.Put, "$base/v1/generations/$good", "sesame", "garbage"),
+        check_status(.Put, "$base/v1/blobs/$good", "sesame", "hello"),
+        check_status(.Get, "$base/v1/blobs/$good", "sesame", ""),
+        check_status(.Head, "$base/v1/blobs/$good", "sesame", ""),
+        check_status(.Head, "$base/v1/blobs/$other", "sesame", ""),
+        check_status(.Delete, "$base/v1/blobs/$good", "sesame", ""),
+    ]
+}
+
+test "vein_runtime server refuses to listen off loopback without a token" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-server-bind")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let refused = try {
+            let server = VeinServer.bind(store, "0.0.0.0", 0, "")?
+            VeinServer.close(move server)
+            "bound"
+        } catch {
+            ServerError.Unauthenticated { .. } => "refused",
+            ServerError.BadAddress { detail } => detail.clone(),
+            ServerError.Listen { detail } => detail.clone(),
+            ServerError.Serve { detail } => detail.clone(),
+        }
+        assert refused == "refused"
+    }
+}
+
+struct ServerRun {
+    statuses: Vec<u64>
+    pushed: str
+    pulled: str
+    guessed: str
+}
+
+priv fn check_against(port: u64, origin: CasStore, reader: CasStore, digest: vein_core.Digest) -> ServerRun needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let base = "http://127.0.0.1:$port"
+    let statuses = check_statuses(base)
+    let config = check_config(base, "sesame")
+    let pushed = check_push(origin, config, "unit", digest)
+    let pulled = check_pull(reader, config, "unit", true)
+    let guessed = check_pull(reader, check_config(base, "guess"), "unit", true)
+    ServerRun { statuses, pushed, pulled, guessed }
+}
+
+priv fn check_session(root: str, origin: CasStore, reader: CasStore, digest: vein_core.Digest) -> ServerRun needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
+    let roots: std.sync.Channel<str> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move roots)
+    let ports: std.sync.Channel<u64> = std.sync.Channel.new(2)
+    defer std.sync.Channel.release(move ports)
+    let _ = roots.try_send(root.clone())
+    scope {
+        let running = fork { check_serve(roots, ports) }
+        let port: u64 = try { ports.recv()? } catch { std.sync.ChannelClosed { .. } => 0 }
+        let found = check_against(port, origin, reader, digest)
+        std.tasks.Task.cancel(move running)
+        found
+    }
+}
+
+test "vein_runtime server authenticates, verifies uploads and round trips with the real client" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("vein-server")?
+        defer std.test.TempDir.close_quiet(move t)
+        let served = CasStore.open(std.path.join(t.path(), "served"))?
+        let origin = CasStore.open(std.path.join(t.path(), "origin"))?
+        let reader = CasStore.open(std.path.join(t.path(), "reader"))?
+        let digest = check_publish(origin, "unit")?
+        let run = check_session(served.root(), origin, reader, digest)
+        assert run.statuses == [200, 401, 401, 401, 400, 404, 400, 400, 400, 413, 400, 201, 200, 200, 404, 405]
+        assert run.pushed == "pushed"
+        assert run.pulled == "pulled"
+        assert run.guessed == "remote refused: GET answered 401"
+        assert reader.has_blob(digest_of_text("artifact of unit"))
+        assert served.has_blob(digest_of_text("hello"))
+        assert !path_exists(std.path.join(t.path(), "escape"))
+        assert served.usage()?.blobs.count == 2
+    }
+}

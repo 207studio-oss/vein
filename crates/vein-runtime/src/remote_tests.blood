@@ -1,0 +1,112 @@
+namespace vein_runtime
+
+priv fn check_accepts(url: str) -> str {
+    match (try RemoteConfig.parse(url, "secret", false, false)) {
+        .Ok(_) => "accepted",
+        .Err(error) => match error {
+            .InsecureToken => "insecure",
+            .BadUrl { .. } => "bad url",
+            .BadToken => "bad token",
+            .Unavailable { .. } | .Rejected { .. } => "transfer",
+        },
+    }
+}
+
+priv fn check_config(url: str, token: str) -> RemoteConfig {
+    match (try RemoteConfig.parse(url, token, true, false)) {
+        .Ok(config) => RemoteConfig { backend: config.backend, token: config.token.clone(), write: config.write },
+        .Err(_) => check_config("file:///nonexistent", ""),
+    }
+}
+
+priv fn check_publish(store: CasStore, name: str) -> vein_core.Digest needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+    let blob = store.put_bytes(std.bytes.of_str("artifact of $name").view_of())?
+    let generation = check_generation(name, blob, 0)
+    let digest = store.put_generation(generation)?
+    store.record_probe(generation.probe, digest)?
+    digest
+}
+
+priv fn check_push(store: CasStore, config: RemoteConfig, name: str, digest: vein_core.Digest) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        store.push(config, vein_core.ProbeId { digest: digest_of_text(name) }, digest)?
+        "pushed"
+    } catch {
+        e => e.render(),
+    }
+}
+
+priv fn check_pull(store: CasStore, config: RemoteConfig, name: str, wanted: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        let found = store.pull(config, vein_core.ProbeId { digest: digest_of_text(name) }) { _ => wanted }?
+        if found { "pulled" } else { "nothing" }
+    } catch {
+        e => e.render(),
+    }
+}
+
+test "vein_runtime remote refuses a plaintext token to anything but loopback" {
+    assert check_accepts("http://127.0.0.1:80/cache") == "accepted"
+    assert check_accepts("http://localhost") == "accepted"
+    assert check_accepts("http://LOCALHOST") == "insecure"
+    assert check_accepts("http://[::1]:9/") == "accepted"
+    assert check_accepts("http://127.9.8.7") == "accepted"
+    assert check_accepts("https://cache.example.com") == "accepted"
+    assert check_accepts("http://cache.example.com") == "insecure"
+    assert check_accepts("http://localhost.evil.com") == "insecure"
+    assert check_accepts("http://127.0.0.1.evil.com") == "insecure"
+    assert check_accepts("http://127.1") == "insecure"
+    assert check_accepts("http://127.0.0.256") == "insecure"
+    assert check_accepts("http://[::1].evil.com") == "insecure"
+    assert check_accepts("http://evil.com/@127.0.0.1") == "insecure"
+    assert check_accepts("http://evil.com#127.0.0.1") == "insecure"
+    assert check_accepts("http://127.0.0.1@evil.com") == "bad url"
+    assert check_accepts("http://evil.com\\@localhost") == "bad url"
+    assert check_accepts("ftp://localhost") == "bad url"
+    assert !is_loopback_url("http://127.0.0.1@evil.com")
+    assert (try RemoteConfig.parse("http://cache.example.com", "secret", false, true)).is_ok()
+}
+
+test "vein_runtime remote pushes and pulls over file and rejects a corrupted blob" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-remote-file")?
+        defer std.test.TempDir.close_quiet(move t)
+        let origin = CasStore.open(std.path.join(t.path(), "origin"))?
+        let shared = std.path.join(t.path(), "shared")
+        let config = check_config("file://$shared", "")
+        let digest = check_publish(origin, "unit")?
+        assert check_push(origin, config, "unit", digest) == "pushed"
+
+        let reader = CasStore.open(std.path.join(t.path(), "reader"))?
+        let probe = vein_core.ProbeId { digest: digest_of_text("unit") }
+        let blob = digest_of_text("artifact of unit")
+        assert check_pull(reader, config, "unit", false) == "nothing"
+        assert !reader.has_blob(blob)
+        assert check_pull(reader, config, "unit", true) == "pulled"
+        assert reader.has_blob(blob)
+        assert reader.probe_generations(probe).len() == 1
+        assert reader.load_generation(digest)?.outputs[0].blob == blob
+        assert check_pull(reader, config, "absent", true) == "nothing"
+
+        let poisoned = CasStore.open(std.path.join(t.path(), "poisoned"))?
+        check_flip(CasStore.open(shared)?.blob_path(blob), 2)?
+        assert check_pull(poisoned, config, "unit", true) == "remote refused: blob does not match its digest"
+        assert !path_exists(poisoned.blob_path(blob))
+        assert poisoned.probe_generations(probe).len() == 0
+    }
+}
+
+test "vein_runtime remote cools down after an unreachable server" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-remote-down")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let config = check_config("http://127.0.0.1:1", "")
+        assert !remote_cooling_down(store)
+        assert check_pull(store, config, "unit", true).starts_with("remote unavailable:")
+        assert remote_cooling_down(store)
+        assert check_pull(store, config, "unit", true) == "remote unavailable: cooling down after a recent failure"
+        check_write(store.path("remote-unhealthy"), "${vein_sys.now_unix() - REMOTE_COOLDOWN_SECS - 1}\n")?
+        assert !remote_cooling_down(store)
+    }
+}
