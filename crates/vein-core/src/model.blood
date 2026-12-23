@@ -1,0 +1,321 @@
+namespace vein_core
+
+pub const SCHEMA_VERSION: str = "vein-1"
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum UnitKind { Build, Check, Test, Run, Lint }
+
+pub fn UnitKind.tag(k: UnitKind) -> u8 {
+    match k { .Build => 0, .Check => 1, .Test => 2, .Run => 3, .Lint => 4 }
+}
+
+pub fn UnitKind.from_tag(tag: u8) -> Option<UnitKind> {
+    match tag {
+        0 => .Some(.Build),
+        1 => .Some(.Check),
+        2 => .Some(.Test),
+        3 => .Some(.Run),
+        4 => .Some(.Lint),
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum EmitKind { Exe, Dylib, Cdylib, Staticlib, Ir, None }
+
+pub fn EmitKind.tag(k: EmitKind) -> u8 {
+    match k { .Exe => 0, .Dylib => 1, .Cdylib => 2, .Staticlib => 3, .Ir => 4, .None => 5 }
+}
+
+pub fn EmitKind.from_tag(tag: u8) -> Option<EmitKind> {
+    match tag {
+        0 => .Some(EmitKind.Exe),
+        1 => .Some(EmitKind.Dylib),
+        2 => .Some(EmitKind.Cdylib),
+        3 => .Some(EmitKind.Staticlib),
+        4 => .Some(EmitKind.Ir),
+        5 => .Some(EmitKind.None),
+        _ => Option<EmitKind>.None,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct UnitId { pub digest: Digest }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct ProbeId { pub digest: Digest }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct SessionId { pub digest: Digest }
+
+pub struct UnitSpec {
+    pub package: str,
+    pub kind: UnitKind,
+    pub emit: EmitKind,
+    pub entry: str,
+    pub target: str,
+    pub toolchain: Digest,
+}
+
+pub fn UnitSpec.id(s: UnitSpec) -> UnitId {
+    let h = CanonicalHasher.new("unit")
+    h.str(s.package)
+    h.u8(s.kind.tag())
+    h.u8(s.emit.tag())
+    h.str(s.entry)
+    h.str(s.target)
+    h.digest(s.toolchain)
+    UnitId { digest: h.finish() }
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub struct EnvInput {
+    pub name: str,
+    pub value: Option<Digest>,
+}
+
+pub struct ProbeSpec {
+    pub unit: UnitId,
+    pub args: Vec<ArgToken>,
+    pub env: Vec<EnvInput>,
+    pub toolchain: Digest,
+}
+
+pub fn ProbeSpec.id(s: ProbeSpec) -> ProbeId {
+    let h = CanonicalHasher.new("probe")
+    h.digest(s.unit.digest)
+    h.count(s.args.len())
+    for arg in s.args {
+        arg.hash_into(mut h)
+    }
+    let env = s.env.clone()
+    env.sort()
+    h.count(env.len())
+    for input in env {
+        h.str(input.name)
+        h.opt_digest(input.value)
+    }
+    h.digest(s.toolchain)
+    ProbeId { digest: h.finish() }
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub enum Read {
+    File { path: RPath, digest: Digest },
+    Absent { path: RPath },
+    Env { name: str, value: Option<Digest> },
+    Tree { path: RPath, digest: Digest },
+    RootValue { root: Root, digest: Digest },
+}
+
+pub fn Read.hash_into(r: Read, mut h: CanonicalHasher) {
+    match r {
+        .File { path, digest } => {
+            h.u8(0)
+            path.hash_into(mut h)
+            h.digest(digest)
+        }
+        .Absent { path } => {
+            h.u8(1)
+            path.hash_into(mut h)
+        }
+        .Env { name, value } => {
+            h.u8(2)
+            h.str(name)
+            h.opt_digest(value)
+        }
+        .Tree { path, digest } => {
+            h.u8(3)
+            path.hash_into(mut h)
+            h.digest(digest)
+        }
+        .RootValue { root, digest } => {
+            h.u8(4)
+            h.u8(root.tag())
+            h.digest(digest)
+        }
+    }
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub struct OutputArtifact {
+    pub path: RPath,
+    pub blob: Digest,
+    pub size: u64,
+    pub executable: bool,
+}
+
+pub fn OutputArtifact.hash_into(o: OutputArtifact, mut h: CanonicalHasher) {
+    o.path.hash_into(mut h)
+    h.digest(o.blob)
+    h.u64(o.size)
+    h.bool(o.executable)
+}
+
+priv fn hash_outputs(outputs: Vec<OutputArtifact>, mut h: CanonicalHasher) {
+    let sorted = outputs.clone()
+    sorted.sort()
+    h.count(sorted.len())
+    for output in sorted {
+        output.hash_into(mut h)
+    }
+}
+
+pub struct Generation {
+    pub unit: UnitId,
+    pub probe: ProbeId,
+    pub reads: Vec<Read>,
+    pub outputs: Vec<OutputArtifact>,
+    pub stdout: Digest,
+    pub stderr: Digest,
+    pub exit_code: i32,
+    pub peak_rss_bytes: u64,
+    pub duration_ms: u64,
+    pub created_unix: u64,
+}
+
+priv fn hash_body(g: Generation, mut h: CanonicalHasher) {
+    hash_outputs(g.outputs, mut h)
+    h.digest(g.stdout)
+    h.digest(g.stderr)
+    h.str("${g.exit_code}")
+}
+
+pub fn Generation.body_digest(g: Generation) -> Digest {
+    let h = CanonicalHasher.new("body")
+    hash_body(g, mut h)
+    h.finish()
+}
+
+pub fn Generation.digest(g: Generation) -> Digest {
+    let h = CanonicalHasher.new("generation")
+    h.digest(g.unit.digest)
+    h.digest(g.probe.digest)
+    let reads = g.reads.clone()
+    reads.sort()
+    h.count(reads.len())
+    for read in reads {
+        read.hash_into(mut h)
+    }
+    hash_body(g, mut h)
+    h.finish()
+}
+
+pub fn Generation.required_blobs(g: Generation) -> Vec<Digest> {
+    let all: Vec<Digest> = [g.stdout, g.stderr]
+    for output in g.outputs {
+        all.push(output.blob)
+    }
+    all.sort()
+    let unique: Vec<Digest> = []
+    for blob in all {
+        if unique.len() == 0 || unique[unique.len() - 1] != blob {
+            unique.push(blob)
+        }
+    }
+    unique
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub struct SourceFile {
+    pub path: RPath,
+    pub digest: Digest,
+}
+
+pub enum SessionError {
+    DuplicateFile(RPath),
+    DuplicateStoreEntry(RPath),
+}
+
+pub fn SessionError.render(e: SessionError) -> str {
+    match e {
+        .DuplicateFile(p) => "session lists source file twice: ${p.render()}",
+        .DuplicateStoreEntry(p) => "session lists store entry twice: ${p.render()}",
+    }
+}
+
+pub struct Session {
+    priv unit: UnitId,
+    priv files: Vec<SourceFile>,
+    priv store_entries: Vec<OutputArtifact>,
+}
+
+pub fn Session.new(
+    unit: UnitId,
+    move files: Vec<SourceFile>,
+    move store_entries: Vec<OutputArtifact>,
+) -> Session fails { SessionError } {
+    files.sort()
+    for i in 1..files.len() {
+        if files[i - 1].path == files[i].path { fail SessionError.DuplicateFile(files[i].path.clone()) }
+    }
+    store_entries.sort()
+    for i in 1..store_entries.len() {
+        if store_entries[i - 1].path == store_entries[i].path {
+            fail SessionError.DuplicateStoreEntry(store_entries[i].path.clone())
+        }
+    }
+    Session { unit, files, store_entries }
+}
+
+pub fn Session.unit(s: Session) -> UnitId { s.unit }
+
+pub fn Session.files(s: Session) -> [SourceFile] { s.files.view_of() }
+
+pub fn Session.store_entries(s: Session) -> [OutputArtifact] { s.store_entries.view_of() }
+
+pub fn Session.id(s: Session) -> SessionId {
+    let h = CanonicalHasher.new("session")
+    h.digest(s.unit.digest)
+    h.count(s.files.len())
+    for file in s.files {
+        file.path.hash_into(mut h)
+        h.digest(file.digest)
+    }
+    hash_outputs(s.store_entries, mut h)
+    SessionId { digest: h.finish() }
+}
+
+pub enum ViewError {
+    EmptyName,
+    DuplicatePath(RPath),
+}
+
+pub fn ViewError.render(e: ViewError) -> str {
+    match e {
+        .EmptyName => "view name is empty",
+        .DuplicatePath(p) => "view has two entries for ${p.render()}",
+    }
+}
+
+pub struct View {
+    priv name: str,
+    priv generations: Vec<Digest>,
+    priv entries: Vec<OutputArtifact>,
+}
+
+pub fn View.new(
+    name: str,
+    move generations: Vec<Digest>,
+    move entries: Vec<OutputArtifact>,
+) -> View fails { ViewError } {
+    if name.len() == 0 { fail ViewError.EmptyName }
+    entries.sort()
+    for i in 1..entries.len() {
+        if entries[i - 1].path == entries[i].path { fail ViewError.DuplicatePath(entries[i].path.clone()) }
+    }
+    generations.sort()
+    let unique: Vec<Digest> = []
+    for generation in generations {
+        if unique.len() == 0 || unique[unique.len() - 1] != generation {
+            unique.push(generation)
+        }
+    }
+    View { name: name.clone(), generations: unique, entries }
+}
+
+pub fn View.name(v: View) -> str { v.name.clone() }
+
+pub fn View.generations(v: View) -> [Digest] { v.generations.view_of() }
+
+pub fn View.entries(v: View) -> [OutputArtifact] { v.entries.view_of() }

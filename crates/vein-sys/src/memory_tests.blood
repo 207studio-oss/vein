@@ -1,0 +1,78 @@
+namespace vein_sys
+
+const SYSCTL_SAMPLE: str = r"hw.memsize: 17179869184
+vm.swapusage: total = 3072.00M  used = 2209.62M  free = 862.38M  (encrypted)
+kern.memorystatus_vm_pressure_level: 1
+"
+
+const VM_STAT_SAMPLE: str = r#"Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                   109178.
+Pages active:                                 293996.
+Pages inactive:                               288438.
+Pages speculative:                              5396.
+Pages throttled:                                   0.
+Pages wired down:                             194290.
+Pages purgeable:                                6063.
+"Translation faults":                    26147590327.
+File-backed pages:                            227724.
+Anonymous pages:                              360106.
+"#
+
+const MEMINFO_SAMPLE: str = r"MemTotal:       32617404 kB
+MemFree:         1205316 kB
+MemAvailable:   20482024 kB
+Buffers:          614400 kB
+SwapCached:            0 kB
+SwapTotal:       8388604 kB
+SwapFree:        8126460 kB
+"
+
+test "vein_sys memory parses captured macOS sysctl and vm_stat output" {
+    let got = parse_macos_memory(SYSCTL_SAMPLE, VM_STAT_SAMPLE) ?? conservative_snapshot()
+    assert !got.estimated
+    assert got.total_bytes == 17_179_869_184
+    assert got.available_bytes == 348_361 * 16_384
+    assert got.swap_used_bytes == 2_316_954_501
+    assert got.pressure == MemoryPressure.Normal
+}
+
+test "vein_sys memory maps kernel pressure levels and rejects truncated macOS output" {
+    let warn = parse_macos_memory(SYSCTL_SAMPLE.replace("level: 1", "level: 2"), VM_STAT_SAMPLE) ?? conservative_snapshot()
+    let critical = parse_macos_memory(SYSCTL_SAMPLE.replace("level: 1", "level: 4"), VM_STAT_SAMPLE) ?? conservative_snapshot()
+    assert warn.pressure == MemoryPressure.Warn && !warn.estimated
+    assert critical.pressure == MemoryPressure.Critical && !critical.estimated
+    assert parse_macos_memory("hw.memsize: 17179869184\n", VM_STAT_SAMPLE) is .None
+    assert parse_macos_memory(SYSCTL_SAMPLE, VM_STAT_SAMPLE.replace("Pages free:", "Pages gone:")) is .None
+}
+
+test "vein_sys memory parses Linux meminfo and pressure stall information" {
+    let calm = "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+    let got = parse_linux_memory(MEMINFO_SAMPLE, calm) ?? conservative_snapshot()
+    assert !got.estimated
+    assert got.total_bytes == 32_617_404 * 1024
+    assert got.available_bytes == 20_482_024 * 1024
+    assert got.swap_used_bytes == 262_144 * 1024
+    assert got.pressure == MemoryPressure.Normal
+    assert parse_linux_pressure("some avg10=10.00 avg60=1.00 avg300=0.10 total=9") == MemoryPressure.Warn
+    assert parse_linux_pressure("some avg10=9.99 total=9") == MemoryPressure.Normal
+    assert parse_linux_pressure("some avg10=30.00 total=9") == MemoryPressure.Critical
+    assert parse_linux_pressure("some avg10=12.00 total=9\nfull avg10=5.00 total=2") == MemoryPressure.Critical
+    assert parse_linux_memory("MemTotal: 10 kB\n", calm) is .None
+}
+
+test "vein_sys memory falls back to a flagged conservative snapshot" {
+    let got = conservative_snapshot()
+    assert got.estimated
+    assert got.available_bytes > 0 && got.available_bytes <= got.total_bytes
+    assert got.pressure == MemoryPressure.Warn
+}
+
+test "vein_sys memory_snapshot measures the live host" {
+    provide { std.sys.Host } {
+        let got = memory_snapshot()
+        assert !got.estimated
+        assert got.available_bytes > 0
+        assert got.available_bytes <= got.total_bytes
+        assert got.total_bytes >= 1_073_741_824
+    }
+}

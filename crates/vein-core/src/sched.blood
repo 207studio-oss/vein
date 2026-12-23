@@ -1,0 +1,203 @@
+namespace vein_core
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Phase { Front, Back, Link }
+
+pub fn Phase.default_rss_bytes(p: Phase) -> u64 {
+    match p {
+        .Front => 536_870_912,
+        .Back => 1_073_741_824,
+        .Link => 2_147_483_648,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Warmth {
+    Cold,
+    Warm { dirty_bucket: u8 },
+}
+
+pub fn Warmth.warm(dirty_units: u64) -> Warmth {
+    let dirty_bucket: u8 = if dirty_units == 0 { 0 }
+        else if dirty_units <= 2 { 1 }
+        else if dirty_units <= 8 { 2 }
+        else if dirty_units <= 32 { 3 }
+        else { 4 }
+    .Warm { dirty_bucket }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum MemoryPressure { Normal, Warn, Critical }
+
+pub struct Lease {
+    pub unit: UnitId,
+    pub family: str,
+    pub phase: Phase,
+    pub bytes: u64,
+    pub cpu_slots: u64,
+}
+
+pub struct Budget {
+    pub total_bytes: u64,
+    pub limit_bytes: Option<u64>,
+    pub available_bytes: u64,
+    pub headroom_bytes: u64,
+    pub swap_used_bytes: u64,
+    pub swap_ceiling_bytes: u64,
+    pub pressure: MemoryPressure,
+    pub cpu_slots: u64,
+}
+
+priv fn saturating_add(a: u64, b: u64) -> u64 {
+    if a > std.u64.MAX - b { std.u64.MAX } else { a + b }
+}
+
+priv fn saturating_sub(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0 }
+}
+
+pub fn Budget.effective_limit(b: Budget) -> u64 {
+    let cap = match b.limit_bytes {
+        .Some(limit) => if limit < b.total_bytes { limit } else { b.total_bytes },
+        .None => b.total_bytes,
+    }
+    saturating_sub(cap, b.headroom_bytes)
+}
+
+pub fn Budget.effective_available(b: Budget) -> u64 {
+    let limit = b.effective_limit()
+    let usable = if b.available_bytes < limit { b.available_bytes } else { limit }
+    saturating_sub(usable, b.headroom_bytes / 2)
+}
+
+pub fn Budget.is_squeezed(b: Budget) -> bool {
+    b.pressure == .Critical
+        || b.available_bytes <= b.headroom_bytes / 2
+        || (b.swap_used_bytes > b.swap_ceiling_bytes && b.available_bytes < b.headroom_bytes)
+}
+
+priv fn share(slots: u64, quarters: u64) -> u64 {
+    let scaled = slots / 4 * quarters + slots % 4 * quarters / 4
+    let floor: u64 = if slots < 2 { slots } else { 2 }
+    if scaled < floor { floor } else { scaled }
+}
+
+pub fn Budget.admission_cpu_slots(b: Budget) -> u64 {
+    let slots: u64 = if b.cpu_slots == 0 { 1 } else { b.cpu_slots }
+    if b.is_squeezed() { return 1 }
+    match b.pressure {
+        .Normal => slots,
+        .Warn => {
+            if b.available_bytes < saturating_add(b.headroom_bytes, b.headroom_bytes) {
+                share(slots, 2)
+            } else {
+                share(slots, 3)
+            }
+        }
+        .Critical => 1,
+    }
+}
+
+pub struct AdmissionRequest {
+    pub unit: UnitId,
+    pub family: str,
+    pub phase: Phase,
+    pub predicted_bytes: u64,
+    pub cpu_slots: u64,
+    pub priority: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub enum WaitReason { CpuSlotsFull, MemoryBudget, PressureSqueeze, SiblingSerialized }
+
+@derive(Copy, Eq, Show)
+pub enum AdmissionDecision {
+    Admit,
+    AdmitOversizedSolo,
+    Wait(WaitReason),
+}
+
+priv fn demanded_slots(slots: u64) -> u64 {
+    if slots == 0 { 1 } else { slots }
+}
+
+pub fn evaluate_admission(budget: Budget, active: [Lease], request: AdmissionRequest) -> AdmissionDecision {
+    let limit = budget.effective_limit()
+    if active.len() == 0 {
+        return if request.predicted_bytes > limit { .AdmitOversizedSolo } else { .Admit }
+    }
+    if budget.is_squeezed() { return .Wait(.PressureSqueeze) }
+    let busy_slots: u64 = 0
+    let reserved: u64 = 0
+    let sibling_bytes: u64 = 0
+    for lease in active {
+        busy_slots = saturating_add(busy_slots, demanded_slots(lease.cpu_slots))
+        reserved = saturating_add(reserved, lease.bytes)
+        if lease.family == request.family && lease.unit != request.unit {
+            sibling_bytes = saturating_add(sibling_bytes, lease.bytes)
+        }
+    }
+    if saturating_add(busy_slots, demanded_slots(request.cpu_slots)) > budget.admission_cpu_slots() {
+        return .Wait(.CpuSlotsFull)
+    }
+    if sibling_bytes > 0 && saturating_add(sibling_bytes, request.predicted_bytes) > limit {
+        return .Wait(.SiblingSerialized)
+    }
+    if saturating_add(reserved, request.predicted_bytes) > limit { return .Wait(.MemoryBudget) }
+    if !request.priority && request.predicted_bytes > budget.effective_available() {
+        return .Wait(.MemoryBudget)
+    }
+    .Admit
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct RssKey {
+    pub unit: UnitId,
+    pub phase: Phase,
+    pub warmth: Warmth,
+}
+
+pub const RSS_PEAK_WINDOW: u64 = 8
+
+struct RssHistory {
+    ewma: u64,
+    recent: [u64; 8],
+    next: u64,
+}
+
+pub struct RssPredictor { priv histories: Map<RssKey, RssHistory> }
+
+pub fn RssPredictor.new() -> RssPredictor { RssPredictor { histories: Map.new() } }
+
+pub fn RssPredictor.record(mut p: RssPredictor, key: RssKey, peak_bytes: u64) {
+    let history = match p.histories.remove(key) {
+        .Some(old) => {
+            let recent = old.recent
+            recent[old.next] = peak_bytes
+            RssHistory {
+                ewma: old.ewma - old.ewma / 4 + peak_bytes / 4,
+                recent,
+                next: (old.next + 1) % RSS_PEAK_WINDOW,
+            }
+        }
+        .None => {
+            let recent: [u64; 8] = [0; 8]
+            recent[0] = peak_bytes
+            RssHistory { ewma: peak_bytes, recent, next: 1 }
+        }
+    }
+    p.histories.insert(key, history)
+}
+
+pub fn RssPredictor.predict(p: RssPredictor, key: RssKey) -> u64 {
+    match p.histories.get_view(key) {
+        .Some(history) => {
+            let best = history.ewma
+            for peak in history.recent {
+                if peak > best { best = peak }
+            }
+            best
+        }
+        .None => key.phase.default_rss_bytes(),
+    }
+}

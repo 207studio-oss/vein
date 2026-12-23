@@ -1,0 +1,66 @@
+namespace vein_sys
+
+@derive(Copy, Eq, Show)
+pub enum Arch {
+    Aarch64
+    X86_64
+    Unknown
+}
+
+@derive(Copy)
+pub struct HostProfile {
+    pub os: std.os.Os
+    pub arch: Arch
+    pub cpu_count: u64
+}
+
+pub fn parse_arch(machine: str) -> Arch {
+    let name = machine.trim()
+    if name == "arm64" || name == "aarch64" {
+        .Aarch64
+    } else if name == "x86_64" || name == "amd64" {
+        .X86_64
+    } else {
+        .Unknown
+    }
+}
+
+pub fn target_triple_for(os: std.os.Os, arch: Arch) -> str {
+    let cpu = match arch {
+        .Aarch64 => "aarch64",
+        .X86_64 => "x86_64",
+        .Unknown => "unknown",
+    }
+    let system = match os {
+        .MacOs => "apple-darwin",
+        .Linux => "unknown-linux-gnu",
+        .Windows => "pc-windows-msvc",
+        .Wasm => "unknown-wasm",
+    }
+    "$cpu-$system"
+}
+
+pub fn host_profile() -> HostProfile needs { std.sys.Process } {
+    let machine = probe("/usr/bin/uname", "-m") ?? ""
+    let online = parse_u64((probe("/usr/bin/getconf", "_NPROCESSORS_ONLN") ?? "").trim()) ?? 1
+    HostProfile { os: std.os.target(), arch: parse_arch(machine), cpu_count: online }
+}
+
+pub fn host_triple() -> str needs { std.sys.Process } {
+    let profile = host_profile()
+    target_triple_for(profile.os, profile.arch)
+}
+
+priv fn probe(program: str, flag: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, flag)
+    try {
+        let out = std.sys.Process.run_status(cmd)?
+        match out.status {
+            .Code { code } => if code == 0 { Option.Some(out.stdout.clone()) } else { Option.None },
+            _ => Option.None,
+        }
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+}

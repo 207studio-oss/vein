@@ -1,0 +1,395 @@
+namespace vein_core
+
+pub const GENERATION_MAGIC: str = "VEIN-GEN-1"
+pub const SESSION_MAGIC: str = "VEIN-SESSION-1"
+pub const VIEW_MAGIC: str = "VEIN-VIEW-1"
+pub const INDEX_MAGIC: str = "VEIN-INDEX-1"
+pub const PROBE_INDEX_CAPACITY: u64 = 16
+
+pub enum CodecError {
+    BadMagic,
+    UnknownTag(u8),
+    Truncated,
+    TrailingBytes(u64),
+    LengthExceedsInput(u64),
+    InvalidUtf8,
+    InvalidPath(RPathError),
+    InvalidSession(SessionError),
+    InvalidView(ViewError),
+    InvalidIndex,
+    NonCanonical,
+}
+
+pub fn CodecError.render(e: CodecError) -> str {
+    match e {
+        .BadMagic => "bad magic",
+        .UnknownTag(tag) => "unknown tag $tag",
+        .Truncated => "input is truncated",
+        .TrailingBytes(n) => "$n trailing bytes",
+        .LengthExceedsInput(n) => "length $n exceeds the remaining input",
+        .InvalidUtf8 => "string is not valid UTF-8",
+        .InvalidPath(inner) => "invalid path: ${inner.render()}",
+        .InvalidSession(inner) => "invalid session: ${inner.render()}",
+        .InvalidView(inner) => "invalid view: ${inner.render()}",
+        .InvalidIndex => "probe index has duplicates or too many entries",
+        .NonCanonical => "encoding is not canonical",
+    }
+}
+
+pub struct ProbeIndex { priv generations: Vec<Digest> }
+
+pub fn ProbeIndex.new() -> ProbeIndex { ProbeIndex { generations: [] } }
+
+pub fn ProbeIndex.generations(i: ProbeIndex) -> [Digest] { i.generations.view_of() }
+
+pub fn ProbeIndex.record(mut i: ProbeIndex, generation: Digest) {
+    let next: Vec<Digest> = [generation]
+    for old in i.generations {
+        if old != generation && next.len() < PROBE_INDEX_CAPACITY {
+            next.push(old)
+        }
+    }
+    i.generations = next
+}
+
+priv fn put_magic(mut out: std.bytes.Bytes, magic: str) {
+    out.push_str(magic)
+}
+
+priv fn put_bool(mut out: std.bytes.Bytes, v: bool) {
+    out.push_byte(if v { 1 } else { 0 })
+}
+
+priv fn put_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_u64_le(s.len())
+    out.push_str(s)
+}
+
+priv fn put_digest(mut out: std.bytes.Bytes, d: Digest) {
+    out.push_bytes(d.as_bytes())
+}
+
+priv fn put_opt_digest(mut out: std.bytes.Bytes, d: Option<Digest>) {
+    match d {
+        .Some(v) => {
+            out.push_byte(1)
+            put_digest(mut out, v)
+        }
+        .None => out.push_byte(0),
+    }
+}
+
+priv const EXIT_BIAS: i64 = 2_147_483_648
+
+priv fn put_exit_code(mut out: std.bytes.Bytes, code: i32) {
+    out.push_u32_le((code.to_i64() + EXIT_BIAS).to_u64().to_u32())
+}
+
+priv fn put_path(mut out: std.bytes.Bytes, p: RPath) {
+    out.push_byte(p.root().tag())
+    put_str(mut out, p.rel())
+}
+
+priv fn put_artifacts(mut out: std.bytes.Bytes, artifacts: [OutputArtifact]) {
+    out.push_u64_le(artifacts.len())
+    for a in artifacts {
+        put_path(mut out, a.path)
+        put_digest(mut out, a.blob)
+        out.push_u64_le(a.size)
+        put_bool(mut out, a.executable)
+    }
+}
+
+priv fn put_digests(mut out: std.bytes.Bytes, digests: [Digest]) {
+    out.push_u64_le(digests.len())
+    for d in digests {
+        put_digest(mut out, d)
+    }
+}
+
+priv fn put_read(mut out: std.bytes.Bytes, r: Read) {
+    match r {
+        .File { path, digest } => {
+            out.push_byte(0)
+            put_path(mut out, path)
+            put_digest(mut out, digest)
+        }
+        .Absent { path } => {
+            out.push_byte(1)
+            put_path(mut out, path)
+        }
+        .Env { name, value } => {
+            out.push_byte(2)
+            put_str(mut out, name)
+            put_opt_digest(mut out, value)
+        }
+        .Tree { path, digest } => {
+            out.push_byte(3)
+            put_path(mut out, path)
+            put_digest(mut out, digest)
+        }
+        .RootValue { root, digest } => {
+            out.push_byte(4)
+            out.push_byte(root.tag())
+            put_digest(mut out, digest)
+        }
+    }
+}
+
+pub fn encode_generation(g: Generation) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_magic(mut out, GENERATION_MAGIC)
+    put_digest(mut out, g.unit.digest)
+    put_digest(mut out, g.probe.digest)
+    out.push_u64_le(g.reads.len())
+    for read in g.reads {
+        put_read(mut out, read)
+    }
+    put_artifacts(mut out, g.outputs.view_of())
+    put_digest(mut out, g.stdout)
+    put_digest(mut out, g.stderr)
+    put_exit_code(mut out, g.exit_code)
+    out.push_u64_le(g.peak_rss_bytes)
+    out.push_u64_le(g.duration_ms)
+    out.push_u64_le(g.created_unix)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn encode_session(s: Session) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_magic(mut out, SESSION_MAGIC)
+    put_digest(mut out, s.unit().digest)
+    out.push_u64_le(s.files().len())
+    for file in s.files() {
+        put_path(mut out, file.path)
+        put_digest(mut out, file.digest)
+    }
+    put_artifacts(mut out, s.store_entries())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn encode_view(v: View) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_magic(mut out, VIEW_MAGIC)
+    put_str(mut out, v.name())
+    put_digests(mut out, v.generations())
+    put_artifacts(mut out, v.entries())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn encode_probe_index(i: ProbeIndex) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_magic(mut out, INDEX_MAGIC)
+    put_digests(mut out, i.generations())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+@derive(Copy)
+priv struct Cursor { at: u64 }
+
+priv fn remaining(input: [u8], c: Cursor) -> u64 { input.len() - c.at }
+
+priv fn take_u8(input: [u8], mut c: Cursor) -> u8 fails { CodecError } {
+    if remaining(input, c) < 1 { fail CodecError.Truncated }
+    let v = input[c.at]
+    c.at += 1
+    v
+}
+
+priv fn take_le(input: [u8], mut c: Cursor, width: u64) -> u64 fails { CodecError } {
+    if remaining(input, c) < width { fail CodecError.Truncated }
+    let v: u64 = 0
+    for i in 0..width {
+        v |= input[c.at + i].to_u64() << (i * 8)
+    }
+    c.at += width
+    v
+}
+
+priv fn take_count(input: [u8], mut c: Cursor, min_item_bytes: u64) -> u64 fails { CodecError } {
+    let n = take_le(input, mut c, 8)?
+    if n > remaining(input, c) / min_item_bytes { fail CodecError.LengthExceedsInput(n) }
+    n
+}
+
+priv fn take_magic(input: [u8], mut c: Cursor, magic: str) fails { CodecError } {
+    for i in 0..magic.len() {
+        if take_u8(input, mut c)? != magic.byte(i) { fail CodecError.BadMagic }
+    }
+}
+
+priv fn take_bool(input: [u8], mut c: Cursor) -> bool fails { CodecError } {
+    let tag = take_u8(input, mut c)?
+    if tag > 1 { fail CodecError.UnknownTag(tag) }
+    tag == 1
+}
+
+priv fn take_str(input: [u8], mut c: Cursor) -> str fails { CodecError } {
+    let n = take_count(input, mut c, 1)?
+    let text = try {
+        std.text.from_utf8_slice(input[c.at..c.at + n])?
+    } catch {
+        _ => fail CodecError.InvalidUtf8
+    }
+    c.at += n
+    text
+}
+
+priv fn take_digest(input: [u8], mut c: Cursor) -> Digest fails { CodecError } {
+    if remaining(input, c) < 32 { fail CodecError.Truncated }
+    let bytes: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        bytes[i] = input[c.at + i]
+    }
+    c.at += 32
+    Digest.from_bytes(bytes)
+}
+
+priv fn take_opt_digest(input: [u8], mut c: Cursor) -> Option<Digest> fails { CodecError } {
+    if take_bool(input, mut c)? { .Some(take_digest(input, mut c)?) } else { .None }
+}
+
+priv fn take_root(input: [u8], mut c: Cursor) -> Root fails { CodecError } {
+    let tag = take_u8(input, mut c)?
+    let .Some(root) = Root.from_tag(tag) else { fail CodecError.UnknownTag(tag) }
+    root
+}
+
+priv fn take_path(input: [u8], mut c: Cursor) -> RPath fails { CodecError } {
+    let root = take_root(input, mut c)?
+    let rel = take_str(input, mut c)?
+    try { RPath.new(root, rel)? } catch { e => fail CodecError.InvalidPath(e) }
+}
+
+priv const MIN_PATH_BYTES: u64 = 9
+priv const MIN_ARTIFACT_BYTES: u64 = 50
+priv const MIN_SOURCE_BYTES: u64 = 41
+priv const MIN_READ_BYTES: u64 = 10
+
+priv fn take_artifacts(input: [u8], mut c: Cursor) -> Vec<OutputArtifact> fails { CodecError } {
+    let n = take_count(input, mut c, MIN_ARTIFACT_BYTES)?
+    let out: Vec<OutputArtifact> = []
+    for _i in 0..n {
+        let path = take_path(input, mut c)?
+        let blob = take_digest(input, mut c)?
+        let size = take_le(input, mut c, 8)?
+        let executable = take_bool(input, mut c)?
+        out.push(OutputArtifact { path, blob, size, executable })
+    }
+    out
+}
+
+priv fn take_digests(input: [u8], mut c: Cursor) -> Vec<Digest> fails { CodecError } {
+    let n = take_count(input, mut c, 32)?
+    let out: Vec<Digest> = []
+    for _i in 0..n {
+        out.push(take_digest(input, mut c)?)
+    }
+    out
+}
+
+priv fn take_read(input: [u8], mut c: Cursor) -> Read fails { CodecError } {
+    let tag = take_u8(input, mut c)?
+    match tag {
+        0 => {
+            let path = take_path(input, mut c)?
+            Read.File { path, digest: take_digest(input, mut c)? }
+        }
+        1 => Read.Absent { path: take_path(input, mut c)? },
+        2 => {
+            let name = take_str(input, mut c)?
+            Read.Env { name, value: take_opt_digest(input, mut c)? }
+        }
+        3 => {
+            let path = take_path(input, mut c)?
+            Read.Tree { path, digest: take_digest(input, mut c)? }
+        }
+        4 => {
+            let root = take_root(input, mut c)?
+            Read.RootValue { root, digest: take_digest(input, mut c)? }
+        }
+        _ => fail CodecError.UnknownTag(tag),
+    }
+}
+
+priv fn finish(input: [u8], c: Cursor) fails { CodecError } {
+    let extra = remaining(input, c)
+    if extra != 0 { fail CodecError.TrailingBytes(extra) }
+}
+
+pub fn decode_generation(input: [u8]) -> Generation fails { CodecError } {
+    let c = Cursor { at: 0 }
+    take_magic(input, mut c, GENERATION_MAGIC)?
+    let unit = UnitId { digest: take_digest(input, mut c)? }
+    let probe = ProbeId { digest: take_digest(input, mut c)? }
+    let n = take_count(input, mut c, MIN_READ_BYTES)?
+    let reads: Vec<Read> = []
+    for _i in 0..n {
+        reads.push(take_read(input, mut c)?)
+    }
+    let outputs = take_artifacts(input, mut c)?
+    let stdout = take_digest(input, mut c)?
+    let stderr = take_digest(input, mut c)?
+    let exit_code = (take_le(input, mut c, 4)?.to_i64() - EXIT_BIAS).to_i32()
+    let peak_rss_bytes = take_le(input, mut c, 8)?
+    let duration_ms = take_le(input, mut c, 8)?
+    let created_unix = take_le(input, mut c, 8)?
+    finish(input, c)?
+    Generation { unit, probe, reads, outputs, stdout, stderr, exit_code, peak_rss_bytes, duration_ms, created_unix }
+}
+
+priv fn check_ascending_paths(artifacts: Vec<OutputArtifact>) fails { CodecError } {
+    for i in 1..artifacts.len() {
+        if artifacts[i - 1] > artifacts[i] { fail CodecError.NonCanonical }
+    }
+}
+
+pub fn decode_session(input: [u8]) -> Session fails { CodecError } {
+    let c = Cursor { at: 0 }
+    take_magic(input, mut c, SESSION_MAGIC)?
+    let unit = UnitId { digest: take_digest(input, mut c)? }
+    let n = take_count(input, mut c, MIN_SOURCE_BYTES)?
+    let files: Vec<SourceFile> = []
+    for _i in 0..n {
+        let path = take_path(input, mut c)?
+        files.push(SourceFile { path, digest: take_digest(input, mut c)? })
+    }
+    let entries = take_artifacts(input, mut c)?
+    finish(input, c)?
+    for i in 1..files.len() {
+        if files[i - 1] > files[i] { fail CodecError.NonCanonical }
+    }
+    check_ascending_paths(entries)?
+    try { Session.new(unit, move files, move entries)? } catch { e => fail CodecError.InvalidSession(e) }
+}
+
+priv fn check_strictly_ascending(digests: Vec<Digest>) fails { CodecError } {
+    for i in 1..digests.len() {
+        if digests[i - 1] >= digests[i] { fail CodecError.NonCanonical }
+    }
+}
+
+pub fn decode_view(input: [u8]) -> View fails { CodecError } {
+    let c = Cursor { at: 0 }
+    take_magic(input, mut c, VIEW_MAGIC)?
+    let name = take_str(input, mut c)?
+    let generations = take_digests(input, mut c)?
+    let entries = take_artifacts(input, mut c)?
+    finish(input, c)?
+    check_strictly_ascending(generations)?
+    check_ascending_paths(entries)?
+    try { View.new(name, move generations, move entries)? } catch { e => fail CodecError.InvalidView(e) }
+}
+
+pub fn decode_probe_index(input: [u8]) -> ProbeIndex fails { CodecError } {
+    let c = Cursor { at: 0 }
+    take_magic(input, mut c, INDEX_MAGIC)?
+    let generations = take_digests(input, mut c)?
+    finish(input, c)?
+    if generations.len() > PROBE_INDEX_CAPACITY { fail CodecError.InvalidIndex }
+    let seen: Set<Digest> = Set.new()
+    for generation in generations {
+        if !seen.insert(generation) { fail CodecError.InvalidIndex }
+    }
+    ProbeIndex { generations }
+}

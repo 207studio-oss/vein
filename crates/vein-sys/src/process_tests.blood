@@ -1,0 +1,178 @@
+namespace vein_sys
+
+priv fn check_shell(script: str) -> CommandSpec {
+    let spec = CommandSpec.new("/bin/sh")
+    spec.arg("-c")
+    spec.arg(script)
+    spec
+}
+
+priv fn check_run(spec: CommandSpec) -> ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
+    run_command(spec)?
+}
+
+priv fn check_text(bytes: Vec<u8>) -> str fails { std.Malformed } {
+    std.text.from_utf8_slice(bytes.view_of())?
+}
+
+priv fn check_refusal(spec: CommandSpec) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    try {
+        let _ = run_command(spec)?
+        "ran"
+    } catch {
+        ProcessError.ProgramNotFound { program } => "missing $program",
+        ProcessError.BadWorkingDirectory { .. } => "cwd",
+        ProcessError.BadEnvironment { .. } => "env",
+        ProcessError.Spawn { .. } => "spawn",
+        ProcessError.Io { .. } => "io",
+    }
+}
+
+test "vein_sys run_command reports exit codes and keeps streams apart" {
+    provide { std.sys.Host } {
+        let out = check_run(check_shell("printf 'out\\000\\377'; printf err >&2; exit 7"))?
+        assert out.exit_code == 7
+        assert out.stdout.len() == 5 && out.stdout[0] == 'o' && out.stdout[3] == 0 && out.stdout[4] == 255
+        assert check_text(out.stderr)? == "err"
+        assert check_run(check_shell("exit 0"))?.exit_code == 0
+    }
+}
+
+test "vein_sys run_command maps death by signal to 128 plus the signal" {
+    provide { std.sys.Host } {
+        assert check_run(check_shell("kill -KILL $$$$"))?.exit_code == 137
+        let termed = check_run(check_shell("printf before >&2; kill -TERM $$$$"))?
+        assert termed.exit_code == 143
+        assert check_text(termed.stderr)? == "before"
+    }
+}
+
+test "vein_sys run_command honours cwd and environment changes" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-cwd")?
+        defer std.test.TempDir.close_quiet(move t)
+        atomic_write(std.path.join(t.path(), "marker"), std.bytes.of_str("here").view_of())?
+        let in_dir = check_shell("cat marker")
+        in_dir.cwd = t.path().clone()
+        assert check_text(check_run(in_dir)?.stdout.clone())? == "here"
+
+        let inherited = check_run(check_shell("printf %s \"$$HOME\""))?
+        assert check_text(inherited.stdout)? == (std.sys.Env.var("HOME") ?? "")
+
+        let changed = check_shell("printf '%s|%s|%s' \"$$VEIN_SYS_A\" \"$${HOME-unset}\" \"$${PATH:+path}\"")
+        changed.env("VEIN_SYS_A", "old")
+        changed.env("VEIN_SYS_A", "a=b c")
+        changed.unset_env("HOME")
+        assert check_text(check_run(changed)?.stdout.clone())? == "a=b c|unset|path"
+
+        let bad = check_shell("true")
+        bad.env("A=B", "c")
+        assert check_refusal(bad) == "env"
+    }
+}
+
+test "vein_sys run_command applies the stdin policy" {
+    provide { std.sys.Host } {
+        let silent = check_run(CommandSpec.new("/bin/cat"))?
+        assert silent.exit_code == 0 && silent.stdout.len() == 0
+
+        let fed = CommandSpec.new("/bin/cat")
+        fed.stdin = .Bytes(Vec.filled<u8>(3_000_000, 'q'))
+        let echoed = check_run(fed)?
+        assert echoed.stdout.len() == 3_000_000 && echoed.stdout[2_999_999] == 'q'
+
+        let ignored = check_shell("exit 3")
+        ignored.stdin = .Bytes(Vec.filled<u8>(3_000_000, 'q'))
+        assert check_run(ignored)?.exit_code == 3
+    }
+}
+
+test "vein_sys run_command captures more than a mebibyte on both streams" {
+    provide { std.sys.Host } {
+        let script = "/usr/bin/head -c 3000000 /dev/zero; /usr/bin/head -c 2000000 /dev/zero >&2; /usr/bin/head -c 1500000 /dev/zero; printf done"
+        let out = check_run(check_shell(script))?
+        assert out.exit_code == 0
+        assert out.stdout.len() == 4_500_004
+        assert out.stderr.len() == 2_000_000
+        assert out.stdout[4_500_003] == 'e'
+    }
+}
+
+test "vein_sys run_command measures the child peak resident size and duration" {
+    provide { std.sys.Host } {
+        let big = CommandSpec.new("/usr/bin/python3")
+        big.arg("-I")
+        big.arg("-c")
+        big.arg("x = b'x' * 200000000")
+        let small = check_run(check_shell("/bin/sleep 0.2"))?
+        let large = check_run(big)?
+        assert large.exit_code == 0
+        let small_peak = small.max_rss_bytes ?? 0
+        let large_peak = large.max_rss_bytes ?? 0
+        assert small_peak > 0 && small_peak < 100_000_000
+        assert large_peak >= 200_000_000
+        assert small.duration_ms >= 200 && small.duration_ms < 60_000
+    }
+}
+
+test "vein_sys run_command reports missing programs and working directories as errors" {
+    provide { std.sys.Host } {
+        assert check_refusal(CommandSpec.new("vein-sys-no-such-program")) == "missing vein-sys-no-such-program"
+        assert check_refusal(CommandSpec.new("/no/such/tool")) == "missing /no/such/tool"
+        assert check_refusal(CommandSpec.new("")) == "missing "
+        let lost = check_shell("true")
+        lost.cwd = "/no/such/directory"
+        assert check_refusal(lost) == "cwd"
+        assert check_run(check_shell("exit 127"))?.exit_code == 127
+    }
+}
+
+test "vein_sys find_program resolves through PATH and the child PATH override is used" {
+    provide { std.sys.Host } {
+        let sh = find_program("sh")?
+        assert std.path.is_abs(sh) && sh.ends_with("/sh")
+        assert is_executable_file(sh)?
+
+        let t = std.test.TempDir.with_prefix("vein-sys-path")?
+        defer std.test.TempDir.close_quiet(move t)
+        let script = std.path.join(t.path(), "script")
+        atomic_write(script, std.bytes.of_str("#!/bin/sh\nprintf mine").view_of())?
+        atomic_install_file(script, std.path.join(t.path(), "vein-sys-private-tool"), true)?
+        let spec = CommandSpec.new("vein-sys-private-tool")
+        spec.env("PATH", t.path())
+        assert check_text(check_run(spec)?.stdout.clone())? == "mine"
+
+        let relative = CommandSpec.new("./vein-sys-private-tool")
+        relative.cwd = t.path().clone()
+        assert check_text(check_run(relative)?.stdout.clone())? == "mine"
+    }
+}
+
+test "vein_sys pid_alive tracks a real process" {
+    provide { std.sys.Host } {
+        assert pid_alive(current_pid())
+        let finished = check_run(check_shell("printf %s $$$$"))?
+        let pid = parse_u64(check_text(finished.stdout)?) ?? 0
+        assert pid > 0
+        assert !pid_alive(pid.to_u32())
+        assert !pid_alive(0)
+    }
+}
+
+test "vein_sys run_command refuses to drop an undecodable inherited variable when rewriting the environment" {
+    provide { std.sys.Host } {
+        let key = std.bytes.Bytes.new()
+        key.push_str("VEIN_SYS_RAW")
+        let value = std.bytes.Bytes.new()
+        value.push_byte(255)
+        let map = std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), [std.sys.EnvEntryBytes { key, value }])?
+        provide { std.sys.Env.Fixed(move map) } {
+            let spec = check_shell("true")
+            spec.env("VEIN_SYS_OTHER", "x")
+            assert check_refusal(spec) == "env"
+            let replaced = check_shell("printf %s \"$$VEIN_SYS_RAW\"")
+            replaced.env("VEIN_SYS_RAW", "fixed")
+            assert check_text(check_run(replaced)?.stdout)? == "fixed"
+        }
+    }
+}

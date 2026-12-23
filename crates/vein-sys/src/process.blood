@@ -1,0 +1,295 @@
+namespace vein_sys
+
+const SCRATCH_DIR_MODE: u32 = 448
+const SIGNAL_EXIT_BASE: i32 = 128
+const NS_PER_MS: u64 = 1_000_000
+
+pub enum StdinPolicy {
+    Null
+    Inherit
+    Bytes(Vec<u8>)
+}
+
+pub struct EnvVar {
+    pub name: str
+    pub value: str
+}
+
+pub struct CommandSpec {
+    pub program: str
+    pub args: Vec<str>
+    pub cwd: str
+    pub env_set: Vec<EnvVar>
+    pub env_remove: Vec<str>
+    pub stdin: StdinPolicy
+}
+
+pub struct ProcessOutput {
+    pub exit_code: i32
+    pub stdout: Vec<u8>
+    pub stderr: Vec<u8>
+    pub duration_ms: u64
+    pub max_rss_bytes: Option<u64>
+}
+
+pub enum ProcessError {
+    ProgramNotFound { program: str }
+    BadWorkingDirectory { cwd: str }
+    BadEnvironment { name: str }
+    Spawn { program: str, detail: str }
+    Io { detail: str }
+}
+
+pub fn CommandSpec.new(program: str) -> CommandSpec {
+    CommandSpec {
+        program: program.clone(),
+        args: [],
+        cwd: "",
+        env_set: [],
+        env_remove: [],
+        stdin: .Null,
+    }
+}
+
+pub fn CommandSpec.arg(mut spec: CommandSpec, value: str) {
+    spec.args.push(value.clone())
+}
+
+pub fn CommandSpec.env(mut spec: CommandSpec, name: str, value: str) {
+    spec.env_set.push(EnvVar { name: name.clone(), value: value.clone() })
+}
+
+pub fn CommandSpec.unset_env(mut spec: CommandSpec, name: str) {
+    spec.env_remove.push(name.clone())
+}
+
+pub fn current_pid() -> u32 needs { std.sys.Process } {
+    std.sys.Process.pid()
+}
+
+pub fn pid_alive(pid: u32) -> bool needs { std.sys.Process } {
+    try {
+        std.sys.Process.kill(pid.to_u64(), 0)?
+        true
+    } catch {
+        std.os.Errno { code } => code == std.os.EPERM,
+    }
+}
+
+pub fn find_program(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { ProcessError } {
+    let search = std.sys.Env.var("PATH") ?? ""
+    locate(name, search, "")?
+}
+
+priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { ProcessError } {
+    if std.path.is_abs(path) {
+        return path.clone()
+    }
+    try {
+        let here = std.sys.Fs.resolve(".")?
+        std.path.join(here, path)
+    } catch {
+        std.sys.IoError { kind, .. } => fail ProcessError.Io { detail: "cannot resolve working directory: ${std.sys.IoKind.message(kind)}" },
+    }
+}
+
+priv fn runnable(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        is_executable_file(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn locate(name: str, search: str, cwd: str) -> str needs { std.sys.Fs } fails { ProcessError } {
+    if name.contains("/") {
+        let candidate = if std.path.is_abs(name) || cwd.is_empty() { name.clone() } else { std.path.join(cwd, name) }
+        let full = absolute(candidate)?
+        if runnable(full) {
+            return full
+        }
+    } else if !name.is_empty() {
+        for entry in search.split(":") {
+            let dir = if entry.is_empty() { "." } else { entry }
+            let full = absolute(std.path.join(dir, name))?
+            if runnable(full) {
+                return full
+            }
+        }
+    }
+    fail ProcessError.ProgramNotFound { program: name.clone() }
+}
+
+priv fn overridden(spec: CommandSpec, name: str) -> bool {
+    for dropped in spec.env_remove {
+        if dropped == name {
+            return true
+        }
+    }
+    for set in spec.env_set {
+        if set.name == name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn env_text(bytes: [u8], name: [u8]) -> str fails { ProcessError } {
+    try {
+        std.text.from_utf8_slice(bytes)?
+    } catch {
+        std.Malformed { .. } => fail ProcessError.BadEnvironment { name: std.text.from_utf8_slice(name) ?? "<non-utf8 name>" },
+    }
+}
+
+priv fn child_environment(spec: CommandSpec) -> Option<Vec<str>> needs { std.sys.Env } fails { ProcessError } {
+    if spec.env_set.is_empty() && spec.env_remove.is_empty() {
+        return .None
+    }
+    let entries: Vec<str> = []
+    for entry in std.sys.Env.vars_bytes() {
+        let name = env_text(entry.key.view_of(), entry.key.view_of())?
+        if !overridden(spec, name) {
+            let value = env_text(entry.value.view_of(), entry.key.view_of())?
+            entries.push("$name=$value")
+        }
+    }
+    for i in 0..spec.env_set.len() {
+        let name: str = spec.env_set[i].name.clone()
+        if name.is_empty() || name.contains("=") {
+            fail ProcessError.BadEnvironment { name }
+        }
+        let superseded = (spec.env_set[i + 1..spec.env_set.len()]).any({ later => later.name == name })
+        if !superseded {
+            entries.push("$name=${spec.env_set[i].value}")
+        }
+    }
+    Option.Some(entries)
+}
+
+priv fn search_path(spec: CommandSpec) -> str needs { std.sys.Env } {
+    let found: Option<str> = .None
+    for set in spec.env_set {
+        if set.name == "PATH" {
+            found = .Some(set.value.clone())
+        }
+    }
+    if found is .Some(value) {
+        return value.clone()
+    }
+    for dropped in spec.env_remove {
+        if dropped == "PATH" {
+            return "/usr/bin:/bin"
+        }
+    }
+    std.sys.Env.var("PATH") ?? ""
+}
+
+priv fn io_failure(e: std.sys.IoError) -> ProcessError {
+    ProcessError.Io { detail: "$e" }
+}
+
+priv fn start_child(spec: CommandSpec, program: str, out_path: str, err_path: str) -> u32 needs { std.sys.Process, std.sys.Env } fails { ProcessError } {
+    let cmd = std.sys.command(program)
+    cmd.args = spec.args.clone()
+    cmd.cwd = spec.cwd.clone()
+    cmd.env = child_environment(spec)?
+    let options = std.sys.SpawnOptions {
+        stdin: match spec.stdin {
+            .Null => std.sys.StdinMode.Null,
+            .Inherit => std.sys.StdinMode.Inherit,
+            .Bytes(_) => std.sys.StdinMode.Pipe,
+        },
+        stdout: std.sys.Stream.File { path: out_path.clone() },
+        stderr: std.sys.Stream.File { path: err_path.clone() },
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        if spec.stdin is .Bytes(input) {
+            try {
+                child.write_all(input.view_of())?
+            } catch {
+                std.sys.IoError { kind, path } => {
+                    if !(kind is .BrokenPipe) {
+                        std.sys.IoChild.abort(move child)
+                        fail std.sys.io(kind, path)
+                    }
+                },
+            }
+            child.close_stdin()
+        }
+        let pid = std.sys.IoChild.pid(child)
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => pid,
+            .Err(refused) => {
+                let std.sys.IoDetachError { child: orphan, error } = move refused
+                std.sys.IoChild.abort(move orphan)
+                fail error
+            },
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail ProcessError.Spawn { program: path.clone(), detail: std.sys.IoKind.message(kind) },
+    }
+}
+
+priv fn exit_code_of(status: std.sys.Exit) -> i32 fails { ProcessError } {
+    match status {
+        .Code { code } => code.to_i32(),
+        .Signal { number } => SIGNAL_EXIT_BASE + number.to_i32(),
+        .Unknown => fail ProcessError.Io { detail: "child exit status is unavailable" },
+    }
+}
+
+priv fn supervise(spec: CommandSpec, program: str, scratch: str) -> ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
+    let out_path = std.path.join(scratch, "stdout")
+    let err_path = std.path.join(scratch, "stderr")
+    let started = std.sys.Clock.now()
+    let pid = start_child(spec, program, out_path, err_path)?
+    let (status, usage) = try {
+        std.perf.wait4_rusage(pid.to_i32())?
+    } catch {
+        std.os.Errno { code } => fail ProcessError.Io { detail: "wait4 failed with errno $code" },
+    }
+    let duration_ms = (std.sys.Clock.now() - started) / NS_PER_MS
+    let exit_code = exit_code_of(status)?
+    try {
+        ProcessOutput {
+            exit_code,
+            stdout: std.sys.Fs.read(out_path)?,
+            stderr: std.sys.Fs.read(err_path)?,
+            duration_ms,
+            max_rss_bytes: usage.peak_rss_bytes,
+        }
+    } catch {
+        e => fail io_failure(e),
+    }
+}
+
+pub fn run_command(spec: CommandSpec) -> ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
+    if !spec.cwd.is_empty() {
+        let usable = try {
+            std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(spec.cwd))?.kind is .Dir
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !usable {
+            fail ProcessError.BadWorkingDirectory { cwd: spec.cwd.clone() }
+        }
+    }
+    let program = locate(spec.program, search_path(spec), spec.cwd)?
+    let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let scratch = unique_staging_path(base, "vein-run")
+    try {
+        std.sys.Fs.create_dir_mode(scratch, SCRATCH_DIR_MODE)?
+    } catch {
+        e => fail io_failure(e),
+    }
+    defer remove_scratch(scratch)
+    supervise(spec, program, scratch)?
+}
+
+priv fn remove_scratch(path: str) needs { std.sys.Fs } {
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove_tree(path)
+}

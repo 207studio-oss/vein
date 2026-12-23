@@ -1,0 +1,93 @@
+namespace vein_core
+
+pub enum SizeError {
+    Empty,
+    Negative,
+    InvalidNumber,
+    UnknownSuffix(str),
+    Overflow,
+}
+
+pub fn SizeError.render(e: SizeError) -> str {
+    match e {
+        .Empty => "byte size is empty",
+        .Negative => "byte size cannot be negative",
+        .InvalidNumber => "byte size is not a number",
+        .UnknownSuffix(s) => "unknown byte size suffix '$s'",
+        .Overflow => "byte size does not fit in 64 bits",
+    }
+}
+
+priv const UNIT_LETTERS: str = "kmgt"
+priv const UNIT_NAMES: [str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"]
+
+priv fn lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn unit_multiplier(suffix: view str) -> u64 fails { SizeError } {
+    let n = suffix.len()
+    if n == 0 { return 1 }
+    let first = lower(suffix.byte(0))
+    if n == 1 && first == 'b' { return 1 }
+    let tail_ok = n == 1
+        || (n == 2 && lower(suffix.byte(1)) == 'b')
+        || (n == 3 && lower(suffix.byte(1)) == 'i' && lower(suffix.byte(2)) == 'b')
+    if tail_ok {
+        for i in 0..UNIT_LETTERS.len() {
+            if first == UNIT_LETTERS.byte(i) { return 1 << (10 * (i + 1)) }
+        }
+    }
+    fail SizeError.UnknownSuffix(suffix.to_owned())
+}
+
+priv fn digits_end(text: str, from: u64) -> u64 {
+    loop (i: u64 = from) {
+        if i >= text.len() || !is_digit(text.byte(i)) { break i }
+        continue(i + 1)
+    }
+}
+
+pub fn parse_byte_size(text: str) -> u64 fails { SizeError } {
+    if text.len() == 0 { fail SizeError.Empty }
+    if text.byte(0) == '-' { fail SizeError.Negative }
+    let whole_end = digits_end(text, 0)
+    if whole_end == 0 { fail SizeError.InvalidNumber }
+    let fraction_start = whole_end
+    let number_end = whole_end
+    if whole_end < text.len() && text.byte(whole_end) == '.' {
+        fraction_start = whole_end + 1
+        number_end = digits_end(text, fraction_start)
+        if number_end == fraction_start { fail SizeError.InvalidNumber }
+    }
+    let multiplier = unit_multiplier(text[number_end..text.len()])?
+    if number_end != whole_end && multiplier == 1 { fail SizeError.InvalidNumber }
+    let whole: u64 = 0
+    for i in 0..whole_end {
+        let digit = (text.byte(i) - '0').to_u64()
+        if whole > (std.u64.MAX - digit) / 10 { fail SizeError.Overflow }
+        whole = whole * 10 + digit
+    }
+    let fraction: u64 = 0
+    for k in 0..(number_end - fraction_start) {
+        let digit = (text.byte(number_end - 1 - k) - '0').to_u64()
+        fraction = (digit * multiplier + fraction) / 10
+    }
+    if whole > (std.u64.MAX - fraction) / multiplier { fail SizeError.Overflow }
+    whole * multiplier + fraction
+}
+
+pub fn format_bytes(bytes: u64) -> str {
+    let scale: u64 = 1
+    let index: u64 = 0
+    while index < 4 && bytes / scale >= 1_024 {
+        scale = scale * 1_024
+        index += 1
+    }
+    if index == 0 { return "$bytes${UNIT_NAMES[0]}" }
+    let whole = bytes / scale
+    let tenth = bytes % scale * 10 / scale
+    "$whole.$tenth${UNIT_NAMES[index]}"
+}

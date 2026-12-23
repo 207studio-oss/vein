@@ -1,0 +1,272 @@
+namespace vein_core
+
+struct World {
+    files: Map<RPath, Digest>,
+    env: Map<str, Digest>,
+    trees: Map<RPath, Digest>,
+    roots: Map<Root, Digest>,
+    blobs: Set<Digest>,
+    queries: u64,
+}
+
+priv service FakeDisk {
+    fn put_file(path: RPath, digest: Digest)
+    fn drop_file(path: RPath)
+    fn put_env(name: str, digest: Digest)
+    fn drop_env(name: str)
+    fn put_tree(path: RPath, digest: Digest)
+    fn drop_tree(path: RPath)
+    fn put_root(root: Root, digest: Digest)
+    fn drop_root(root: Root)
+    fn put_blob(digest: Digest)
+    fn drop_blob(digest: Digest)
+    fn lookup_file(path: RPath) -> Option<Digest>
+    fn lookup_env(name: str) -> Option<Digest>
+    fn lookup_tree(path: RPath) -> Option<Digest>
+    fn lookup_root(root: Root) -> Option<Digest>
+    fn lookup_blob(digest: Digest) -> bool
+    fn queries() -> u64
+}
+
+priv fn empty_world() -> World {
+    World { files: Map.new(), env: Map.new(), trees: Map.new(), roots: Map.new(), blobs: Set.new(), queries: 0 }
+}
+
+priv layer FakeDisk.Memory: FakeDisk {
+    let world: std.sync.Shared<std.sync.Mutex<World>> = std.sync.Shared.new_mutex<World>(empty_world())
+    fn put_file(path: RPath, digest: Digest) {
+        std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { w.files.insert(path.clone(), digest) })
+    }
+    fn drop_file(path: RPath) {
+        std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { let _old = w.files.remove(path) })
+    }
+    fn put_env(name: str, digest: Digest) {
+        std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { w.env.insert(name.clone(), digest) })
+    }
+    fn drop_env(name: str) {
+        std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { let _old = w.env.remove(name.clone()) })
+    }
+    fn put_tree(path: RPath, digest: Digest) {
+        std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { w.trees.insert(path.clone(), digest) })
+    }
+    fn drop_tree(path: RPath) {
+        std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { let _old = w.trees.remove(path) })
+    }
+    fn put_root(root: Root, digest: Digest) {
+        std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { w.roots.insert(root, digest) })
+    }
+    fn drop_root(root: Root) {
+        std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { let _old = w.roots.remove(root) })
+    }
+    fn put_blob(digest: Digest) {
+        std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { let _new = w.blobs.insert(digest) })
+    }
+    fn drop_blob(digest: Digest) {
+        std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { let _had = w.blobs.remove(digest) })
+    }
+    fn lookup_file(path: RPath) -> Option<Digest> {
+        std.sync.Shared.with_mutex<World, Option<Digest>>(world, |mut w: World| { w.queries += 1; w.files.lookup(path) })
+    }
+    fn lookup_env(name: str) -> Option<Digest> {
+        std.sync.Shared.with_mutex<World, Option<Digest>>(world, |mut w: World| { w.queries += 1; w.env.lookup(name.clone()) })
+    }
+    fn lookup_tree(path: RPath) -> Option<Digest> {
+        std.sync.Shared.with_mutex<World, Option<Digest>>(world, |mut w: World| { w.queries += 1; w.trees.lookup(path) })
+    }
+    fn lookup_root(root: Root) -> Option<Digest> {
+        std.sync.Shared.with_mutex<World, Option<Digest>>(world, |mut w: World| { w.queries += 1; w.roots.lookup(root) })
+    }
+    fn lookup_blob(digest: Digest) -> bool {
+        std.sync.Shared.with_mutex<World, bool>(world, |mut w: World| { w.queries += 1; w.blobs.contains(digest) })
+    }
+    fn queries() -> u64 {
+        std.sync.Shared.with_mutex<World, u64>(world, |mut w: World| { w.queries })
+    }
+}
+
+priv layer DiskOracle: InputOracle needs { FakeDisk } {
+    fn read_file(path: RPath) -> Option<Digest> { FakeDisk.lookup_file(path) }
+    fn exists(path: RPath) -> bool { FakeDisk.lookup_file(path).is_some() }
+    fn env_digest(name: str) -> Option<Digest> { FakeDisk.lookup_env(name) }
+    fn tree_digest(path: RPath) -> Option<Digest> { FakeDisk.lookup_tree(path) }
+    fn root_value_digest(root: Root) -> Option<Digest> { FakeDisk.lookup_root(root) }
+    fn has_blob(digest: Digest) -> bool { FakeDisk.lookup_blob(digest) }
+}
+
+priv fn digest_of(s: str) -> Digest { Digest.hash_bytes(std.bytes.of_str(s)) }
+
+priv fn ws(rel: str) -> RPath fails { RPathError } { RPath.new(.Ws, rel)? }
+
+priv fn sample_generation() -> Generation fails { RPathError } {
+    Generation {
+        unit: UnitId { digest: digest_of("unit") },
+        probe: ProbeId { digest: digest_of("probe") },
+        reads: [
+            Read.File { path: ws("src/lib.blood")?, digest: digest_of("lib-v1") },
+            Read.Absent { path: ws("src/extra.blood")? },
+            Read.Env { name: "FLAG", value: .Some(digest_of("on")) },
+            Read.Env { name: "UNSET", value: .None },
+            Read.Tree { path: ws("assets")?, digest: digest_of("tree-v1") },
+            Read.RootValue { root: .Ws, digest: digest_of("/home/a") },
+        ],
+        outputs: [OutputArtifact { path: ws("out/bin")?, blob: digest_of("bin"), size: 3, executable: true }],
+        stdout: digest_of("stdout"),
+        stderr: digest_of("stderr"),
+        exit_code: 0,
+        peak_rss_bytes: 10,
+        duration_ms: 20,
+        created_unix: 30,
+    }
+}
+
+priv fn seed_world() needs { FakeDisk } fails { RPathError } {
+    FakeDisk.put_file(ws("src/lib.blood")?, digest_of("lib-v1"))
+    FakeDisk.put_env("FLAG", digest_of("on"))
+    FakeDisk.put_tree(ws("assets")?, digest_of("tree-v1"))
+    FakeDisk.put_root(.Ws, digest_of("/home/a"))
+    FakeDisk.put_blob(digest_of("bin"))
+    FakeDisk.put_blob(digest_of("stdout"))
+    FakeDisk.put_blob(digest_of("stderr"))
+}
+
+priv fn verdict() -> str needs { InputOracle } fails { RPathError } {
+    let g = sample_generation()?
+    try {
+        let v = validate(move g)?
+        "valid ${v.generation().outputs.len()}"
+    } catch {
+        e => e.render()
+    }
+}
+
+test "a matching world validates and yields the generation" {
+    provide { DiskOracle, FakeDisk.Memory } {
+        seed_world()?
+        let g = sample_generation()?
+        let expected = g.digest()
+        let v = validate(move g)?
+        assert v.generation().digest() == expected
+        let inner = v.into_inner()
+        assert inner.digest() == expected
+        assert FakeDisk.queries() == 9
+    }
+}
+
+test "a changed or unreadable file is a FileMismatch" {
+    provide { DiskOracle, FakeDisk.Memory } {
+        seed_world()?
+        assert verdict()? == "valid 1"
+        FakeDisk.put_file(ws("src/lib.blood")?, digest_of("lib-v2"))
+        assert verdict()? == "file changed or unreadable: Ws:src/lib.blood"
+        FakeDisk.drop_file(ws("src/lib.blood")?)
+        assert verdict()? == "file changed or unreadable: Ws:src/lib.blood"
+    }
+}
+
+test "a file appearing where it was absent is an UnexpectedFile" {
+    provide { DiskOracle, FakeDisk.Memory } {
+        seed_world()?
+        FakeDisk.put_file(ws("src/extra.blood")?, digest_of("new"))
+        assert verdict()? == "file expected to be absent now exists: Ws:src/extra.blood"
+    }
+}
+
+test "a changed, removed or newly set variable is an EnvMismatch" {
+    provide { DiskOracle, FakeDisk.Memory } {
+        seed_world()?
+        FakeDisk.put_env("FLAG", digest_of("off"))
+        assert verdict()? == "environment variable changed: FLAG"
+        FakeDisk.drop_env("FLAG")
+        assert verdict()? == "environment variable changed: FLAG"
+        FakeDisk.put_env("FLAG", digest_of("on"))
+        FakeDisk.put_env("UNSET", digest_of(""))
+        assert verdict()? == "environment variable changed: UNSET"
+    }
+}
+
+test "a changed or missing tree is a TreeMismatch" {
+    provide { DiskOracle, FakeDisk.Memory } {
+        seed_world()?
+        FakeDisk.put_tree(ws("assets")?, digest_of("tree-v2"))
+        assert verdict()? == "directory tree changed or unreadable: Ws:assets"
+        FakeDisk.drop_tree(ws("assets")?)
+        assert verdict()? == "directory tree changed or unreadable: Ws:assets"
+    }
+}
+
+test "a changed or unknown root value is a RootValueMismatch" {
+    provide { DiskOracle, FakeDisk.Memory } {
+        seed_world()?
+        FakeDisk.put_root(.Ws, digest_of("/home/b"))
+        assert verdict()? == "root value changed: Ws"
+        FakeDisk.drop_root(.Ws)
+        assert verdict()? == "root value changed: Ws"
+    }
+}
+
+priv fn missing_blob(name: str) -> bool needs { InputOracle, FakeDisk } fails { RPathError, ValidationError } {
+    seed_world()?
+    FakeDisk.drop_blob(digest_of(name))
+    let ok = verdict()? == "store blob is missing: ${digest_of(name).to_hex()}"
+    let g = sample_generation()?
+    validate_inputs(g)?
+    ok
+}
+
+test "each missing required blob fails validate but not validate_inputs" {
+    provide { DiskOracle, FakeDisk.Memory } {
+        assert missing_blob("bin")?
+        assert missing_blob("stdout")?
+        assert missing_blob("stderr")?
+    }
+}
+
+priv fn candidate(id: str, unit: str, move files: Vec<SourceFile>) -> SessionForkCandidate {
+    SessionForkCandidate { id: SessionId { digest: digest_of(id) }, unit: UnitId { digest: digest_of(unit) }, files }
+}
+
+priv fn source(rel: str, content: str) -> SourceFile fails { RPathError } {
+    SourceFile { path: ws(rel)?, digest: digest_of(content) }
+}
+
+test "fork base takes the most matching candidate of the same unit" {
+    let unit = UnitId { digest: digest_of("u") }
+    let current: Vec<SourceFile> = [source("a", "1")?, source("b", "2")?, source("c", "3")?]
+    let candidates: Vec<SessionForkCandidate> = [
+        candidate("one", "u", [source("a", "1")?]),
+        candidate("two", "u", [source("a", "1")?, source("b", "2")?]),
+        candidate("foreign", "other", [source("a", "1")?, source("b", "2")?, source("c", "3")?]),
+    ]
+    assert select_fork_base(unit, current, candidates) == .Some(SessionId { digest: digest_of("two") })
+}
+
+test "fork base ties go to the smallest id in any candidate order" {
+    let unit = UnitId { digest: digest_of("u") }
+    let current: Vec<SourceFile> = [source("a", "1")?]
+    let x = SessionId { digest: digest_of("x") }
+    let y = SessionId { digest: digest_of("y") }
+    let smallest = if x < y { x } else { y }
+    let forward: Vec<SessionForkCandidate> = [candidate("x", "u", [source("a", "1")?]), candidate("y", "u", [source("a", "1")?])]
+    let backward: Vec<SessionForkCandidate> = [candidate("y", "u", [source("a", "1")?]), candidate("x", "u", [source("a", "1")?])]
+    assert select_fork_base(unit, current, forward) == .Some(smallest)
+    assert select_fork_base(unit, current, backward) == .Some(smallest)
+}
+
+test "duplicate entries in a candidate do not inflate its score" {
+    let unit = UnitId { digest: digest_of("u") }
+    let current: Vec<SourceFile> = [source("a", "1")?, source("b", "2")?]
+    let candidates: Vec<SessionForkCandidate> = [
+        candidate("padded", "u", [source("a", "1")?, source("a", "1")?, source("a", "1")?]),
+        candidate("honest", "u", [source("a", "1")?, source("b", "2")?]),
+    ]
+    assert select_fork_base(unit, current, candidates) == .Some(SessionId { digest: digest_of("honest") })
+}
+
+test "no matching path and digest means no fork base" {
+    let unit = UnitId { digest: digest_of("u") }
+    let current: Vec<SourceFile> = [source("a", "1")?]
+    let stale: Vec<SessionForkCandidate> = [candidate("s", "u", [source("a", "2")?, source("b", "1")?])]
+    let none: Vec<SessionForkCandidate> = []
+    assert select_fork_base(unit, current, stale) is .None
+    assert select_fork_base(unit, current, none) is .None
+}

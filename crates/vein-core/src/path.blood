@@ -1,0 +1,128 @@
+namespace vein_core
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Root { Ws, Store, BloodHome, Toolchain, Sdk, Tmp }
+
+pub fn Root.tag(r: Root) -> u8 {
+    match r {
+        .Ws => 0,
+        .Store => 1,
+        .BloodHome => 2,
+        .Toolchain => 3,
+        .Sdk => 4,
+        .Tmp => 5,
+    }
+}
+
+pub fn Root.from_tag(tag: u8) -> Option<Root> {
+    match tag {
+        0 => .Some(.Ws),
+        1 => .Some(.Store),
+        2 => .Some(.BloodHome),
+        3 => .Some(.Toolchain),
+        4 => .Some(.Sdk),
+        5 => .Some(.Tmp),
+        _ => .None,
+    }
+}
+
+pub fn Root.name(r: Root) -> str {
+    match r {
+        .Ws => "Ws",
+        .Store => "Store",
+        .BloodHome => "BloodHome",
+        .Toolchain => "Toolchain",
+        .Sdk => "Sdk",
+        .Tmp => "Tmp",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum RPathError {
+    InteriorNul,
+    AbsolutePath,
+    DriveLetter,
+    DotSegment,
+    EmptySegment,
+}
+
+pub fn RPathError.render(e: RPathError) -> str {
+    match e {
+        .InteriorNul => "relative path contains a NUL byte",
+        .AbsolutePath => "path must be relative to its symbolic root",
+        .DriveLetter => "path must not carry a drive letter",
+        .DotSegment => "path contains a '.' or '..' segment",
+        .EmptySegment => "path contains an empty segment or trailing separator",
+    }
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub struct RPath {
+    priv root: Root,
+    priv rel: str,
+}
+
+priv fn is_separator(b: u8) -> bool { b == '/' || b == '\\' }
+
+priv fn is_ascii_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+priv fn check_segment(rel: str, start: u64, end: u64) fails { RPathError } {
+    let len = end - start
+    if len == 0 { fail RPathError.EmptySegment }
+    if len <= 2 && rel.byte(start) == '.' && rel.byte(end - 1) == '.' { fail RPathError.DotSegment }
+}
+
+priv fn check_rel(rel: str) fails { RPathError } {
+    let n = rel.len()
+    for i in 0..n {
+        if rel.byte(i) == 0 { fail RPathError.InteriorNul }
+    }
+    if n == 0 { return }
+    if is_separator(rel.byte(0)) { fail RPathError.AbsolutePath }
+    if n >= 2 && is_ascii_letter(rel.byte(0)) && rel.byte(1) == ':' { fail RPathError.DriveLetter }
+    let start: u64 = 0
+    for i in 0..n {
+        if is_separator(rel.byte(i)) {
+            check_segment(rel, start, i)?
+            start = i + 1
+        }
+    }
+    check_segment(rel, start, n)?
+}
+
+pub fn RPath.new(root: Root, rel: str) -> RPath fails { RPathError } {
+    check_rel(rel)?
+    RPath { root, rel: rel.clone() }
+}
+
+pub fn RPath.root(p: RPath) -> Root { p.root }
+
+pub fn RPath.rel(p: RPath) -> str { p.rel.clone() }
+
+pub fn RPath.render(p: RPath) -> str {
+    "${p.root.name()}:${p.rel}"
+}
+
+pub fn RPath.hash_into(p: RPath, mut h: CanonicalHasher) {
+    h.u8(p.root.tag())
+    h.str(p.rel)
+}
+
+@derive(Eq, Ord, Hash, Show)
+pub enum ArgToken {
+    Literal(str),
+    Path(RPath),
+}
+
+pub fn ArgToken.hash_into(a: ArgToken, mut h: CanonicalHasher) {
+    match a {
+        .Literal(s) => {
+            h.u8(0)
+            h.str(s)
+        }
+        .Path(p) => {
+            h.u8(1)
+            p.hash_into(mut h)
+        }
+    }
+}

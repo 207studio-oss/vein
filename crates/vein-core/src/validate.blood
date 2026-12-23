@@ -1,0 +1,124 @@
+namespace vein_core
+
+pub service InputOracle {
+    fn read_file(path: RPath) -> Option<Digest>
+    fn exists(path: RPath) -> bool
+    fn env_digest(name: str) -> Option<Digest>
+    fn tree_digest(path: RPath) -> Option<Digest>
+    fn root_value_digest(root: Root) -> Option<Digest>
+    fn has_blob(digest: Digest) -> bool
+}
+
+pub enum ValidationError {
+    FileMismatch(RPath),
+    UnexpectedFile(RPath),
+    EnvMismatch(str),
+    TreeMismatch(RPath),
+    RootValueMismatch(Root),
+    MissingBlob(Digest),
+}
+
+pub fn ValidationError.render(e: ValidationError) -> str {
+    match e {
+        .FileMismatch(p) => "file changed or unreadable: ${p.render()}",
+        .UnexpectedFile(p) => "file expected to be absent now exists: ${p.render()}",
+        .EnvMismatch(name) => "environment variable changed: $name",
+        .TreeMismatch(p) => "directory tree changed or unreadable: ${p.render()}",
+        .RootValueMismatch(r) => "root value changed: ${r.name()}",
+        .MissingBlob(d) => "store blob is missing: ${d.to_hex()}",
+    }
+}
+
+pub struct ValidatedGeneration { priv inner: Generation }
+
+pub fn ValidatedGeneration.generation(v: ValidatedGeneration) -> view Generation { v.inner }
+
+pub fn ValidatedGeneration.into_inner(move v: ValidatedGeneration) -> Generation {
+    let ValidatedGeneration { inner } = v
+    inner
+}
+
+priv fn check_read(read: Read) needs { InputOracle } fails { ValidationError } {
+    match read {
+        .File { path, digest } => {
+            if InputOracle.read_file(path) != .Some(digest) { fail ValidationError.FileMismatch(path.clone()) }
+        }
+        .Absent { path } => {
+            if InputOracle.exists(path) { fail ValidationError.UnexpectedFile(path.clone()) }
+        }
+        .Env { name, value } => {
+            if InputOracle.env_digest(name) != value { fail ValidationError.EnvMismatch(name.clone()) }
+        }
+        .Tree { path, digest } => {
+            if InputOracle.tree_digest(path) != .Some(digest) { fail ValidationError.TreeMismatch(path.clone()) }
+        }
+        .RootValue { root, digest } => {
+            if InputOracle.root_value_digest(root) != .Some(digest) { fail ValidationError.RootValueMismatch(root) }
+        }
+    }
+}
+
+pub fn validate_inputs(g: Generation) needs { InputOracle } fails { ValidationError } {
+    for read in g.reads {
+        check_read(read)?
+    }
+}
+
+pub fn validate(move g: Generation) -> ValidatedGeneration needs { InputOracle } fails { ValidationError } {
+    validate_inputs(g)?
+    for blob in g.required_blobs() {
+        if !InputOracle.has_blob(blob) { fail ValidationError.MissingBlob(blob) }
+    }
+    ValidatedGeneration { inner: g }
+}
+
+pub struct SessionForkCandidate {
+    pub id: SessionId,
+    pub unit: UnitId,
+    pub files: Vec<SourceFile>,
+}
+
+pub fn SessionForkCandidate.from_session(s: Session) -> SessionForkCandidate {
+    let files: Vec<SourceFile> = []
+    for file in s.files() {
+        files.push(file.clone())
+    }
+    SessionForkCandidate { id: s.id(), unit: s.unit(), files }
+}
+
+priv fn count_matches(current: Set<SourceFile>, files: Vec<SourceFile>) -> u64 {
+    let seen: Set<SourceFile> = Set.new()
+    for file in files {
+        if current.contains(file.clone()) {
+            seen.insert(file.clone())
+        }
+    }
+    seen.len()
+}
+
+pub fn select_fork_base(
+    unit: UnitId,
+    current_files: [SourceFile],
+    candidates: [SessionForkCandidate],
+) -> Option<SessionId> {
+    let current: Set<SourceFile> = Set.new()
+    for file in current_files {
+        current.insert(file.clone())
+    }
+    let best: Option<SessionId> = .None
+    let best_matches: u64 = 0
+    for candidate in candidates {
+        if candidate.unit != unit { continue }
+        let matches = count_matches(current, candidate.files)
+        if matches == 0 { continue }
+        let wins = match best {
+            .None => true,
+            .Some(id) => matches > best_matches || (matches == best_matches && candidate.id < id),
+        }
+        if wins {
+            best = .Some(candidate.id)
+            best_matches = matches
+        }
+    }
+    best
+}

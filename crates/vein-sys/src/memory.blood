@@ -1,0 +1,249 @@
+namespace vein_sys
+
+const KIB: u64 = 1024
+const FALLBACK_TOTAL_BYTES: u64 = 4_294_967_296
+const FALLBACK_AVAILABLE_BYTES: u64 = 1_073_741_824
+
+@derive(Copy, Eq, Show)
+pub enum MemoryPressure {
+    Normal
+    Warn
+    Critical
+}
+
+@derive(Copy)
+pub struct MemorySnapshot {
+    pub total_bytes: u64
+    pub available_bytes: u64
+    pub swap_used_bytes: u64
+    pub pressure: MemoryPressure
+    pub estimated: bool
+}
+
+pub fn conservative_snapshot() -> MemorySnapshot {
+    MemorySnapshot {
+        total_bytes: FALLBACK_TOTAL_BYTES,
+        available_bytes: FALLBACK_AVAILABLE_BYTES,
+        swap_used_bytes: 0,
+        pressure: .Warn,
+        estimated: true,
+    }
+}
+
+priv fn smaller(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+priv fn parse_u64(text: str) -> Option<u64> {
+    if text.is_empty() {
+        return .None
+    }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < '0' || b > '9' {
+            return .None
+        }
+        let digit = (b - '0').to_u64()
+        if value > (std.u64.MAX - digit) / 10 {
+            return .None
+        }
+        value = value * 10 + digit
+    }
+    Option.Some(value)
+}
+
+priv fn value_after(text: str, key: str) -> Option<str> {
+    for line in text.lines() {
+        if line.starts_with(key) {
+            return Option.Some(line[key.len()..line.len()].trim().clone())
+        }
+    }
+    .None
+}
+
+priv fn parse_scaled_size(text: str) -> Option<u64> {
+    if text.len() < 2 {
+        return .None
+    }
+    let unit: u64 = match text.byte(text.len() - 1) {
+        'K' => KIB,
+        'M' => KIB * KIB,
+        'G' => KIB * KIB * KIB,
+        _ => return .None,
+    }
+    let number: str = text[0..text.len() - 1].clone()
+    let pieces = number.split(".")
+    if pieces.len() > 2 {
+        return .None
+    }
+    let whole = parse_u64(pieces[0])?
+    let total = whole * unit
+    if pieces.len() == 2 {
+        let digits: str = pieces[1].clone()
+        let fraction = parse_u64(digits)?
+        let scale: u64 = 1
+        for _ in 0..digits.len() {
+            scale *= 10
+        }
+        total += fraction * unit / scale
+    }
+    Option.Some(total)
+}
+
+priv fn swap_used(line: str) -> Option<u64> {
+    let marker = "used = "
+    let at = try { line.find(marker)? } catch { std.NotFound {} => return .None }
+    let rest = line[at + marker.len()..line.len()].trim()
+    let end = try { rest.find(" ")? } catch { std.NotFound {} => rest.len() }
+    parse_scaled_size(rest[0..end])
+}
+
+priv fn page_count(vm_stat: str, key: str) -> Option<u64> {
+    let text = value_after(vm_stat, key)?
+    if !text.ends_with(".") {
+        return .None
+    }
+    parse_u64(text[0..text.len() - 1])
+}
+
+priv fn page_size(vm_stat: str) -> Option<u64> {
+    let marker = "page size of "
+    let at = try { vm_stat.find(marker)? } catch { std.NotFound {} => return .None }
+    let rest = vm_stat[at + marker.len()..vm_stat.len()]
+    let end = try { rest.find(" ")? } catch { std.NotFound {} => return .None }
+    parse_u64(rest[0..end])
+}
+
+priv fn pressure_from_level(level: u64) -> MemoryPressure {
+    if level >= 4 {
+        .Critical
+    } else if level >= 2 {
+        .Warn
+    } else {
+        .Normal
+    }
+}
+
+pub fn parse_macos_memory(sysctl: str, vm_stat: str) -> Option<MemorySnapshot> {
+    let total = parse_u64(value_after(sysctl, "hw.memsize:")?)?
+    let swap = swap_used(value_after(sysctl, "vm.swapusage:")?)?
+    let level = parse_u64(value_after(sysctl, "kern.memorystatus_vm_pressure_level:")?)?
+    let size = page_size(vm_stat)?
+    let free = page_count(vm_stat, "Pages free:")?
+    let speculative = page_count(vm_stat, "Pages speculative:")?
+    let purgeable = page_count(vm_stat, "Pages purgeable:")?
+    let inactive = page_count(vm_stat, "Pages inactive:")?
+    let file_backed = page_count(vm_stat, "File-backed pages:")?
+    let pages = free + speculative + purgeable + smaller(inactive, file_backed)
+    Option.Some(MemorySnapshot {
+        total_bytes: total,
+        available_bytes: smaller(pages * size, total),
+        swap_used_bytes: swap,
+        pressure: pressure_from_level(level),
+        estimated: false,
+    })
+}
+
+priv fn meminfo_bytes(text: str, key: str) -> Option<u64> {
+    let value = value_after(text, key)?
+    if !value.ends_with(" kB") {
+        return .None
+    }
+    let kib = parse_u64(value[0..value.len() - 3].trim())?
+    Option.Some(kib * KIB)
+}
+
+priv fn avg10_hundredths(line: str) -> Option<u64> {
+    for token in line.split(" ") {
+        if token.starts_with("avg10=") {
+            let number: str = token[6..token.len()].clone()
+            let pieces = number.split(".")
+            if pieces.len() != 2 || pieces[1].len() != 2 {
+                return .None
+            }
+            let whole = parse_u64(pieces[0])?
+            let fraction = parse_u64(pieces[1])?
+            return Option.Some(whole * 100 + fraction)
+        }
+    }
+    .None
+}
+
+pub fn parse_linux_pressure(psi: str) -> MemoryPressure {
+    let some: u64 = 0
+    let full: u64 = 0
+    for line in psi.lines() {
+        if line.starts_with("some ") {
+            some = avg10_hundredths(line) ?? 0
+        } else if line.starts_with("full ") {
+            full = avg10_hundredths(line) ?? 0
+        }
+    }
+    if full >= 500 || some >= 3000 {
+        .Critical
+    } else if some >= 1000 {
+        .Warn
+    } else {
+        .Normal
+    }
+}
+
+pub fn parse_linux_memory(meminfo: str, psi: str) -> Option<MemorySnapshot> {
+    let total = meminfo_bytes(meminfo, "MemTotal:")?
+    let available = meminfo_bytes(meminfo, "MemAvailable:")?
+    let swap_total = meminfo_bytes(meminfo, "SwapTotal:")?
+    let swap_free = meminfo_bytes(meminfo, "SwapFree:")?
+    Option.Some(MemorySnapshot {
+        total_bytes: total,
+        available_bytes: smaller(available, total),
+        swap_used_bytes: if swap_total > swap_free { swap_total - swap_free } else { 0 },
+        pressure: parse_linux_pressure(psi),
+        estimated: false,
+    })
+}
+
+priv fn tool_output(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    try {
+        let out = std.sys.Process.run_status(cmd)?
+        match out.status {
+            .Code { code } => if code == 0 { Option.Some(out.stdout.clone()) } else { Option.None },
+            _ => Option.None,
+        }
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+}
+
+priv fn proc_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        Option.Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+        std.Malformed { .. } => Option.None,
+    }
+}
+
+priv fn macos_memory() -> Option<MemorySnapshot> needs { std.sys.Process } {
+    let sysctl = tool_output("/usr/sbin/sysctl", ["hw.memsize", "vm.swapusage", "kern.memorystatus_vm_pressure_level"])?
+    let vm_stat = tool_output("/usr/bin/vm_stat", [])?
+    parse_macos_memory(sysctl, vm_stat)
+}
+
+priv fn linux_memory() -> Option<MemorySnapshot> needs { std.sys.Fs } {
+    let meminfo = proc_text("/proc/meminfo")?
+    parse_linux_memory(meminfo, proc_text("/proc/pressure/memory") ?? "")
+}
+
+pub fn memory_snapshot() -> MemorySnapshot needs { std.sys.Process, std.sys.Fs } {
+    let measured: Option<MemorySnapshot> = match std.os.target() {
+        .MacOs => macos_memory(),
+        .Linux => linux_memory(),
+        _ => Option.None,
+    }
+    measured ?? conservative_snapshot()
+}

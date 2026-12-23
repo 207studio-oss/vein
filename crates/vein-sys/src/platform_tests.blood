@@ -1,0 +1,21 @@
+namespace vein_sys
+
+test "vein_sys platform maps machine names and builds target triples" {
+    assert parse_arch("arm64\n") == Arch.Aarch64
+    assert parse_arch("aarch64") == Arch.Aarch64
+    assert parse_arch("amd64") == Arch.X86_64
+    assert parse_arch("x86_64\n") == Arch.X86_64
+    assert parse_arch("riscv64") == Arch.Unknown
+    assert target_triple_for(.MacOs, .Aarch64) == "aarch64-apple-darwin"
+    assert target_triple_for(.Linux, .X86_64) == "x86_64-unknown-linux-gnu"
+}
+
+test "vein_sys platform reports the live host" {
+    provide { std.sys.Host } {
+        let profile = host_profile()
+        assert profile.os == std.os.target()
+        assert profile.arch != Arch.Unknown
+        assert profile.cpu_count >= 1
+        assert host_triple() == target_triple_for(profile.os, profile.arch)
+    }
+}

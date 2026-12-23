@@ -1,0 +1,186 @@
+namespace vein_core
+
+priv fn d(s: str) -> Digest { Digest.hash_bytes(std.bytes.of_str(s)) }
+
+priv fn at(rel: str) -> RPath fails { RPathError } { RPath.new(.Ws, rel)? }
+
+priv fn artifact(rel: str) -> OutputArtifact fails { RPathError } {
+    OutputArtifact { path: at(rel)?, blob: d(rel), size: 1, executable: false }
+}
+
+priv fn unit_spec(package: str) -> UnitSpec {
+    UnitSpec { package: package.clone(), kind: .Build, emit: .Exe, entry: "app.main", target: "arm64-apple-darwin", toolchain: d("tc") }
+}
+
+test "kind and emit tags round trip and reject unknown tags" {
+    for tag in 0..5 {
+        let .Some(kind) = UnitKind.from_tag(tag.to_u8()) else { fail ViewError.EmptyName }
+        assert kind.tag() == tag.to_u8()
+    }
+    for tag in 0..6 {
+        let .Some(emit) = EmitKind.from_tag(tag.to_u8()) else { fail ViewError.EmptyName }
+        assert emit.tag() == tag.to_u8()
+    }
+    assert UnitKind.from_tag(5) is .None
+    assert EmitKind.from_tag(6) is .None
+}
+
+test "every unit field changes the unit id" {
+    let base = unit_spec("app").id()
+    assert base == unit_spec("app").id()
+    assert base != unit_spec("lib").id()
+    let kind = unit_spec("app")
+    kind.kind = .Test
+    assert base != kind.id()
+    let emit = unit_spec("app")
+    emit.emit = EmitKind.None
+    assert base != emit.id()
+    let entry = unit_spec("app")
+    entry.entry = "app.other"
+    assert base != entry.id()
+    let target = unit_spec("app")
+    target.target = "x86_64-linux"
+    assert base != target.id()
+    let toolchain = unit_spec("app")
+    toolchain.toolchain = d("tc2")
+    assert base != toolchain.id()
+}
+
+priv fn probe(move args: Vec<ArgToken>, move env: Vec<EnvInput>) -> ProbeId {
+    ProbeSpec { unit: unit_spec("app").id(), args, env, toolchain: d("tc") }.id()
+}
+
+test "probe id ignores env order but not argument order or env values" {
+    let a = EnvInput { name: "A", value: .Some(d("1")) }
+    let b = EnvInput { name: "B", value: .None }
+    let base = probe([.Literal("-O"), .Literal("-g")], [a.clone(), b.clone()])
+    assert base == probe([.Literal("-O"), .Literal("-g")], [b.clone(), a.clone()])
+    assert base != probe([.Literal("-g"), .Literal("-O")], [a.clone(), b.clone()])
+    assert base != probe([.Literal("-O"), .Literal("-g")], [a.clone(), EnvInput { name: "B", value: .Some(d("")) }])
+    assert base != probe([.Literal("-O"), .Literal("-g")], [a.clone()])
+}
+
+priv fn generation() -> Generation fails { RPathError } {
+    Generation {
+        unit: UnitId { digest: d("u") },
+        probe: ProbeId { digest: d("p") },
+        reads: [Read.Absent { path: at("x")? }, Read.Env { name: "E", value: .None }],
+        outputs: [artifact("b")?, artifact("a")?],
+        stdout: d("out"),
+        stderr: d("out"),
+        exit_code: 0,
+        peak_rss_bytes: 1,
+        duration_ms: 2,
+        created_unix: 3,
+    }
+}
+
+test "telemetry does not affect the generation digest" {
+    let base = generation()?
+    let later = generation()?
+    later.peak_rss_bytes = 999
+    later.duration_ms = 999
+    later.created_unix = 999
+    assert base.digest() == later.digest()
+}
+
+test "reads, outputs and exit code affect the generation digest" {
+    let base = generation()?.digest()
+    let reads = generation()?
+    reads.reads.push(Read.Absent { path: at("y")? })
+    assert reads.digest() != base
+    let outputs = generation()?
+    outputs.outputs.push(artifact("c")?)
+    assert outputs.digest() != base
+    let code = generation()?
+    code.exit_code = -1
+    assert code.digest() != base
+}
+
+test "recording order of reads and outputs does not change digests" {
+    let base = generation()?
+    let swapped = generation()?
+    swapped.reads.reverse()
+    swapped.outputs.reverse()
+    assert base.digest() == swapped.digest()
+    assert base.body_digest() == swapped.body_digest()
+}
+
+test "generations with different reads and equal products share a body" {
+    let base = generation()?
+    let other = generation()?
+    other.reads.clear()
+    other.probe = ProbeId { digest: d("other") }
+    assert base.digest() != other.digest()
+    assert base.body_digest() == other.body_digest()
+    other.stderr = d("warning")
+    assert base.body_digest() != other.body_digest()
+}
+
+test "required blobs are deduplicated and sorted" {
+    let g = generation()?
+    g.outputs.push(OutputArtifact { path: at("copy")?, blob: d("a"), size: 1, executable: false })
+    let blobs = g.required_blobs()
+    assert blobs.len() == 3
+    assert blobs[0] < blobs[1]
+    assert blobs[1] < blobs[2]
+    assert blobs.contains(d("a"))
+    assert blobs.contains(d("b"))
+    assert blobs.contains(d("out"))
+}
+
+test "session sorts its snapshot so input order does not change the id" {
+    let unit = UnitId { digest: d("u") }
+    let a = SourceFile { path: at("a")?, digest: d("1") }
+    let b = SourceFile { path: at("b")?, digest: d("2") }
+    let forward = Session.new(unit, [a.clone(), b.clone()], [artifact("s1")?, artifact("s2")?])?
+    let backward = Session.new(unit, [b.clone(), a.clone()], [artifact("s2")?, artifact("s1")?])?
+    assert forward.id() == backward.id()
+    assert forward.files()[0].path.rel() == "a"
+    assert backward.files()[0].path.rel() == "a"
+    assert backward.store_entries()[0].path.rel() == "s1"
+    let changed = Session.new(unit, [a.clone()], [artifact("s1")?, artifact("s2")?])?
+    assert forward.id() != changed.id()
+    assert SessionForkCandidate.from_session(forward).files.len() == 2
+}
+
+priv fn session_error(move files: Vec<SourceFile>, move entries: Vec<OutputArtifact>) -> str {
+    try {
+        let _s = Session.new(UnitId { digest: d("u") }, move files, move entries)?
+        "ok"
+    } catch {
+        e => e.render()
+    }
+}
+
+test "session rejects duplicate source paths and store entries" {
+    let files: Vec<SourceFile> = [SourceFile { path: at("a")?, digest: d("1") }, SourceFile { path: at("a")?, digest: d("2") }]
+    assert session_error(move files, []) == "session lists source file twice: Ws:a"
+    assert session_error([], [artifact("s")?, artifact("s")?]) == "session lists store entry twice: Ws:s"
+}
+
+priv fn view_error(name: str, move entries: Vec<OutputArtifact>) -> str {
+    try {
+        let _v = View.new(name, [], move entries)?
+        "ok"
+    } catch {
+        e => e.render()
+    }
+}
+
+test "view rejects empty names and duplicate destinations" {
+    assert view_error("", []) == "view name is empty"
+    let clash = artifact("bin")?
+    clash.blob = d("different")
+    assert view_error("v", [artifact("bin")?, clash]) == "view has two entries for Ws:bin"
+}
+
+test "view pins a deterministic set of generations and entries" {
+    let low = d("g1")
+    let high = d("g2")
+    let v = View.new("main", [high, low, high], [artifact("b")?, artifact("a")?])?
+    assert v.name() == "main"
+    assert v.generations().len() == 2
+    assert v.generations()[0] < v.generations()[1]
+    assert v.entries()[0].path.rel() == "a"
+}

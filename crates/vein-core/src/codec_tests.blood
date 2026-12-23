@@ -1,0 +1,317 @@
+namespace vein_core
+
+priv fn wire_artifact(rel: str) -> OutputArtifact fails { RPathError } {
+    OutputArtifact { path: at(rel)?, blob: d(rel), size: 77, executable: true }
+}
+
+priv fn wire_generation() -> Generation fails { RPathError } {
+    Generation {
+        unit: UnitId { digest: d("u") },
+        probe: ProbeId { digest: d("p") },
+        reads: [
+            Read.File { path: at("src/ünï.blood")?, digest: d("f") },
+            Read.Absent { path: RPath.new(.Sdk, "")? },
+            Read.Env { name: "SET", value: .Some(d("v")) },
+            Read.Env { name: "", value: .None },
+            Read.Tree { path: RPath.new(.Toolchain, "lib")?, digest: d("t") },
+            Read.RootValue { root: .Tmp, digest: d("r") },
+        ],
+        outputs: [wire_artifact("z")?, wire_artifact("a")?],
+        stdout: d("o"),
+        stderr: d("e"),
+        exit_code: -7,
+        peak_rss_bytes: std.u64.MAX,
+        duration_ms: 2,
+        created_unix: 3,
+    }
+}
+
+priv fn wire_session() -> Session fails { RPathError, SessionError } {
+    Session.new(
+        UnitId { digest: d("u") },
+        [SourceFile { path: at("b")?, digest: d("2") }, SourceFile { path: at("a")?, digest: d("1") }],
+        [wire_artifact("s1")?, wire_artifact("s0")?],
+    )?
+}
+
+priv fn wire_view() -> View fails { RPathError, ViewError } {
+    View.new("release", [d("g2"), d("g1")], [wire_artifact("bin/x")?, wire_artifact("bin/a")?])?
+}
+
+priv fn wire_index() -> ProbeIndex {
+    let i = ProbeIndex.new()
+    i.record(d("old"))
+    i.record(d("new"))
+    i
+}
+
+priv fn decoding_generation_error(input: [u8]) -> str {
+    try {
+        let _g = decode_generation(input)?
+        "ok"
+    } catch {
+        e => e.render()
+    }
+}
+
+priv fn decoding_session_error(input: [u8]) -> str {
+    try {
+        let _s = decode_session(input)?
+        "ok"
+    } catch {
+        e => e.render()
+    }
+}
+
+priv fn decoding_view_error(input: [u8]) -> str {
+    try {
+        let _v = decode_view(input)?
+        "ok"
+    } catch {
+        e => e.render()
+    }
+}
+
+priv fn decoding_index_error(input: [u8]) -> str {
+    try {
+        let _i = decode_probe_index(input)?
+        "ok"
+    } catch {
+        e => e.render()
+    }
+}
+
+test "generation round trips and re-encodes identically" {
+    let g = wire_generation()?
+    let bytes = encode_generation(g)
+    let back = decode_generation(bytes)?
+    assert back.unit == g.unit
+    assert back.probe == g.probe
+    assert back.reads == g.reads
+    assert back.outputs == g.outputs
+    assert back.stdout == g.stdout
+    assert back.stderr == g.stderr
+    assert back.exit_code == -7
+    assert back.peak_rss_bytes == std.u64.MAX
+    assert back.duration_ms == 2
+    assert back.created_unix == 3
+    assert encode_generation(back) == bytes
+    assert encode_generation(wire_generation()?) == bytes
+}
+
+test "extreme exit codes survive the round trip" {
+    let g = wire_generation()?
+    g.exit_code = std.i32.MIN
+    assert decode_generation(encode_generation(g))?.exit_code == std.i32.MIN
+    g.exit_code = std.i32.MAX
+    assert decode_generation(encode_generation(g))?.exit_code == std.i32.MAX
+}
+
+test "session, view and probe index round trip" {
+    let s = wire_session()?
+    let session_bytes = encode_session(s)
+    let s2 = decode_session(session_bytes)?
+    assert s2.id() == s.id()
+    assert s2.files().len() == 2
+    assert s2.files()[0] == s.files()[0]
+    assert s2.store_entries()[1] == s.store_entries()[1]
+    assert encode_session(s2) == session_bytes
+    let v = wire_view()?
+    let view_bytes = encode_view(v)
+    let v2 = decode_view(view_bytes)?
+    assert v2.name() == "release"
+    assert v2.generations()[0] == v.generations()[0]
+    assert v2.entries()[1] == v.entries()[1]
+    assert encode_view(v2) == view_bytes
+    let index_bytes = encode_probe_index(wire_index())
+    let i2 = decode_probe_index(index_bytes)?
+    assert i2.generations().len() == 2
+    assert i2.generations()[0] == d("new")
+    assert encode_probe_index(i2) == index_bytes
+    assert index_bytes[0..12] == std.bytes.of_str("VEIN-INDEX-1").view_of()
+}
+
+test "probe index is most recent first, unique and bounded" {
+    let i = wire_index()
+    i.record(d("old"))
+    assert i.generations().len() == 2
+    assert i.generations()[0] == d("old")
+    assert i.generations()[1] == d("new")
+    for n in 0..40 {
+        i.record(d("g$n"))
+    }
+    assert i.generations().len() == PROBE_INDEX_CAPACITY
+    assert i.generations()[0] == d("g39")
+    assert i.generations()[15] == d("g24")
+}
+
+priv fn every_prefix_fails(full: Vec<u8>, decode_error: (view [u8]) -> str) -> bool {
+    let good = decode_error(full.view_of()) == "ok"
+    let rejected: u64 = 0
+    for n in 0..full.len() {
+        if decode_error(full.view_of()[0..n]) != "ok" { rejected += 1 }
+    }
+    good && rejected == full.len()
+}
+
+test "truncating a valid encoding at every length fails" {
+    assert every_prefix_fails(encode_generation(wire_generation()?), { b => decoding_generation_error(b) })
+    assert every_prefix_fails(encode_session(wire_session()?), { b => decoding_session_error(b) })
+    assert every_prefix_fails(encode_view(wire_view()?), { b => decoding_view_error(b) })
+    assert every_prefix_fails(encode_probe_index(wire_index()), { b => decoding_index_error(b) })
+}
+
+priv fn blank(magic: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(magic)
+    b
+}
+
+priv fn zeros(mut b: std.bytes.Bytes, n: u64) {
+    for _i in 0..n {
+        b.push_byte(0)
+    }
+}
+
+priv fn generation_header() -> std.bytes.Bytes {
+    let b = blank(GENERATION_MAGIC)
+    zeros(mut b, 64)
+    b
+}
+
+priv fn one_read(tag: u8, root: u8, rel: [u8]) -> std.bytes.Bytes {
+    let b = generation_header()
+    b.push_u64_le(1)
+    b.push_byte(tag)
+    b.push_byte(root)
+    b.push_u64_le(rel.len())
+    b.push_bytes(rel)
+    zeros(mut b, 64)
+    b
+}
+
+test "bad magic is rejected for every kind and across kinds" {
+    assert decoding_generation_error(std.bytes.of_str("VEIN-GEX-1........")) == "bad magic"
+    assert decoding_session_error(encode_view(wire_view()?)) == "bad magic"
+    assert decoding_view_error(encode_probe_index(wire_index())) == "bad magic"
+    assert decoding_index_error(encode_session(wire_session()?)) == "bad magic"
+}
+
+test "short input is Truncated" {
+    assert decoding_generation_error(std.bytes.of_str("")) == "input is truncated"
+    assert decoding_generation_error(std.bytes.of_str("VEIN-")) == "input is truncated"
+    assert decoding_generation_error(blank(GENERATION_MAGIC).view_of()) == "input is truncated"
+}
+
+test "unknown read, root, bool and option tags are rejected" {
+    assert decoding_generation_error(one_read(9, 0, b"").view_of()) == "unknown tag 9"
+    assert decoding_generation_error(one_read(1, 6, b"").view_of()) == "unknown tag 6"
+    let option = generation_header()
+    option.push_u64_le(1)
+    option.push_byte(2)
+    option.push_u64_le(0)
+    option.push_byte(7)
+    zeros(mut option, 32)
+    assert decoding_generation_error(option.view_of()) == "unknown tag 7"
+    let artifact_bytes = encode_view(View.new("v", [], [wire_artifact("a")?])?)
+    artifact_bytes[artifact_bytes.len() - 1] = 2
+    assert decoding_view_error(artifact_bytes) == "unknown tag 2"
+}
+
+test "trailing bytes are counted" {
+    let bytes = encode_generation(wire_generation()?)
+    bytes.push(0)
+    bytes.push(1)
+    assert decoding_generation_error(bytes) == "2 trailing bytes"
+    let session_bytes = encode_session(wire_session()?)
+    session_bytes.push(0)
+    assert decoding_session_error(session_bytes) == "1 trailing bytes"
+    let view_bytes = encode_view(wire_view()?)
+    view_bytes.push(0)
+    assert decoding_view_error(view_bytes) == "1 trailing bytes"
+    let index_bytes = encode_probe_index(wire_index())
+    index_bytes.push(0)
+    assert decoding_index_error(index_bytes) == "1 trailing bytes"
+}
+
+test "hostile lengths and counts are refused before any allocation" {
+    let reads = generation_header()
+    reads.push_u64_le(std.u64.MAX)
+    assert decoding_generation_error(reads.view_of()) == "length 18446744073709551615 exceeds the remaining input"
+    let name = blank(VIEW_MAGIC)
+    name.push_u64_le(1_000_000_000_000)
+    assert decoding_view_error(name.view_of()) == "length 1000000000000 exceeds the remaining input"
+    let digests = blank(INDEX_MAGIC)
+    digests.push_u64_le(2)
+    zeros(mut digests, 63)
+    assert decoding_index_error(digests.view_of()) == "length 2 exceeds the remaining input"
+}
+
+test "invalid UTF-8 and invalid paths are rejected" {
+    let bad: [u8; 2] = [255, 254]
+    assert decoding_generation_error(one_read(1, 0, bad).view_of()) == "string is not valid UTF-8"
+    assert decoding_generation_error(one_read(1, 0, b"../x").view_of()) == "invalid path: path contains a '.' or '..' segment"
+    assert decoding_generation_error(one_read(1, 0, b"/x").view_of()) == "invalid path: path must be relative to its symbolic root"
+    assert decoding_generation_error(one_read(1, 0, b"a//b").view_of()) == "invalid path: path contains an empty segment or trailing separator"
+}
+
+priv fn raw_file(mut b: std.bytes.Bytes, rel: str) {
+    b.push_byte(0)
+    b.push_u64_le(rel.len())
+    b.push_str(rel)
+    zeros(mut b, 32)
+}
+
+priv fn raw_session(first: str, second: str) -> std.bytes.Bytes {
+    let b = blank(SESSION_MAGIC)
+    zeros(mut b, 32)
+    b.push_u64_le(2)
+    raw_file(mut b, first)
+    raw_file(mut b, second)
+    b.push_u64_le(0)
+    b
+}
+
+test "session decoding refuses unsorted or duplicate snapshots" {
+    assert decoding_session_error(raw_session("a", "b").view_of()) == "ok"
+    assert decoding_session_error(raw_session("b", "a").view_of()) == "encoding is not canonical"
+    assert decoding_session_error(raw_session("a", "a").view_of()) == "invalid session: session lists source file twice: Ws:a"
+}
+
+priv fn raw_view(name: str, entries: u64) -> std.bytes.Bytes {
+    let b = blank(VIEW_MAGIC)
+    b.push_u64_le(name.len())
+    b.push_str(name)
+    b.push_u64_le(0)
+    b.push_u64_le(entries)
+    for _i in 0..entries {
+        raw_file(mut b, "x")
+        b.push_u64_le(0)
+        b.push_byte(0)
+    }
+    b
+}
+
+test "view decoding applies the view invariants" {
+    assert decoding_view_error(raw_view("v", 1).view_of()) == "ok"
+    assert decoding_view_error(raw_view("", 1).view_of()) == "invalid view: view name is empty"
+    assert decoding_view_error(raw_view("v", 2).view_of()) == "invalid view: view has two entries for Ws:x"
+}
+
+priv fn raw_index(count: u64, distinct: bool) -> std.bytes.Bytes {
+    let b = blank(INDEX_MAGIC)
+    b.push_u64_le(count)
+    for n in 0..count {
+        let mark: u64 = if distinct { n } else { 0 }
+        b.push_u64_le(mark)
+        zeros(mut b, 24)
+    }
+    b
+}
+
+test "probe index decoding refuses duplicates and over-capacity lists" {
+    let refusal = "probe index has duplicates or too many entries"
+    assert decoding_index_error(raw_index(16, true).view_of()) == "ok"
+    assert decoding_index_error(raw_index(17, true).view_of()) == refusal
+    assert decoding_index_error(raw_index(2, false).view_of()) == refusal
+}

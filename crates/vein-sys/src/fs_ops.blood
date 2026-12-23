@@ -1,0 +1,157 @@
+namespace vein_sys
+
+const NS_PER_SEC: i64 = 1_000_000_000
+const EXECUTABLE_MODE: u32 = 493
+const REGULAR_MODE: u32 = 420
+const EXEC_BITS: u16 = 73
+
+@derive(Copy, Eq)
+pub struct FileStamp {
+    pub size: u64
+    pub mtime_secs: i64
+    pub mtime_nanos: u32
+    pub ctime_secs: i64
+    pub ctime_nanos: u32
+    pub ino: u64
+    pub dev: u64
+}
+
+pub struct WalkEntry {
+    pub path: str
+    pub kind: std.sys.FileKind
+}
+
+pub struct NonUtf8Name {
+    pub dir: str
+}
+
+priv fn split_ns(ns: i64) -> (i64, u32) {
+    let secs = ns / NS_PER_SEC
+    let rest = ns % NS_PER_SEC
+    if rest < 0 {
+        (secs - 1, (rest + NS_PER_SEC).to_u32())
+    } else {
+        (secs, rest.to_u32())
+    }
+}
+
+priv fn follow_stat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+}
+
+pub fn file_stamp(path: str) -> Option<FileStamp> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let st = follow_stat(path)?
+        let (mtime_secs, mtime_nanos) = split_ns(st.modified.ns)
+        let (ctime_secs, ctime_nanos) = split_ns(st.changed.ns)
+        Option.Some(FileStamp {
+            size: st.len,
+            mtime_secs,
+            mtime_nanos,
+            ctime_secs,
+            ctime_nanos,
+            ino: st.inode,
+            dev: st.dev,
+        })
+    } catch {
+        std.sys.IoError { kind, path: at } => if kind is .NotFound { Option.None } else { fail std.sys.io(kind, at) },
+    }
+}
+
+priv fn make_parent_dirs(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) ?? ""
+    if !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+}
+
+pub fn atomic_write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    make_parent_dirs(path)?
+    std.sys.Fs.write_atomic(path, bytes)?
+}
+
+pub fn unique_staging_path(dir: str, prefix: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let (pid, nonce) = std.sys.Fs.temp_seed(prefix)
+    let tick = std.sys.Clock.now()
+    std.path.join(dir, ".$prefix.$pid.$nonce.$tick.tmp")
+}
+
+pub fn atomic_install_file(src: str, dst: str, executable: bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    make_parent_dirs(dst)?
+    let parent = std.path.parent(dst) ?? "."
+    let dir = if parent.is_empty() { "." } else { parent }
+    let staging = unique_staging_path(dir, "install")
+    let source = std.sys.Fs.resolve(src)?
+    errdefer remove_quiet(staging)
+    let _ = std.sys.Fs.copy_file_with(source, staging, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default })?
+    set_mode(staging, if executable { EXECUTABLE_MODE } else { REGULAR_MODE })?
+    std.sys.Fs.rename(staging, dst)?
+}
+
+priv fn set_mode(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.close_quiet(move fd)
+    std.sys.set_file_mode(fd, mode)?
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(path)
+}
+
+pub fn is_executable_file(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let st = follow_stat(path)?
+        st.kind is .File && st.mode & EXEC_BITS != 0
+    } catch {
+        std.sys.IoError { kind, path: at } => if kind is .NotFound { false } else { fail std.sys.io(kind, at) },
+    }
+}
+
+pub fn walk_files(dir: str) -> Vec<WalkEntry> needs { std.sys.Fs } fails { std.sys.IoError, NonUtf8Name } {
+    let found: Vec<WalkEntry> = []
+    let pending: Vec<str> = [""]
+    while pending.len() > 0 {
+        let prefix = pending.pop() ?? ""
+        let here = if prefix.is_empty() { dir.clone() } else { std.path.join(dir, prefix) }
+        let listing = std.sys.Fs.list_lossless(here)?
+        if !listing.invalid.is_empty() {
+            fail NonUtf8Name { dir: here }
+        }
+        for entry in listing.entries {
+            let relative = if prefix.is_empty() { entry.name.clone() } else { std.path.join(prefix, entry.name) }
+            if entry.kind is .Dir {
+                pending.push(relative.clone())
+            }
+            found.push(WalkEntry { path: relative, kind: entry.kind })
+        }
+    }
+    found.sort_by { a, b => a.path.cmp(b.path) }
+    found
+}
+
+pub fn dir_usage_bytes(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, NonUtf8Name } {
+    let total: u64 = 0
+    for entry in walk_files(dir)? {
+        if entry.kind is .File {
+            total += std.sys.Fs.lstat(std.path.join(dir, entry.path))?.len
+        }
+    }
+    total
+}
+
+pub fn remove_tree(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(path)?
+}
+
+pub fn touch(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.set_times(path, .Now, .Now)?
+}
+
+pub fn set_mtime(path: str, secs: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.set_times(path, .Omit, .At(std.time.Timestamp { ns: secs * NS_PER_SEC }))?
+}
+
+pub fn now_unix() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns < 0 { 0 } else { (ns / NS_PER_SEC).to_u64() }
+}

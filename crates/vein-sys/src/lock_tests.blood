@@ -1,0 +1,147 @@
+namespace vein_sys
+
+const HOLDER_SCRIPT: str = "import fcntl,os,sys,time\nf=open(sys.argv[1],'a+')\nfcntl.flock(f,fcntl.LOCK_EX)\nopen(sys.argv[2],'w').close()\ntime.sleep(60)"
+const PROBE_SCRIPT: str = "import fcntl,sys\nf=open(sys.argv[1],'a+')\ntry:\n fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\nexcept BlockingIOError:\n sys.exit(11)"
+
+@derive(Copy)
+struct Refused {}
+
+priv fn check_python(script: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command("/usr/bin/python3")
+    std.sys.arg(mut cmd, "-I")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, script)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    cmd
+}
+
+priv fn check_probe(path: str) -> i32 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
+    let spec = CommandSpec.new("/usr/bin/python3")
+    spec.arg("-I")
+    spec.arg("-c")
+    spec.arg(PROBE_SCRIPT)
+    spec.arg(path)
+    run_command(spec)?.exit_code
+}
+
+priv fn check_holder(script: str, path: str, ready: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(check_python(script, [path.clone(), ready.clone()]), options)?
+    check_ready(ready)
+    child
+}
+
+priv fn check_ready(ready: str) needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..1000 {
+        let there = try { std.sys.Fs.exists(ready)? } catch { std.sys.IoError { .. } => false }
+        if there {
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+priv fn check_timeout(path: str, budget_ms: u64) -> Option<u32> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try {
+        let held = FileLock.acquire(path, budget_ms)?
+        FileLock.release(move held)
+        Option.None
+    } catch {
+        LockError.Timeout { owner, .. } => Option.Some(owner ?? 0),
+        LockError.Io { .. } => Option.Some(0),
+    }
+}
+
+priv fn check_free(path: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { LockError } {
+    match FileLock.try_acquire(path)? {
+        .Some(held) => {
+            FileLock.release(move held)
+            true
+        },
+        .None => false,
+    }
+}
+
+test "vein_sys lock excludes another process until released" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-lock")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "nested/cache.lock")
+        let held = FileLock.acquire(path, 1000)?
+        let probed = check_probe(path) ?? 99
+        let owner = lock_owner(path)
+        let reentered = check_free(path) ?? true
+        FileLock.release(move held)
+        assert probed == 11
+        assert owner == Option.Some(current_pid())
+        assert !reentered
+        assert lock_owner(path) is .None
+        assert check_probe(path)? == 0
+        assert check_free(path)?
+    }
+}
+
+test "vein_sys lock times out against a live holder and recovers when the holder is killed" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-lock-kill")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "cache.lock")
+        let ready = std.path.join(t.path(), "ready")
+        let holder = check_holder(HOLDER_SCRIPT, path, ready)?
+        let locked_out = !(check_free(path) ?? true)
+        let started = std.sys.Clock.now()
+        let timed_out = check_timeout(path, 200)
+        let waited_ms = (std.sys.Clock.now() - started) / 1_000_000
+        std.sys.IoChild.abort(move holder)
+        assert locked_out
+        assert timed_out is .Some(_)
+        assert waited_ms >= 200 && waited_ms < 30_000
+        let after = FileLock.acquire(path, 5000)?
+        FileLock.release(move after)
+    }
+}
+
+test "vein_sys lock acquire waits for a holder that goes away" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-lock-wait")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "cache.lock")
+        let ready = std.path.join(t.path(), "ready")
+        let brief = HOLDER_SCRIPT.replace("time.sleep(60)", "time.sleep(0.4)")
+        let holder = check_holder(brief, path, ready)?
+        let contended = !(check_free(path) ?? true)
+        let refused = check_timeout(path, 20_000)
+        let status = std.sys.IoChild.wait(move holder)?
+        assert contended
+        assert refused is .None
+        assert status is .Code { code: 0 }
+    }
+}
+
+test "vein_sys with_lock returns the body value and releases when the body fails" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-with-lock")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "cache.lock")
+        let value = with_lock(path, 1000) { => check_probe(path) ?? 99 }?
+        assert value == 11
+        let failed = try {
+            with_lock(path, 1000) { => fail Refused {} }?
+            false
+        } catch {
+            Refused {} => true,
+            LockError.Timeout { .. } => false,
+            LockError.Io { .. } => false,
+        }
+        assert failed
+        assert check_probe(path)? == 0
+    }
+}

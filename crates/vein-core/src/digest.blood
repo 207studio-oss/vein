@@ -1,0 +1,111 @@
+namespace vein_core
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Digest { priv bytes: [u8; 32] }
+
+@derive(Copy, Eq, Show)
+pub enum DigestError {
+    InvalidLength(u64),
+    InvalidHexByte(u8),
+}
+
+pub fn DigestError.render(e: DigestError) -> str {
+    match e {
+        .InvalidLength(n) => "expected 64 hex characters, got $n",
+        .InvalidHexByte(b) => "invalid hex byte $b",
+    }
+}
+
+pub fn Digest.from_bytes(bytes: [u8; 32]) -> Digest { Digest { bytes } }
+
+pub fn Digest.as_bytes(d: Digest) -> [u8; 32] { d.bytes }
+
+pub fn Digest.hash_bytes(data: [u8]) -> Digest { Digest { bytes: std.hash.blake3(data) } }
+
+priv fn hex_char(n: u8) -> u8 {
+    if n < 10 { '0' + n } else { 'a' + (n - 10) }
+}
+
+pub fn Digest.to_hex(d: Digest) -> str {
+    let out = std.bytes.Bytes.with_capacity(64)
+    for i in 0..32 {
+        let b = d.bytes[i]
+        out.push_byte(hex_char(b >> 4))
+        out.push_byte(hex_char(b & 15))
+    }
+    std.text.from_utf8_slice(out.view_of()) ?? ""
+}
+
+priv fn nibble(b: u8) -> u8 fails { DigestError } {
+    if b >= '0' && b <= '9' { b - '0' }
+    else if b >= 'a' && b <= 'f' { b - 'a' + 10 }
+    else if b >= 'A' && b <= 'F' { b - 'A' + 10 }
+    else { fail DigestError.InvalidHexByte(b) }
+}
+
+pub fn Digest.from_hex(hex: str) -> Digest fails { DigestError } {
+    if hex.len() != 64 { fail DigestError.InvalidLength(hex.len()) }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        let hi = nibble(hex.byte(i * 2))?
+        let lo = nibble(hex.byte(i * 2 + 1))?
+        out[i] = (hi << 4) | lo
+    }
+    Digest { bytes: out }
+}
+
+pub struct CanonicalHasher { priv inner: std.hash.Blake3 }
+
+pub fn CanonicalHasher.new(domain: str) -> CanonicalHasher {
+    let h = CanonicalHasher { inner: std.hash.Blake3.new() }
+    h.str(SCHEMA_VERSION)
+    h.str(domain)
+    h
+}
+
+pub fn CanonicalHasher.u8(mut h: CanonicalHasher, v: u8) {
+    let b: [u8; 1] = [v]
+    h.inner.update(b)
+}
+
+pub fn CanonicalHasher.u64(mut h: CanonicalHasher, v: u64) {
+    let b: [u8; 8] = [0; 8]
+    for i in 0..8 {
+        b[i] = ((v >> (i * 8)) & 255).to_u8()
+    }
+    h.inner.update(b)
+}
+
+pub fn CanonicalHasher.bool(mut h: CanonicalHasher, v: bool) {
+    h.u8(if v { 1 } else { 0 })
+}
+
+pub fn CanonicalHasher.bytes(mut h: CanonicalHasher, data: [u8]) {
+    h.u64(data.len())
+    h.inner.update(data)
+}
+
+pub fn CanonicalHasher.str(mut h: CanonicalHasher, s: str) {
+    h.u64(s.len())
+    h.inner.update(std.bytes.of_str(s))
+}
+
+pub fn CanonicalHasher.digest(mut h: CanonicalHasher, d: Digest) {
+    h.inner.update(d.bytes)
+}
+
+pub fn CanonicalHasher.opt_digest(mut h: CanonicalHasher, d: Option<Digest>) {
+    match d {
+        .Some(v) => { h.u8(1); h.digest(v) }
+        .None => h.u8(0),
+    }
+}
+
+pub fn CanonicalHasher.count(mut h: CanonicalHasher, n: u64) { h.u64(n) }
+
+pub fn CanonicalHasher.u32(mut h: CanonicalHasher, v: u32) {
+    h.u64(v.to_u64())
+}
+
+pub fn CanonicalHasher.finish(h: CanonicalHasher) -> Digest { Digest.from_bytes(h.inner.finish()) }
+

@@ -1,0 +1,214 @@
+namespace vein_core
+
+priv fn gib(n: u64) -> u64 { n * 1_073_741_824 }
+
+priv fn budget(pressure: MemoryPressure) -> Budget {
+    Budget {
+        total_bytes: gib(16),
+        limit_bytes: .None,
+        available_bytes: gib(10),
+        headroom_bytes: gib(2),
+        swap_used_bytes: 0,
+        swap_ceiling_bytes: gib(4),
+        pressure,
+        cpu_slots: 8,
+    }
+}
+
+priv fn unit(name: str) -> UnitId { UnitId { digest: Digest.hash_bytes(std.bytes.of_str(name)) } }
+
+priv fn lease(name: str, family: str, bytes: u64) -> Lease {
+    Lease { unit: unit(name), family: family.clone(), phase: .Back, bytes, cpu_slots: 1 }
+}
+
+priv fn request(name: str, family: str, bytes: u64) -> AdmissionRequest {
+    AdmissionRequest { unit: unit(name), family: family.clone(), phase: .Back, predicted_bytes: bytes, cpu_slots: 1, priority: false }
+}
+
+test "effective limit and availability subtract headroom and saturate" {
+    let b = budget(.Normal)
+    assert b.effective_limit() == gib(14)
+    assert b.effective_available() == gib(9)
+    b.limit_bytes = .Some(gib(8))
+    assert b.effective_limit() == gib(6)
+    assert b.effective_available() == gib(5)
+    b.limit_bytes = .Some(gib(1))
+    assert b.effective_limit() == 0
+    assert b.effective_available() == 0
+}
+
+test "squeeze comes from critical pressure, low memory or swapping while tight" {
+    assert !budget(.Normal).is_squeezed()
+    assert !budget(.Warn).is_squeezed()
+    assert budget(.Critical).is_squeezed()
+    let low = budget(.Normal)
+    low.available_bytes = gib(1)
+    assert low.is_squeezed()
+    let idle_swap = budget(.Normal)
+    idle_swap.swap_used_bytes = gib(6)
+    assert !idle_swap.is_squeezed()
+    idle_swap.available_bytes = gib(2) - 1
+    assert idle_swap.is_squeezed()
+}
+
+test "cpu slots are full under Normal, graduated under Warn and one under Critical" {
+    assert budget(.Normal).admission_cpu_slots() == 8
+    assert budget(.Warn).admission_cpu_slots() == 6
+    let tight = budget(.Warn)
+    tight.available_bytes = gib(3)
+    assert tight.admission_cpu_slots() == 4
+    assert budget(.Critical).admission_cpu_slots() == 1
+}
+
+test "cpu slots are never zero and never exceed the machine" {
+    let b = budget(.Warn)
+    b.cpu_slots = 0
+    assert b.admission_cpu_slots() == 1
+    b.cpu_slots = 1
+    assert b.admission_cpu_slots() == 1
+    b.cpu_slots = 2
+    assert b.admission_cpu_slots() == 2
+    b.cpu_slots = std.u64.MAX
+    assert b.admission_cpu_slots() == std.u64.MAX / 4 * 3 + 2
+    b.pressure = .Normal
+    b.cpu_slots = 0
+    assert b.admission_cpu_slots() == 1
+}
+
+test "Normal admits within memory and cpu limits" {
+    let b = budget(.Normal)
+    let active: Vec<Lease> = [lease("a", "x", gib(4))]
+    assert evaluate_admission(b, active, request("b", "y", gib(4))) == .Admit
+    assert evaluate_admission(b, active, request("b", "y", gib(11))) == .Wait(.MemoryBudget)
+}
+
+test "non-priority work also needs memory that is actually available" {
+    let b = budget(.Normal)
+    b.available_bytes = gib(4)
+    let active: Vec<Lease> = [lease("a", "x", gib(1))]
+    let req = request("b", "y", gib(5))
+    assert evaluate_admission(b, active, req) == .Wait(.MemoryBudget)
+    req.priority = true
+    assert evaluate_admission(b, active, req) == .Admit
+}
+
+test "Warn admits until the graduated cpu slots are taken" {
+    let b = budget(.Warn)
+    b.available_bytes = gib(3)
+    let active: Vec<Lease> = [lease("a", "x", 1), lease("b", "y", 1), lease("c", "z", 1)]
+    assert evaluate_admission(b, active, request("d", "w", 1)) == .Admit
+    active.push(lease("d", "w", 1))
+    assert evaluate_admission(b, active, request("e", "v", 1)) == .Wait(.CpuSlotsFull)
+}
+
+test "zero-slot leases and requests still count as one slot" {
+    let b = budget(.Normal)
+    b.cpu_slots = 1
+    let idle = lease("a", "x", 1)
+    idle.cpu_slots = 0
+    let req = request("b", "y", 1)
+    req.cpu_slots = 0
+    let active: Vec<Lease> = [idle]
+    assert evaluate_admission(b, active, req) == .Wait(.CpuSlotsFull)
+}
+
+test "Critical serialises everything but still admits the first lease" {
+    let b = budget(.Critical)
+    let none: Vec<Lease> = []
+    assert evaluate_admission(b, none, request("a", "x", 1)) == .Admit
+    let active: Vec<Lease> = [lease("a", "x", 1)]
+    assert evaluate_admission(b, active, request("b", "y", 1)) == .Wait(.PressureSqueeze)
+}
+
+test "heavy siblings of one family do not overlap when they do not fit together" {
+    let b = budget(.Normal)
+    let active: Vec<Lease> = [lease("app-lib", "app", gib(8))]
+    assert evaluate_admission(b, active, request("app-test", "app", gib(8))) == .Wait(.SiblingSerialized)
+    assert evaluate_admission(b, active, request("other", "zed", gib(8))) == .Wait(.MemoryBudget)
+    assert evaluate_admission(b, active, request("app-test", "app", gib(2))) == .Admit
+}
+
+test "an oversized request runs only alone and blocks others while it runs" {
+    let b = budget(.Normal)
+    let none: Vec<Lease> = []
+    assert evaluate_admission(b, none, request("huge", "x", gib(64))) == .AdmitOversizedSolo
+    let small: Vec<Lease> = [lease("small", "y", 1)]
+    assert evaluate_admission(b, small, request("huge", "x", gib(64))) == .Wait(.MemoryBudget)
+    let solo: Vec<Lease> = [lease("huge", "x", gib(64))]
+    assert evaluate_admission(b, solo, request("small", "y", 1)) == .Wait(.MemoryBudget)
+}
+
+test "oversized work is never deadlocked, even squeezed with a zero budget" {
+    let b = budget(.Critical)
+    b.total_bytes = 0
+    b.available_bytes = 0
+    let none: Vec<Lease> = []
+    assert evaluate_admission(b, none, request("a", "x", std.u64.MAX)) == .AdmitOversizedSolo
+}
+
+test "reservation sums saturate instead of trapping" {
+    let b = budget(.Normal)
+    let active: Vec<Lease> = [lease("a", "x", std.u64.MAX), lease("b", "x", std.u64.MAX)]
+    active[1].cpu_slots = std.u64.MAX
+    assert evaluate_admission(b, active, request("c", "x", std.u64.MAX)) == .Wait(.CpuSlotsFull)
+    active[1].cpu_slots = 1
+    assert evaluate_admission(b, active, request("c", "x", std.u64.MAX)) == .Wait(.SiblingSerialized)
+}
+
+priv fn key(name: str, phase: Phase) -> RssKey { RssKey { unit: unit(name), phase, warmth: .Cold } }
+
+test "unknown keys predict a default by phase" {
+    let p = RssPredictor.new()
+    assert p.predict(key("a", .Front)) == 536_870_912
+    assert p.predict(key("a", .Back)) == 1_073_741_824
+    assert p.predict(key("a", .Link)) == 2_147_483_648
+}
+
+test "prediction holds recent peaks, then decays by EWMA once they age out" {
+    let p = RssPredictor.new()
+    let k = key("a", .Back)
+    p.record(k, 1000)
+    assert p.predict(k) == 1000
+    p.record(k, 9000)
+    assert p.predict(k) == 9000
+    for _i in 0..7 {
+        p.record(k, 100)
+    }
+    assert p.predict(k) == 9000
+    p.record(k, 100)
+    let decayed = p.predict(k)
+    assert decayed < 9000
+    assert decayed > 100
+    for _i in 0..40 {
+        p.record(k, 100)
+    }
+    assert p.predict(k) >= 100
+    assert p.predict(k) <= 110
+}
+
+test "EWMA weighs a new sample by one quarter" {
+    let p = RssPredictor.new()
+    let k = key("a", .Front)
+    p.record(k, 8000)
+    for _i in 0..8 {
+        p.record(k, 0)
+    }
+    assert p.predict(k) == 802
+}
+
+test "keys are separated by phase and warmth and survive huge samples" {
+    let p = RssPredictor.new()
+    p.record(key("a", .Front), std.u64.MAX)
+    p.record(key("a", .Front), std.u64.MAX)
+    assert p.predict(key("a", .Front)) == std.u64.MAX
+    assert p.predict(key("a", .Link)) == 2_147_483_648
+    assert p.predict(RssKey { unit: unit("a"), phase: .Front, warmth: Warmth.warm(1) }) == 536_870_912
+}
+
+test "dirty counts bucket monotonically" {
+    assert Warmth.warm(0) == .Warm { dirty_bucket: 0 }
+    assert Warmth.warm(2) == .Warm { dirty_bucket: 1 }
+    assert Warmth.warm(3) == .Warm { dirty_bucket: 2 }
+    assert Warmth.warm(32) == .Warm { dirty_bucket: 3 }
+    assert Warmth.warm(33) == .Warm { dirty_bucket: 4 }
+}

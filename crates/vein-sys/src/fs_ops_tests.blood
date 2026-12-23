@@ -1,0 +1,174 @@
+namespace vein_sys
+
+priv fn check_bytes(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+priv fn check_stat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.lstat(path)?
+}
+
+priv fn check_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, NonUtf8Name } {
+    [entry.path.clone() for entry in walk_files(dir)?]
+}
+
+priv fn check_overwrite_in_place(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.close_quiet(move fd)
+    let _ = std.sys.Fs.write_at(fd, 0, std.bytes.of_str(text).view_of())?
+}
+
+test "vein_sys atomic_write creates parents and replaces the file with a new inode" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-write")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "a/b/out.txt")
+        atomic_write(path, std.bytes.of_str("first").view_of())?
+        let before = check_stat(path)?.inode
+        atomic_write(path, std.bytes.of_str("second").view_of())?
+        assert check_bytes(path)? == "second"
+        assert check_stat(path)?.inode != before
+        assert check_names(t.path())?.len() == 3
+    }
+}
+
+test "vein_sys atomic_write leaves no staging file when publishing fails" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-write-fail")?
+        defer std.test.TempDir.close_quiet(move t)
+        let blocked = std.path.join(t.path(), "blocked")
+        atomic_write(std.path.join(blocked, "keep"), std.bytes.of_str("k").view_of())?
+        let refused = try {
+            atomic_write(blocked, std.bytes.of_str("x").view_of())?
+            false
+        } catch {
+            std.sys.IoError { .. } => true,
+        }
+        assert refused
+        let names = check_names(t.path())?
+        assert names.len() == 2 && names[0] == "blocked" && names[1] == "blocked/keep"
+    }
+}
+
+test "vein_sys atomic_install_file publishes an independent copy with the requested mode" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-install")?
+        defer std.test.TempDir.close_quiet(move t)
+        let src = std.path.join(t.path(), "src.bin")
+        let dst = std.path.join(t.path(), "out/dst.bin")
+        atomic_write(src, std.bytes.of_str("payload").view_of())?
+        atomic_write(dst, std.bytes.of_str("stale").view_of())?
+        let old_inode = check_stat(dst)?.inode
+        atomic_install_file(src, dst, true)?
+        assert check_bytes(dst)? == "payload"
+        assert check_stat(dst)?.mode & 511 == 493
+        assert check_stat(dst)?.inode != old_inode
+        assert check_stat(dst)?.inode != check_stat(src)?.inode
+        check_overwrite_in_place(dst, "DST")?
+        assert check_bytes(src)? == "payload"
+        check_overwrite_in_place(src, "SRC")?
+        assert check_bytes(dst)? == "DSTload"
+        atomic_install_file(src, dst, false)?
+        assert check_stat(dst)?.mode & 511 == 420
+        assert check_bytes(dst)? == "SRCload"
+        assert check_names(std.path.join(t.path(), "out"))?.len() == 1
+    }
+}
+
+test "vein_sys atomic_install_file keeps the old destination when the source is missing" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-install-fail")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dst = std.path.join(t.path(), "dst")
+        atomic_write(dst, std.bytes.of_str("old").view_of())?
+        let refused = try {
+            atomic_install_file(std.path.join(t.path(), "absent"), dst, false)?
+            false
+        } catch {
+            std.sys.IoError { .. } => true,
+        }
+        assert refused
+        assert check_bytes(dst)? == "old"
+        assert check_names(t.path())?.len() == 1
+    }
+}
+
+test "vein_sys file_stamp is absent for missing files and changes on a same-size edit with restored mtime" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-stamp")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "f")
+        assert file_stamp(path)? is .None
+        atomic_write(path, std.bytes.of_str("aaaa").view_of())?
+        set_mtime(path, 1_000_000)?
+        let .Some(first) = file_stamp(path)? else { fail std.sys.io(.NotFound, path) }
+        assert first.size == 4 && first.mtime_secs == 1_000_000 && first.mtime_nanos == 0
+        assert file_stamp(path)? == Option.Some(first)
+        std.sys.Clock.sleep(std.time.millis(20))
+        check_overwrite_in_place(path, "bbbb")?
+        set_mtime(path, 1_000_000)?
+        let .Some(second) = file_stamp(path)? else { fail std.sys.io(.NotFound, path) }
+        assert second.size == first.size && second.mtime_secs == first.mtime_secs
+        assert second.ino == first.ino && second.dev == first.dev
+        assert second != first
+    }
+}
+
+test "vein_sys touch moves mtime to the present and now_unix agrees" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-touch")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "f")
+        atomic_write(path, std.bytes.of_str("x").view_of())?
+        set_mtime(path, 1_000)?
+        let before = now_unix()
+        touch(path)?
+        let .Some(stamp) = file_stamp(path)? else { fail std.sys.io(.NotFound, path) }
+        assert before > 1_700_000_000
+        assert stamp.mtime_secs.to_u64() + 2 >= before
+        assert stamp.mtime_secs.to_u64() <= now_unix() + 2
+    }
+}
+
+test "vein_sys walk, usage and remove_tree never follow symlinks" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-walk")?
+        defer std.test.TempDir.close_quiet(move t)
+        let outside = std.path.join(t.path(), "outside")
+        let tree = std.path.join(t.path(), "tree")
+        atomic_write(std.path.join(outside, "big"), std.bytes.of_str("0123456789").view_of())?
+        atomic_write(std.path.join(tree, "z"), std.bytes.of_str("12345").view_of())?
+        atomic_write(std.path.join(tree, "a/b/c"), std.bytes.of_str("123").view_of())?
+        std.sys.Fs.symlink(outside, std.path.join(tree, "link"))?
+        let entries = walk_files(tree)?
+        let names = [entry.path.clone() for entry in entries]
+        assert names.len() == 5
+        assert names[0] == "a" && names[1] == "a/b" && names[2] == "a/b/c" && names[3] == "link" && names[4] == "z"
+        assert entries[0].kind is .Dir
+        assert entries[2].kind is .File
+        assert entries[3].kind is .Symlink
+        assert dir_usage_bytes(tree)? == 8
+        remove_tree(tree)?
+        assert file_stamp(tree)? is .None
+        assert check_bytes(std.path.join(outside, "big"))? == "0123456789"
+    }
+}
+
+test "vein_sys is_executable_file and unique_staging_path" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-exec")?
+        defer std.test.TempDir.close_quiet(move t)
+        let plain = std.path.join(t.path(), "plain")
+        let tool = std.path.join(t.path(), "tool")
+        atomic_write(plain, std.bytes.of_str("x").view_of())?
+        atomic_install_file(plain, tool, true)?
+        assert is_executable_file(tool)?
+        assert !is_executable_file(plain)?
+        assert !is_executable_file(t.path())?
+        assert !is_executable_file(std.path.join(t.path(), "absent"))?
+        let first = unique_staging_path(t.path(), "s")
+        let second = unique_staging_path(t.path(), "s")
+        assert first != second
+        assert first.starts_with(std.path.join(t.path(), ".s."))
+    }
+}

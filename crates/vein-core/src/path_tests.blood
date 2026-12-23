@@ -1,0 +1,89 @@
+namespace vein_core
+
+priv fn rejection(rel: str) -> Option<RPathError> {
+    try {
+        let _p = RPath.new(.Ws, rel)?
+        Option<RPathError>.None
+    } catch {
+        e => .Some(e)
+    }
+}
+
+test "rejects NUL bytes anywhere" {
+    assert rejection("src/\0lib") == .Some(RPathError.InteriorNul)
+    assert rejection("\0") == .Some(RPathError.InteriorNul)
+}
+
+test "rejects leading separators" {
+    assert rejection("/abs") == .Some(RPathError.AbsolutePath)
+    assert rejection("\\abs") == .Some(RPathError.AbsolutePath)
+    assert rejection("\\\\server\\share") == .Some(RPathError.AbsolutePath)
+}
+
+test "rejects drive letters" {
+    assert rejection("C:") == .Some(RPathError.DriveLetter)
+    assert rejection("c:\\work\\lib") == .Some(RPathError.DriveLetter)
+    assert rejection("D:lib") == .Some(RPathError.DriveLetter)
+}
+
+test "rejects dot and dot-dot segments on both separators" {
+    assert rejection(".") == .Some(RPathError.DotSegment)
+    assert rejection("..") == .Some(RPathError.DotSegment)
+    assert rejection("a/./b") == .Some(RPathError.DotSegment)
+    assert rejection("a/../b") == .Some(RPathError.DotSegment)
+    assert rejection("a\\..\\b") == .Some(RPathError.DotSegment)
+    assert rejection("a\\.") == .Some(RPathError.DotSegment)
+    assert rejection("src/..") == .Some(RPathError.DotSegment)
+}
+
+test "rejects empty segments and trailing separators" {
+    assert rejection("a//b") == .Some(RPathError.EmptySegment)
+    assert rejection("a/\\b") == .Some(RPathError.EmptySegment)
+    assert rejection("a/") == .Some(RPathError.EmptySegment)
+    assert rejection("a\\") == .Some(RPathError.EmptySegment)
+}
+
+test "accepts ordinary names that merely contain dots or colons" {
+    assert rejection("...") == .None
+    assert rejection(".hidden/a..b/c.") == .None
+    assert rejection("1:x") == .None
+    assert rejection("dir/C:") == .None
+}
+
+test "empty rel names the root itself" {
+    let p = RPath.new(.Store, "")?
+    assert p.rel() == ""
+    assert p.root() == Root.Store
+}
+
+test "paths order by root then rel" {
+    assert RPath.new(.Ws, "z")? < RPath.new(.Store, "a")?
+    assert RPath.new(.Ws, "a")? < RPath.new(.Ws, "b")?
+    assert RPath.new(.Ws, "a")? == RPath.new(.Ws, "a")?
+}
+
+test "every root tag decodes to itself and unknown tags do not" {
+    for tag in 0..6 {
+        let .Some(root) = Root.from_tag(tag.to_u8()) else { fail RPathError.EmptySegment }
+        assert root.tag() == tag.to_u8()
+    }
+    assert Root.from_tag(6) is .None
+    assert Root.from_tag(255) is .None
+}
+
+priv fn token_digest(a: ArgToken) -> Digest {
+    let h = CanonicalHasher.new("arg")
+    a.hash_into(mut h)
+    h.finish()
+}
+
+test "literal and path tokens with equal text hash differently" {
+    let lit = token_digest(.Literal("src"))
+    assert lit != token_digest(.Path(RPath.new(.Ws, "src")?))
+    assert token_digest(.Path(RPath.new(.Ws, "src")?)) != token_digest(.Path(RPath.new(.Tmp, "src")?))
+}
+
+test "errors and paths render readably" {
+    assert RPathError.DriveLetter.render() == "path must not carry a drive letter"
+    assert RPath.new(.Ws, "a/b")?.render() == "Ws:a/b"
+}

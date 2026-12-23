@@ -1,0 +1,72 @@
+namespace vein_core
+
+priv fn pair(domain: str, a: str, b: str) -> Digest {
+    let h = CanonicalHasher.new(domain)
+    h.str(a)
+    h.str(b)
+    h.finish()
+}
+
+test "hash_bytes is BLAKE3 and renders as 64 lowercase hex" {
+    assert Digest.hash_bytes("").to_hex() == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+}
+
+test "hex round trips and accepts uppercase input" {
+    let d = Digest.hash_bytes("abc")
+    assert Digest.from_hex(d.to_hex())? == d
+    assert Digest.from_hex("AF1349B9F5F9A1A6A0404DEA36DCC9499BCB25C9ADC112B7CC9A93CAE41F3262")? == Digest.hash_bytes("")
+}
+
+test "from_hex rejects wrong lengths and non-hex bytes" {
+    assert try { Digest.from_hex("")? } is .Err(.InvalidLength(0))
+    assert try { Digest.from_hex("ab")? } is .Err(.InvalidLength(2))
+    assert try { Digest.from_hex("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f32620")? } is .Err(.InvalidLength(65))
+    assert try { Digest.from_hex("gf1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262")? } is .Err(.InvalidHexByte(103))
+    assert try { Digest.from_hex("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f326 ")? } is .Err(.InvalidHexByte(32))
+    assert DigestError.InvalidLength(2).render() == "expected 64 hex characters, got 2"
+}
+
+test "digests order lexicographically by bytes" {
+    let low: [u8; 32] = [0; 32]
+    let high: [u8; 32] = [0; 32]
+    low[31] = 255
+    high[0] = 1
+    assert Digest.from_bytes(low) < Digest.from_bytes(high)
+    assert Digest.from_bytes(high).as_bytes()[0] == 1
+}
+
+test "length prefixes separate field boundaries" {
+    assert pair("d", "ab", "c") != pair("d", "a", "bc")
+    assert pair("d", "ab", "c") == pair("d", "ab", "c")
+}
+
+test "domains separate identical fields" {
+    assert pair("unit", "ab", "c") != pair("probe", "ab", "c")
+}
+
+test "the hasher prefixes schema and domain with length prefixes" {
+    let raw = std.bytes.Bytes.new()
+    raw.push_u64_le(6)
+    raw.push_str("vein-1")
+    raw.push_u64_le(1)
+    raw.push_str("d")
+    raw.push_u64_le(7)
+    assert Digest.hash_bytes(raw.view_of()) == fields_u64("d", 7)
+}
+
+priv fn fields_u64(domain: str, v: u64) -> Digest {
+    let h = CanonicalHasher.new(domain)
+    h.u64(v)
+    h.finish()
+}
+
+test "options and counts are distinguishable" {
+    let some = CanonicalHasher.new("o")
+    some.opt_digest(.Some(Digest.hash_bytes("")))
+    let none = CanonicalHasher.new("o")
+    none.opt_digest(.None)
+    let counted = CanonicalHasher.new("o")
+    counted.count(0)
+    assert some.finish() != none.finish()
+    assert none.finish() != counted.finish()
+}

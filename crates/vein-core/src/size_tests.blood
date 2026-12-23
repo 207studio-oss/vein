@@ -1,0 +1,59 @@
+namespace vein_core
+
+priv fn parsed(text: str) -> str {
+    try { "${parse_byte_size(text)?}" } catch { e => e.render() }
+}
+
+test "parses plain, suffixed and fractional sizes case-insensitively" {
+    assert parse_byte_size("0")? == 0
+    assert parse_byte_size("512")? == 512
+    assert parse_byte_size("512b")? == 512
+    assert parse_byte_size("10K")? == 10_240
+    assert parse_byte_size("10kb")? == 10_240
+    assert parse_byte_size("10KiB")? == 10_240
+    assert parse_byte_size("3m")? == 3_145_728
+    assert parse_byte_size("20GiB")? == 21_474_836_480
+    assert parse_byte_size("1.5G")? == 1_610_612_736
+    assert parse_byte_size("2TB")? == 2_199_023_255_552
+    assert parse_byte_size("0.5k")? == 512
+    assert parse_byte_size("1.0001K")? == 1_024
+    assert parse_byte_size("18446744073709551615")? == std.u64.MAX
+}
+
+test "rejects empty, negative and malformed numbers" {
+    assert parsed("") == "byte size is empty"
+    assert parsed("-1") == "byte size cannot be negative"
+    assert parsed("K") == "byte size is not a number"
+    assert parsed(".5K") == "byte size is not a number"
+    assert parsed("1.K") == "byte size is not a number"
+    assert parsed("1.5") == "byte size is not a number"
+    assert parsed("+1") == "byte size is not a number"
+    assert parsed(" 1") == "byte size is not a number"
+}
+
+test "rejects unknown suffixes" {
+    assert parsed("1X") == "unknown byte size suffix 'X'"
+    assert parsed("1KiBs") == "unknown byte size suffix 'KiBs'"
+    assert parsed("1iB") == "unknown byte size suffix 'iB'"
+    assert parsed("1 K") == "unknown byte size suffix ' K'"
+    assert parsed("1.2.3K") == "unknown byte size suffix '.3K'"
+}
+
+test "rejects values that overflow 64 bits" {
+    let overflow = "byte size does not fit in 64 bits"
+    assert parsed("18446744073709551616") == overflow
+    assert parsed("16777216TiB") == overflow
+    assert parsed("99999999999999999999999G") == overflow
+    assert parse_byte_size("16777215TiB")? == 16_777_215 * 1_099_511_627_776
+}
+
+test "formats with binary units and one truncated decimal" {
+    assert format_bytes(0) == "0B"
+    assert format_bytes(1_023) == "1023B"
+    assert format_bytes(1_024) == "1.0KiB"
+    assert format_bytes(1_536) == "1.5KiB"
+    assert format_bytes(1_048_575) == "1023.9KiB"
+    assert format_bytes(21_474_836_480) == "20.0GiB"
+    assert format_bytes(std.u64.MAX) == "16777215.9TiB"
+    assert parse_byte_size(format_bytes(1_610_612_736))? == 1_610_612_736
+}
