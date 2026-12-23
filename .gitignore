@@ -1,0 +1,6 @@
+.blood/
+.swarm-logs/
+vein
+*.o
+*.dSYM/
+.DS_Store

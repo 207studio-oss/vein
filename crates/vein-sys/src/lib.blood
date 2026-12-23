@@ -1,0 +1,7 @@
+namespace vein_sys
+
+pub fn host_os() -> str { "unknown" }
+
+test "vein_sys host_os" {
+    assert !host_os().is_empty()
+}

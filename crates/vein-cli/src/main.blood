@@ -1,0 +1,13 @@
+namespace vein_cli
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let ver = vein_core.version()
+        let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("vein $ver\n"))? } catch { std.sys.IoError { .. } => () }
+    }
+    0
+}
+
+test "vein_cli smoke" {
+    assert vein_core.version() == "0.1.0"
+}

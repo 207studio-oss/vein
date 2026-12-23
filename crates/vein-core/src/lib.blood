@@ -1,0 +1,7 @@
+namespace vein_core
+
+pub fn version() -> str { "0.1.0" }
+
+test "vein_core version" {
+    assert version() == "0.1.0"
+}
