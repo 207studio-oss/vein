@@ -1,0 +1,41 @@
+namespace vein_cli
+
+pub fn disposition_of(log: str) -> str {
+    let found: str = ""
+    for line in log.split("\n") {
+        if !line.starts_with("vein: ") { continue }
+        let words = line.split(" ")
+        if words.len() > 2 && words[2].starts_with("total=") || words.len() > 3 && words[2] == "forked" {
+            found = words[1].clone()
+        }
+    }
+    found
+}
+
+pub fn forked_in(log: str) -> bool {
+    let found = false
+    for line in log.split("\n") {
+        if line.starts_with("vein: ") && line.contains(" forked total=") { found = true }
+    }
+    found
+}
+
+pub fn logged_ms(log: str, name: str) -> Option<u64> {
+    let prefix = "$name="
+    let found: Option<u64> = .None
+    for line in log.split("\n") {
+        if !line.starts_with("vein: ") || !line.contains(" total=") { continue }
+        for word in line.split(" ") {
+            if !word.starts_with(prefix) || !word.ends_with("ms") { continue }
+            let digits: str = word[prefix.len()..word.len() - 2].clone()
+            found = try {
+                Option.Some(std.num.parse_u64(digits)?)
+            } catch {
+                std.Malformed { .. } => Option<u64>.None,
+                std.Overflow { .. } => Option<u64>.None,
+            }
+            break
+        }
+    }
+    found
+}

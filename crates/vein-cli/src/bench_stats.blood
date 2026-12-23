@@ -39,3 +39,31 @@ pub fn ratio_text(rival_micros: u64, vein_micros: u64) -> str {
     }
     "ratio 1.00: no difference"
 }
+
+pub fn vein_goes_first(round: u64) -> bool { round % 2 == 1 }
+
+pub fn median_difference(vein: [u64], plain: [u64]) -> i64 {
+    let count: u64 = if vein.len() < plain.len() { vein.len() } else { plain.len() }
+    let differences: Vec<i64> = [vein[i].to_i64() - plain[i].to_i64() for i in 0..count]
+    differences.sort()
+    if count == 0 { return 0 }
+    if count % 2 == 1 { differences[count / 2] } else { (differences[count / 2 - 1] + differences[count / 2]) / 2 }
+}
+
+pub fn difference_text(micros: i64) -> str {
+    if micros < 0 { "-${millis_text((0 - micros).to_u64())}" } else { "+${millis_text(micros.to_u64())}" }
+}
+
+pub fn load_exceeds(load: str, cpus: u64) -> bool {
+    let words = load.replace("{", " ").replace("}", " ").trim().split(" ")
+    if words.len() == 0 { return false }
+    let parts = words[0].split(".")
+    let whole = try {
+        std.num.parse_u64(parts[0])?
+    } catch {
+        std.Malformed { .. } => return false,
+        std.Overflow { .. } => return false,
+    }
+    let fraction = parts.len() > 1 && !parts[1].replace("0", "").is_empty()
+    whole > cpus || whole == cpus && fraction
+}

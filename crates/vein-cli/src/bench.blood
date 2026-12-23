@@ -1,7 +1,9 @@
 namespace vein_cli
 
-const BENCH_SAMPLES: u64 = 5
+const BENCH_SAMPLES: u64 = 6
 const ARTIFACT: str = "app"
+const WATCH_POLL_MS: u64 = 100
+const HELPER_TIMEOUT_NS: u64 = 180_000_000_000
 
 struct Bench {
     base: str
@@ -15,39 +17,29 @@ struct Timed {
     log: str
 }
 
-struct Series {
-    times: Vec<u64>
-    problems: Vec<str>
-    forked: u64
+struct Paired {
+    vein: Vec<u64>
+    plain: Vec<u64>
+}
+
+struct Settings {
+    home: str
+    remote: str = ""
+    upload: bool = false
+    fork: Option<str> = .None
 }
 
 pub enum BenchError {
     Setup { detail: str }
 }
 
-pub fn disposition_of(log: str) -> str {
-    let found: str = ""
-    for line in log.split("\n") {
-        if !line.starts_with("vein: ") { continue }
-        let words = line.split(" ")
-        if words.len() > 2 && words[2].starts_with("total=") || words.len() > 3 && words[2] == "forked" {
-            found = words[1].clone()
-        }
-    }
-    found
-}
-
-pub fn forked_in(log: str) -> bool {
-    let found = false
-    for line in log.split("\n") {
-        if line.starts_with("vein: ") && line.contains(" forked total=") { found = true }
-    }
-    found
-}
-
-priv fn Series.new() -> Series { Series { times: [], problems: [], forked: 0 } }
+priv fn Paired.new() -> Paired { Paired { vein: [], plain: [] } }
 
 priv fn setup(detail: str) -> BenchError { BenchError.Setup { detail: detail.clone() } }
+
+priv fn check(mut problems: Vec<str>, held: bool, problem: str) {
+    if !held { problems.push(problem.clone()) }
+}
 
 priv fn shared_env(mut spec: vein_sys.CommandSpec) {
     spec.unset_env("BLOOD_DB")
@@ -83,38 +75,50 @@ priv fn build_spec(program: str, leading: [str], project: str) -> vein_sys.Comma
     spec
 }
 
+priv fn vein_env(bench: Bench, mut spec: vein_sys.CommandSpec, settings: Settings) {
+    spec.env("VEIN_HOME", settings.home)
+    spec.env("VEIN_BLOOD_BIN", bench.compiler)
+    spec.env("VEIN_REMOTE_URL", settings.remote)
+    spec.env("VEIN_REMOTE_WRITE", if settings.upload { "1" } else { "0" })
+    spec.unset_env("VEIN_REMOTE_TOKEN")
+    spec.env("VEIN_LOG", "1")
+    match settings.fork {
+        .Some(mode) => spec.env("VEIN_FORK", mode),
+        .None => spec.unset_env("VEIN_FORK"),
+    }
+}
+
 priv fn plain_build(bench: Bench, project: str) -> Timed needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
     let timed = run_timed(build_spec(bench.compiler, [], project))?
     if timed.exit_code != 0 { fail setup("plain blood build failed in $project: ${timed.log}") }
     timed
 }
 
-priv fn vein_build(bench: Bench, home: str, project: str, fork: Option<str>) -> Timed needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
+priv fn vein_build(bench: Bench, settings: Settings, project: str) -> Timed needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
     let spec = build_spec(bench.vein, ["blood"], project)
-    spec.env("VEIN_HOME", home)
-    spec.env("VEIN_BLOOD_BIN", bench.compiler)
-    spec.env("VEIN_REMOTE_URL", "")
-    spec.env("VEIN_LOG", "1")
-    match fork {
-        .Some(mode) => spec.env("VEIN_FORK", mode),
-        .None => spec.unset_env("VEIN_FORK"),
-    }
+    vein_env(bench, mut spec, settings)
     let timed = run_timed(spec)?
     if timed.exit_code != 0 { fail setup("vein blood build failed in $project: ${timed.log}") }
     timed
 }
 
-priv fn discard(path: str) needs { std.sys.Fs } {
-    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove_tree(path)
+priv fn prime(bench: Bench, home: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
+    let spec = vein_sys.CommandSpec.new(bench.vein)
+    spec.arg("toolchain")
+    spec.arg("prime")
+    shared_env(mut spec)
+    vein_env(bench, mut spec, Settings { home: home.clone() })
+    let timed = run_timed(spec)?
+    if timed.exit_code != 0 { fail setup("vein toolchain prime failed: ${timed.log}") }
 }
 
 priv fn clear_output(project: str) needs { std.sys.Fs } {
-    discard(std.path.join(project, ARTIFACT))
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(std.path.join(project, ARTIFACT))
 }
 
 priv fn clear_state(project: str) needs { std.sys.Fs } {
     clear_output(project)
-    discard(std.path.join(project, ".blood"))
+    remove_tree_quietly(std.path.join(project, ".blood"))
 }
 
 priv fn artifact(project: str) -> Vec<u8> needs { std.sys.Fs } fails { BenchError } {
@@ -125,19 +129,16 @@ priv fn artifact(project: str) -> Vec<u8> needs { std.sys.Fs } fails { BenchErro
     }
 }
 
-priv fn note_hit(mut series: Series, label: str, timed: Timed, project: str, expected: [u8]) needs { std.sys.Fs } fails { BenchError } {
-    series.times.push(timed.micros)
+priv fn check_hit(mut problems: Vec<str>, label: str, wanted: str, timed: Timed, project: str, expected: [u8]) needs { std.sys.Fs } fails { BenchError } {
     let found = disposition_of(timed.log)
-    if found != "hit" { series.problems.push("$label: expected a hit, got '$found'") }
+    check(mut problems, found == wanted, "$label: expected $wanted, got '$found'")
     let produced = artifact(project)?
-    if produced.view_of() != expected { series.problems.push("$label: output bytes differ from the compiler's") }
+    check(mut problems, produced.view_of() == expected, "$label: output bytes differ from the compiler's")
 }
 
-priv fn note_miss(mut series: Series, label: str, timed: Timed) {
-    series.times.push(timed.micros)
+priv fn check_miss(mut problems: Vec<str>, label: str, timed: Timed) {
     let found = disposition_of(timed.log)
-    if found != "miss" { series.problems.push("$label: expected a miss, got '$found'") }
-    if forked_in(timed.log) { series.forked += 1 }
+    check(mut problems, found == "miss", "$label: expected a miss, got '$found'")
 }
 
 priv fn load_average() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
@@ -148,166 +149,417 @@ priv fn load_average() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, 
             let spec = vein_sys.CommandSpec.new("/usr/sbin/sysctl")
             spec.arg("-n")
             spec.arg("vm.loadavg")
-            match (try run_output(spec)) {
-                .Ok(text) => text.clone(),
+            match (try vein_sys.run_command(spec)) {
+                .Ok(out) => (std.text.from_utf8_slice(out.stdout.view_of()) ?? "unavailable").trim().clone(),
                 .Err(_) => "unavailable",
             }
         }
     }
 }
 
-priv fn run_output(spec: vein_sys.CommandSpec) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { vein_sys.ProcessError } {
-    let out = vein_sys.run_command(spec)?
-    let text = std.text.from_utf8_slice(out.stdout.view_of()) ?? ""
-    text.trim().clone()
+priv fn say_load(moment: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    let load = load_average()
+    let cpus = vein_sys.host_profile().cpu_count
+    say("load average at $moment: $load ($cpus cpus)\n")
+    if load_exceeds(load, cpus) { say("WARNING: the load is above the number of cpus; the times below are not reliable\n") }
 }
 
-priv fn own_executable() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
-    try {
-        if std.os.linux() { return std.sys.Fs.resolve("/proc/self/exe")? }
-        let spec = vein_sys.CommandSpec.new("/bin/ps")
-        for arg in ["-o", "comm=", "-p", "${std.sys.Process.pid()}"] {
-            spec.arg(arg)
+priv fn print_times(label: str, times: [u64]) needs { std.sys.Stdio } {
+    say("  ${pad(label, 8)}${summary_text(summarize(times))}\n")
+}
+
+priv fn print_pair(title: str, pairs: Paired) needs { std.sys.Stdio } {
+    say("$title\n")
+    print_times("VEIN", pairs.vein.view_of())
+    print_times("plain", pairs.plain.view_of())
+    say("  VEIN - plain, median of the per-pair differences: ${difference_text(median_difference(pairs.vein.view_of(), pairs.plain.view_of()))}\n")
+}
+
+priv fn print_ratio(label: str, pairs: Paired) needs { std.sys.Stdio } {
+    let text = ratio_text(summarize(pairs.plain.view_of()).median, summarize(pairs.vein.view_of()).median)
+    say("  ${pad(label, 62)}$text\n")
+}
+
+priv fn await_text(path: str, pid: u32, marker: str, count: u64) -> str needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { BenchError } {
+    let started = std.sys.Clock.now()
+    while std.sys.Clock.now() - started < HELPER_TIMEOUT_NS {
+        let text: str = try {
+            std.sys.Fs.read_text(path)?
+        } catch {
+            std.sys.IoError { kind, .. } => fail setup("cannot read $path: ${std.sys.IoKind.message(kind)}"),
+            std.Malformed { .. } => fail setup("$path is not UTF-8"),
         }
-        std.sys.Fs.resolve(vein_sys.find_program(run_output(spec)?)?)?
+        if text.split(marker).len() > count && text.ends_with("\n") { return text }
+        if exited(pid) { fail setup("a helper process stopped early: $text") }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    fail setup("timed out waiting for '$marker' in $path")
+}
+
+priv fn start_helper(argv: [str], cwd: str, log: str) -> u32 needs { std.sys.Process, std.sys.Env } fails { BenchError } {
+    try {
+        spawn_child(argv, cwd, .File { path: log.clone() }, .File { path: "$log.err" }, false)?
     } catch {
-        std.sys.IoError { .. } => fail setup("cannot locate the vein executable"),
-        vein_sys.ProcessError.ProgramNotFound { .. } | vein_sys.ProcessError.BadWorkingDirectory { .. } | vein_sys.ProcessError.BadEnvironment { .. } => fail setup("cannot locate the vein executable"),
-        vein_sys.ProcessError.Spawn { .. } | vein_sys.ProcessError.Io { .. } => fail setup("cannot locate the vein executable"),
+        SuperviseError.Failed { detail } => fail setup(detail),
     }
 }
 
-priv fn print_series(label: str, series: Series, mut problems: Vec<str>) needs { std.sys.Stdio } {
-    say("${pad(label, 44)}${summary_text(summarize(series.times.view_of()))}\n")
-    for problem in series.problems {
-        problems.push(problem.clone())
+priv fn seed_remote(bench: Bench, name: str, remote: str, mut problems: Vec<str>) -> Vec<u8> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError, std.sys.IoError } {
+    let project = std.path.join(bench.base, "seed-$name")
+    write_fixture(project)?
+    let home = std.path.join(bench.base, "home-seed-$name")
+    let timed = vein_build(bench, Settings { home, remote: remote.clone(), upload: true }, project)?
+    check_miss(mut problems, "seeding the $name remote", timed)
+    artifact(project)?
+}
+
+priv fn pull_sample(bench: Bench, label: str, remote: str, primed: bool, round: u64, mut pairs: Paired, expected: [u8], mut problems: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
+    let project = std.path.join(bench.base, "second")
+    let plain = std.path.join(bench.base, "plain")
+    let home = std.path.join(bench.base, "home-pull")
+    remove_tree_quietly(home)
+    if primed { prime(bench, home)? }
+    for turn in 0..2 {
+        if (turn == 0) == vein_goes_first(round) {
+            clear_state(project)
+            let timed = vein_build(bench, Settings { home: home.clone(), remote: remote.clone() }, project)?
+            pairs.vein.push(timed.micros)
+            check_hit(mut problems, label, "remote-hit", timed, project, expected)?
+        } else {
+            clear_state(plain)
+            pairs.plain.push(plain_build(bench, plain)?.micros)
+        }
     }
+    remove_tree_quietly(home)
 }
 
-priv fn print_ratio(label: str, rival: Series, vein: Series) needs { std.sys.Stdio } {
-    let text = ratio_text(summarize(rival.times.view_of()).median, summarize(vein.times.view_of()).median)
-    say("  ${pad(label, 58)}$text\n")
-}
-
-priv fn measure(bench: Bench, mut problems: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { BenchError, std.sys.IoError } {
+priv fn measure_cold(bench: Bench, warm_home: str, file_remote: str, http_remote: str, mut problems: Vec<str>) -> Vec<(str, str, Paired)> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { BenchError, std.sys.IoError } {
     let primary = std.path.join(bench.base, "primary")
     let second = std.path.join(bench.base, "second")
     let plain = std.path.join(bench.base, "plain")
-    for project in [primary.clone(), second.clone(), plain.clone()] {
-        write_fixture(project)?
-    }
 
-    let cold = Series.new()
-    for _ in 0..BENCH_SAMPLES {
-        clear_state(plain)
-        cold.times.push(plain_build(bench, plain)?.micros)
-    }
-    print_series("1. plain blood build, cold", cold, mut problems)
-
-    let warm = Series.new()
-    for _ in 0..BENCH_SAMPLES {
-        clear_output(plain)
-        warm.times.push(plain_build(bench, plain)?.micros)
-    }
-    print_series("2. plain blood build, warm .blood", warm, mut problems)
-
-    let home: str = ""
-    let miss = Series.new()
-    for i in 0..BENCH_SAMPLES {
-        home = std.path.join(bench.base, "home-$i")
-        clear_state(primary)
-        note_miss(mut miss, "cold miss", vein_build(bench, home, primary, .None)?)
-    }
-    print_series("3. VEIN cold miss (empty store)", miss, mut problems)
-    let expected = artifact(primary)?
-
-    let hit = Series.new()
-    for _ in 0..BENCH_SAMPLES {
-        clear_output(primary)
-        let timed = vein_build(bench, home, primary, .None)?
-        note_hit(mut hit, "warm hit", timed, primary, expected.view_of())?
-    }
-    print_series("4. VEIN warm hit, output deleted", hit, mut problems)
-
-    let shared = Series.new()
-    for _ in 0..BENCH_SAMPLES {
-        clear_state(second)
-        let timed = vein_build(bench, home, second, .None)?
-        note_hit(mut shared, "second worktree hit", timed, second, expected.view_of())?
-    }
-    print_series("5. VEIN hit from a second worktree", shared, mut problems)
-
-    let edited = Series.new()
-    let incremental = Series.new()
-    for i in 0..BENCH_SAMPLES {
-        write_module(primary, EDITED_MODULE, 100 + i)?
-        write_module(plain, EDITED_MODULE, 100 + i)?
-        clear_output(primary)
-        clear_output(plain)
-        note_miss(mut edited, "one-file edit", vein_build(bench, home, primary, .None)?)
-        incremental.times.push(plain_build(bench, plain)?.micros)
-    }
-    print_series("6. VEIN miss after a one-file edit", edited, mut problems)
-    print_series("6. plain incremental build of the same edit", incremental, mut problems)
-
-    let fork_home = std.path.join(bench.base, "home-fork")
     clear_state(primary)
-    let _ = vein_build(bench, fork_home, primary, .Some("1"))?
+    let held = disposition_of(vein_build(bench, Settings { home: warm_home.clone() }, primary)?.log)
+    check(mut problems, held == "hit", "the shared store: expected a hit, got '$held'")
+    let expected = artifact(primary)?
+    let file_bytes = seed_remote(bench, "file", file_remote, mut problems)?
+    let http_bytes = seed_remote(bench, "http", http_remote, mut problems)?
 
-    let automatic = Series.new()
-    let forking = Series.new()
-    let unforked = Series.new()
-    let fresh = Series.new()
-    for i in 0..BENCH_SAMPLES {
-        for (variant, series_index) in [("forked", 0u64), ("unforked", 1u64), ("plain", 2u64), ("automatic", 3u64)] {
-            let project = std.path.join(bench.base, "$variant-$i")
-            write_fixture(project)?
-            write_module(project, EDITED_MODULE, 1_000 + i * 4 + series_index)?
-            if series_index == 0 {
-                note_miss(mut forking, "fresh worktree, VEIN_FORK=1", vein_build(bench, fork_home, project, .Some("1"))?)
-            } else if series_index == 1 {
-                note_miss(mut unforked, "fresh worktree, VEIN_FORK=0", vein_build(bench, home, project, .Some("0"))?)
-            } else if series_index == 3 {
-                note_miss(mut automatic, "fresh worktree, default", vein_build(bench, home, project, .None)?)
+    let fresh = Paired.new()
+    let primed = Paired.new()
+    let shared = Paired.new()
+    let from_file = Paired.new()
+    let from_http = Paired.new()
+    let primed_file = Paired.new()
+    let primed_http = Paired.new()
+    for round in 0..BENCH_SAMPLES {
+        let new_home = std.path.join(bench.base, "home-new")
+        remove_tree_quietly(new_home)
+        for turn in 0..2 {
+            if (turn == 0) == vein_goes_first(round) {
+                clear_state(primary)
+                let timed = vein_build(bench, Settings { home: new_home.clone() }, primary)?
+                fresh.vein.push(timed.micros)
+                check_miss(mut problems, "a. new home", timed)
+                check(mut problems, (logged_ms(timed.log, "overlap") ?? 0) > 0, "a. new home: the bootstrap overlap path was not used")
             } else {
-                fresh.times.push(plain_build(bench, project)?.micros)
+                clear_state(plain)
+                fresh.plain.push(plain_build(bench, plain)?.micros)
             }
-            discard(project)
         }
-    }
-    if forking.forked != BENCH_SAMPLES { forking.problems.push("VEIN_FORK=1 forked only ${forking.forked} of $BENCH_SAMPLES worktrees") }
-    print_series("7. fresh edited worktree, VEIN default", automatic, mut problems)
-    print_series("7. fresh edited worktree, VEIN_FORK=1", forking, mut problems)
-    print_series("7. fresh edited worktree, VEIN_FORK=0", unforked, mut problems)
-    print_series("7. fresh edited worktree, plain cold build", fresh, mut problems)
-    say("forked: ${automatic.forked} of $BENCH_SAMPLES by default, ${forking.forked} of $BENCH_SAMPLES with VEIN_FORK=1, ${unforked.forked} of $BENCH_SAMPLES with VEIN_FORK=0\n")
+        remove_tree_quietly(new_home)
 
-    say("\ncomparisons (rival time / VEIN time, medians):\n")
-    print_ratio("warm hit vs plain warm rebuild", warm, hit)
-    print_ratio("warm hit vs plain cold build", cold, hit)
-    print_ratio("second worktree hit vs plain cold build", cold, shared)
-    print_ratio("cold miss vs plain cold build", cold, miss)
-    print_ratio("one-file edit miss vs plain incremental build", incremental, edited)
-    print_ratio("fresh edited worktree, default vs plain cold build", fresh, automatic)
-    print_ratio("fresh edited worktree, VEIN_FORK=1 vs plain cold build", fresh, forking)
-    print_ratio("fresh edited worktree, VEIN_FORK=0 vs plain cold build", fresh, unforked)
+        let primed_home = std.path.join(bench.base, "home-primed")
+        remove_tree_quietly(primed_home)
+        prime(bench, primed_home)?
+        for turn in 0..2 {
+            if (turn == 0) == vein_goes_first(round) {
+                clear_state(primary)
+                let timed = vein_build(bench, Settings { home: primed_home.clone() }, primary)?
+                primed.vein.push(timed.micros)
+                check_miss(mut problems, "b. primed toolchain", timed)
+                check(mut problems, logged_ms(timed.log, "overlap") == .Some(0), "b. primed toolchain: expected overlap=0ms")
+            } else {
+                clear_state(plain)
+                primed.plain.push(plain_build(bench, plain)?.micros)
+            }
+        }
+        remove_tree_quietly(primed_home)
+
+        for turn in 0..2 {
+            if (turn == 0) == vein_goes_first(round) {
+                clear_state(second)
+                let timed = vein_build(bench, Settings { home: warm_home.clone() }, second)?
+                shared.vein.push(timed.micros)
+                check_hit(mut problems, "c. second worktree", "hit", timed, second, expected.view_of())?
+            } else {
+                clear_state(plain)
+                shared.plain.push(plain_build(bench, plain)?.micros)
+            }
+        }
+
+        pull_sample(bench, "f. file remote", file_remote, false, round, mut from_file, file_bytes.view_of(), mut problems)?
+        pull_sample(bench, "f. http remote", http_remote, false, round, mut from_http, http_bytes.view_of(), mut problems)?
+        pull_sample(bench, "f. file remote, primed", file_remote, true, round, mut primed_file, file_bytes.view_of(), mut problems)?
+        pull_sample(bench, "f. http remote, primed", http_remote, true, round, mut primed_http, http_bytes.view_of(), mut problems)?
+    }
+    [
+        ("a. new home, empty store (bootstrap overlap)", "a. new home miss vs plain cold build", move fresh),
+        ("b. primed toolchain, empty store", "b. primed miss vs plain cold build", move primed),
+        ("c. hit from a second worktree", "c. second worktree hit vs plain cold build", move shared),
+        ("f. new machine, file:// remote (includes hashing the toolchain)", "f. file:// pull vs plain cold build", move from_file),
+        ("f. new machine, HTTP remote via vein serve (includes hashing the toolchain)", "f. HTTP pull vs plain cold build", move from_http),
+        ("f. new machine, file:// remote, toolchain primed beforehand (not timed)", "f. primed file:// pull vs plain cold build", move primed_file),
+        ("f. new machine, HTTP remote, toolchain primed beforehand (not timed)", "f. primed HTTP pull vs plain cold build", move primed_http),
+    ]
 }
 
-priv fn bench_in(base: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { BenchError, std.sys.IoError } {
+priv fn measure_warm(bench: Bench, warm_home: str, mut problems: Vec<str>) -> Paired needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
+    let primary = std.path.join(bench.base, "primary")
+    let plain = std.path.join(bench.base, "plain")
+    let settings = Settings { home: warm_home.clone() }
+    clear_state(primary)
+    check_miss(mut problems, "warming the shared store", vein_build(bench, settings, primary)?)
+    let expected = artifact(primary)?
+    clear_state(plain)
+    let _ = plain_build(bench, plain)?
+    let pairs = Paired.new()
+    for round in 0..BENCH_SAMPLES {
+        for turn in 0..2 {
+            if (turn == 0) == vein_goes_first(round) {
+                clear_output(primary)
+                let timed = vein_build(bench, settings, primary)?
+                pairs.vein.push(timed.micros)
+                check_hit(mut problems, "warm hit", "hit", timed, primary, expected.view_of())?
+            } else {
+                clear_output(plain)
+                pairs.plain.push(plain_build(bench, plain)?.micros)
+            }
+        }
+    }
+    pairs
+}
+
+priv fn measure_edits(bench: Bench, warm_home: str, mut problems: Vec<str>) -> Paired needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError, std.sys.IoError } {
+    let primary = std.path.join(bench.base, "primary")
+    let plain = std.path.join(bench.base, "plain")
+    let pairs = Paired.new()
+    for round in 0..BENCH_SAMPLES {
+        for turn in 0..2 {
+            if (turn == 0) == vein_goes_first(round) {
+                write_module(primary, EDITED_MODULE, 100 + round)?
+                clear_output(primary)
+                let timed = vein_build(bench, Settings { home: warm_home.clone() }, primary)?
+                pairs.vein.push(timed.micros)
+                check_miss(mut problems, "d. one-file edit", timed)
+            } else {
+                write_module(plain, EDITED_MODULE, 100 + round)?
+                clear_output(plain)
+                pairs.plain.push(plain_build(bench, plain)?.micros)
+            }
+        }
+    }
+    pairs
+}
+
+priv fn watch_command(bench: Bench, home: str) -> Vec<str> {
+    [
+        "/usr/bin/env", "-u", "BLOOD_DB", "-u", "VEIN_FORK", "BLOOD_DAEMON=0",
+        "VEIN_HOME=$home", "VEIN_BLOOD_BIN=${bench.compiler}", "VEIN_REMOTE_URL=", "VEIN_LOG=0",
+        bench.vein.clone(), "watch", "--poll-ms", "$WATCH_POLL_MS", "--", "build", "fx.main", "-o", ARTIFACT,
+    ]
+}
+
+priv fn measure_watch(bench: Bench, mut warming: Vec<u64>, mut problems: Vec<str>) -> Paired needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { BenchError, std.sys.IoError } {
+    let watched = std.path.join(bench.base, "watched")
+    let plain = std.path.join(bench.base, "plain-watched")
+    write_fixture(watched)?
+    write_fixture(plain)?
+    let _ = plain_build(bench, plain)?
+    let home = std.path.join(bench.base, "home-watch")
+    let log = std.path.join(bench.base, "watch.log")
+    let command = watch_command(bench, home)
+    let pid = start_helper(command.view_of(), watched, log)?
+    defer stop_child(pid)
+    let first = await_text(log, pid, "vein watch: cycle ", 1)?
+    check(mut problems, first.contains(": miss, exit 0, "), "e. the first watch cycle: ${first.trim()}")
+
+    let pairs = Paired.new()
+    for round in 0..BENCH_SAMPLES {
+        for turn in 0..2 {
+            if (turn == 0) == vein_goes_first(round) {
+                write_module(watched, EDITED_MODULE, 500 + round)?
+                let saved = std.sys.Clock.now()
+                let seen = await_text(log, pid, "vein watch: cycle ", round + 2)?
+                warming.push((std.sys.Clock.now() - saved) / 1_000)
+                let lines = seen.trim().split("\n")
+                check(mut problems, lines.len() == round + 2 && lines[lines.len() - 1].contains(": miss, exit 0, "), "e. watch did not build the edit exactly once: ${lines[lines.len() - 1]}")
+                let expected = artifact(watched)?
+                clear_output(watched)
+                let timed = vein_build(bench, Settings { home: home.clone() }, watched)?
+                pairs.vein.push(timed.micros)
+                check_hit(mut problems, "e. after watch", "hit", timed, watched, expected.view_of())?
+            } else {
+                write_module(plain, EDITED_MODULE, 500 + round)?
+                clear_output(plain)
+                pairs.plain.push(plain_build(bench, plain)?.micros)
+            }
+        }
+    }
+    pairs
+}
+
+struct Forking {
+    automatic: Paired
+    forced: Paired
+    never: Paired
+    automatic_forks: u64
+    forced_forks: u64
+    never_forks: u64
+}
+
+priv fn measure_forking(bench: Bench, warm_home: str, mut problems: Vec<str>) -> Forking needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError, std.sys.IoError } {
+    let primary = std.path.join(bench.base, "primary")
+    let fork_home = std.path.join(bench.base, "home-fork")
+    clear_state(primary)
+    check_miss(mut problems, "seeding the forking store", vein_build(bench, Settings { home: fork_home.clone(), fork: .Some("1") }, primary)?)
+
+    let found = Forking { automatic: Paired.new(), forced: Paired.new(), never: Paired.new(), automatic_forks: 0, forced_forks: 0, never_forks: 0 }
+    for round in 0..BENCH_SAMPLES {
+        for step in 0..4u64 {
+            let variant = if vein_goes_first(round) { step } else { 3 - step }
+            let project = std.path.join(bench.base, "fork-$round-$variant")
+            write_fixture(project)?
+            write_module(project, EDITED_MODULE, 1_000 + round * 4 + variant)?
+            if variant == 3 {
+                let micros = plain_build(bench, project)?.micros
+                found.automatic.plain.push(micros)
+                found.forced.plain.push(micros)
+                found.never.plain.push(micros)
+            } else {
+                let settings = if variant == 0 {
+                    Settings { home: warm_home.clone() }
+                } else if variant == 1 {
+                    Settings { home: fork_home.clone(), fork: .Some("1") }
+                } else {
+                    Settings { home: warm_home.clone(), fork: .Some("0") }
+                }
+                let timed = vein_build(bench, settings, project)?
+                check_miss(mut problems, "fresh edited worktree", timed)
+                let forks: u64 = if forked_in(timed.log) { 1 } else { 0 }
+                if variant == 0 {
+                    found.automatic.vein.push(timed.micros)
+                    found.automatic_forks += forks
+                } else if variant == 1 {
+                    found.forced.vein.push(timed.micros)
+                    found.forced_forks += forks
+                } else {
+                    found.never.vein.push(timed.micros)
+                    found.never_forks += forks
+                }
+            }
+            remove_tree_quietly(project)
+        }
+    }
+    check(mut problems, found.forced_forks == BENCH_SAMPLES, "VEIN_FORK=1 forked only ${found.forced_forks} of $BENCH_SAMPLES worktrees")
+    check(mut problems, found.never_forks == 0, "VEIN_FORK=0 forked ${found.never_forks} worktrees")
+    found
+}
+
+priv fn served_url(banner: str) -> str fails { BenchError } {
+    let start: u64 = banner.find("http://") ?? banner.len()
+    let end: u64 = banner.find_from(" (", start) ?? banner.len()
+    if start >= end { fail setup("vein serve did not say where it listens: $banner") }
+    banner[start..end].clone()
+}
+
+priv fn measure(bench: Bench, mut problems: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { BenchError, std.sys.IoError } {
+    for name in ["primary", "second", "plain"] {
+        write_fixture(std.path.join(bench.base, name))?
+    }
+    let warm_home = std.path.join(bench.base, "home-warm")
+    let warm = measure_warm(bench, warm_home, mut problems)?
+
+    let server_log = std.path.join(bench.base, "serve.log")
+    let server: Vec<str> = [
+        "/usr/bin/env", "-u", "VEIN_SERVE_TOKEN", "VEIN_HOME=${std.path.join(bench.base, "home-server")}",
+        bench.vein.clone(), "serve", "--bind", "127.0.0.1:0", "--dir", std.path.join(bench.base, "served"),
+    ]
+    let cold: Vec<(str, str, Paired)> = []
+    {
+        let pid = start_helper(server.view_of(), bench.base, server_log)?
+        defer stop_child(pid)
+        let url = served_url(await_text(server_log, pid, "http://", 1)?)?
+        let file_remote = "file://${std.path.join(bench.base, "file-remote")}"
+        cold = measure_cold(bench, warm_home, file_remote, url, mut problems)?
+    }
+    let edited = measure_edits(bench, warm_home, mut problems)?
+    let warming: Vec<u64> = []
+    let watched = measure_watch(bench, mut warming, mut problems)?
+    let forking = measure_forking(bench, warm_home, mut problems)?
+
+    let plain_cold: Vec<u64> = []
+    for row in cold {
+        for micros in row.2.plain {
+            plain_cold.push(micros)
+        }
+    }
+    say("plain blood build, cold .blood (all partner samples of rows a, b, c and f)\n")
+    print_times("plain", plain_cold.view_of())
+    print_pair("warm hit, output deleted, vs plain warm rebuild (.blood kept)", warm)
+    for i in 0..3 {
+        print_pair(cold[i].0, cold[i].2)
+    }
+    print_pair("d. one-file edit, miss, vs plain incremental build", edited)
+    say("e. one-file edit that vein watch had already built: a hit; the compile ran BEFORE this timer started\n")
+    print_times("VEIN", watched.vein.view_of())
+    print_times("plain", watched.plain.view_of())
+    say("  from saving the edit to the store being warm (watch --poll-ms $WATCH_POLL_MS, includes its compile): ${summary_text(summarize(warming.view_of()))}\n")
+    for i in 3..cold.len() {
+        print_pair(cold[i].0, cold[i].2)
+    }
+    print_pair("fresh edited worktree, VEIN default, vs plain cold build", forking.automatic)
+    print_pair("fresh edited worktree, VEIN_FORK=1", forking.forced)
+    print_pair("fresh edited worktree, VEIN_FORK=0", forking.never)
+    say("forked: ${forking.automatic_forks} of $BENCH_SAMPLES by default, ${forking.forced_forks} of $BENCH_SAMPLES with VEIN_FORK=1, ${forking.never_forks} of $BENCH_SAMPLES with VEIN_FORK=0\n")
+
+    say("\ncomparisons (plain time / VEIN time, medians; row e is left out, VEIN did not compile faster there):\n")
+    print_ratio("warm hit vs plain warm rebuild", warm)
+    for i in 0..3 {
+        print_ratio(cold[i].1, cold[i].2)
+    }
+    print_ratio("d. one-file edit miss vs plain incremental build", edited)
+    for i in 3..cold.len() {
+        print_ratio(cold[i].1, cold[i].2)
+    }
+    print_ratio("fresh edited worktree, default vs plain cold build", forking.automatic)
+    print_ratio("fresh edited worktree, VEIN_FORK=1 vs plain cold build", forking.forced)
+    print_ratio("fresh edited worktree, VEIN_FORK=0 vs plain cold build", forking.never)
+}
+
+priv fn bench_in(base: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { BenchError, std.sys.IoError } {
     let compiler: str = try {
         vein_runtime.Compiler.locate()?.path.clone()
     } catch {
         e => fail setup(e.render()),
     }
-    let bench = Bench { base: std.sys.Fs.resolve(base)?, compiler, vein: own_executable()? }
-    say("vein bench: ${FIXTURE_MODULES + 1} source files, ${FIXTURE_MODULES * FIXTURE_FUNCTIONS_PER_MODULE + 1} functions, $BENCH_SAMPLES samples per scenario\n")
+    let vein: str = try {
+        own_executable()?
+    } catch {
+        SuperviseError.Failed { detail } => fail setup(detail),
+    }
+    let bench = Bench { base: std.sys.Fs.resolve(base)?, compiler, vein }
+    say("vein bench: ${FIXTURE_MODULES + 1} source files, ${FIXTURE_MODULES * FIXTURE_FUNCTIONS_PER_MODULE + 1} functions, $BENCH_SAMPLES samples per row\n")
+    say("paired rows run VEIN and plain back to back and swap which goes first on each round\n")
     say("compiler: ${bench.compiler}\n")
-    say("load average at start: ${load_average()}\n\n")
+    say_load("start")
+    say("\n")
     let problems: Vec<str> = []
     measure(bench, mut problems)?
-    say("\nload average at end: ${load_average()}\n")
+    say("\n")
+    say_load("end")
     if problems.is_empty() {
-        say("checks: every expected hit was a hit with byte-identical output\n")
+        say("checks: every hit and miss had the expected disposition; every hit was byte-identical\n")
         return 0
     }
     for problem in problems {
@@ -316,10 +568,10 @@ priv fn bench_in(base: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.
     1
 }
 
-pub fn run_bench() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub fn run_bench() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     let temp: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
     let base = vein_sys.unique_staging_path(temp, "vein-bench")
-    defer discard(base)
+    defer remove_tree_quietly(base)
     try {
         std.sys.Fs.make_dir_all(base)?
         bench_in(base)?

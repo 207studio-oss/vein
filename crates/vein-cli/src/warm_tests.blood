@@ -1,0 +1,118 @@
+namespace vein_cli
+
+const CHECK_WATCH_COMPILER: str = "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo 'blood 9.9.9'; exit 0; fi\ntools=$(cd \"$(dirname \"$0\")\" && pwd)\necho run >> \"$$tools/runs\"\nif grep -q BROKEN src/main.blood; then echo 'error: broken' >&2; exit 7; fi\nif [ \"$$1\" = build ]; then echo built > tiny; echo 'ok: built tiny.main -> tiny'; else echo 'ok: check'; fi\n"
+
+const CHECK_SOURCE: str = "namespace tiny\n\npub fn main() -> u8 { 0 }\n"
+
+priv struct WarmFixture {
+    dir: str
+    ws: str
+    home: str
+    patch: std.sys.EnvPatch
+}
+
+priv fn check_executable(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 0o755)?
+}
+
+priv fn check_warm_fixture(root: str) -> WarmFixture needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = std.sys.Fs.resolve(root)?
+    let tools = std.path.join(dir, "tools")
+    let ws = std.path.join(dir, "ws")
+    std.sys.Fs.make_dir_all(std.path.join(tools, "developer"))?
+    std.sys.Fs.make_dir_all(std.path.join(ws, "src"))?
+    let compiler = std.path.join(tools, "fake-blood")
+    std.sys.write_text(compiler, CHECK_WATCH_COMPILER)?
+    check_executable(compiler)?
+    std.sys.write_text(std.path.join(ws, "package.blood"), "Package {\n    name: \"tiny\"\n    entry: \"tiny.main\"\n}\n")?
+    std.sys.write_text(std.path.join(ws, "src/main.blood"), CHECK_SOURCE)?
+    let patch = std.sys.EnvPatch.new()
+        .set("VEIN_BLOOD_BIN", compiler)?
+        .set("VEIN_FORK", "0")?
+        .set("VEIN_REMOTE_URL", "")?
+        .set("DEVELOPER_DIR", std.path.join(tools, "developer"))?
+    WarmFixture { dir: dir.clone(), ws: ws.clone(), home: std.path.join(dir, "home"), patch }
+}
+
+priv fn check_prime(on: WarmFixture, home: str) -> Report needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    provide { std.sys.Env.Overlay(on.patch.clone()) } { prime_report(home) }
+}
+
+test "vein_cli toolchain prime saves the summary and reuses it the second time" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-prime")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_warm_fixture(t.path())?
+        std.sys.Clock.sleep(std.time.millis(300))
+        let first = check_prime(on, on.home)
+        assert first.code == 0
+        assert first.lines[0].starts_with("toolchain: ")
+        assert first.lines[0].len() == "toolchain: ".len() + 64
+        assert first.lines[1].contains(", saved: yes")
+        assert !first.lines[1].contains("re-hashed: 0,")
+        assert first.lines[2].starts_with("time: ")
+        let second = check_prime(on, on.home)
+        assert second.code == 0
+        assert second.lines[0] == first.lines[0]
+        assert second.lines[1].contains("re-hashed: 0, saved: yes")
+    }
+}
+
+test "vein_cli toolchain prime fails with a reason when it cannot save" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-prime-bad")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_warm_fixture(t.path())?
+        let file = std.path.join(on.dir, "file")
+        std.sys.write_text(file, "not a directory")?
+        let report = check_prime(on, file)
+        assert report.code == 1
+        assert report.text().starts_with("not saved: ")
+    }
+}
+
+priv fn check_cycles(on: WarmFixture, command: str, cycles: u64, emit: vein_runtime.WatchReport -> ()) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    provide { std.sys.Env.Overlay(on.patch.clone()) } {
+        let args = command.split(" ")
+        watch_cycles(args.view_of(), on.ws, on.home, 30, cycles, emit)
+    }
+}
+
+priv fn check_rewrite(on: WarmFixture, text: str) needs { std.sys.Fs } {
+    let _: Result<(), std.sys.IoError> = try std.sys.write_text(std.path.join(on.ws, "src/main.blood"), text)
+}
+
+test "vein_cli watch reports one line per settled edit and goes on after a failed compile" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-watch")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_warm_fixture(t.path())?
+        let lines: Vec<str> = []
+        let code = check_cycles(on, "build", 120) { seen =>
+            lines.push(watch_line(seen))
+            if lines.len() == 1 { check_rewrite(on, "namespace tiny\n\nBROKEN\n") }
+            if lines.len() == 2 { check_rewrite(on, "namespace tiny\n\npub fn main() -> u8 { 1 }\n") }
+        }
+        assert code == 0
+        assert lines.len() == 3
+        assert lines[0].starts_with("vein watch: cycle ") && lines[0].contains(": miss, exit 0, ") && lines[0].ends_with(" ms")
+        assert lines[1].contains(": miss, exit 7, ")
+        assert lines[2].contains(": miss, exit 0, ")
+        assert std.sys.Fs.read_text(std.path.join(on.ws, "tiny"))? == "built\n"
+        assert std.sys.Fs.read_text(std.path.join(on.dir, "tools/runs"))? == "run\nrun\nrun\n"
+    }
+}
+
+test "vein_cli watch refuses arguments that cannot be cached without running them" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-watch-no")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_warm_fixture(t.path())?
+        let lines: Vec<str> = []
+        assert check_cycles(on, "fmt", 5) { seen => lines.push(watch_line(seen)) } == 1
+        assert lines.is_empty()
+        assert !std.sys.Fs.exists(std.path.join(on.dir, "tools/runs"))?
+    }
+}

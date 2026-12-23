@@ -22,7 +22,12 @@ priv fn check_shape(args: [str]) -> str {
                 "serve ${bind.host} ${bind.port} dir=$at token=$secret"
             }
             .Blood { args } => "blood ${std.text.join(args, "|")}",
-            .Bench => "bench",
+            .Prime => "toolchain prime",
+            .Watch { poll_ms, args, supervised } => {
+                let mode: str = if supervised { " supervised" } else { "" }
+                "watch poll=$poll_ms$mode ${std.text.join(args, "|")}"
+            }
+            .Bench { supervised } => if supervised { "bench supervised" } else { "bench" },
         }
     } catch {
         e => "error: ${e.render()}",
@@ -127,4 +132,41 @@ test "vein_cli prefers the serve flag over VEIN_SERVE_TOKEN" {
 
 test "vein_cli help warns that the token flag is visible in ps" {
     assert USAGE.contains("--token is visible in ps; VEIN_SERVE_TOKEN is safer")
+}
+
+test "vein_cli parses toolchain prime and refuses any other toolchain form" {
+    assert check_line("toolchain prime") == "toolchain prime"
+    assert check_line("toolchain --help") == "help"
+    assert check_line("toolchain prime -h") == "help"
+    for line in ["toolchain", "toolchain list", "toolchain prime now", "toolchain --force"] {
+        assert check_line(line) == "error: usage: vein toolchain prime (see vein --help)"
+    }
+}
+
+test "vein_cli parses watch and keeps the build arguments verbatim" {
+    assert check_line("watch -- build fx.main -o app") == "watch poll=200 build|fx.main|-o|app"
+    assert check_line("watch --poll-ms 50 -- check") == "watch poll=50 check"
+    assert check_line("watch --poll-ms=60000 -- test --poll-ms 1 -- -h") == "watch poll=60000 test|--poll-ms|1|--|-h"
+    assert check_line("watch --supervised --poll-ms 9 -- check") == "watch poll=9 supervised check"
+    assert check_line("watch --help") == "help"
+    assert check_line("bench --supervised") == "bench supervised"
+}
+
+test "vein_cli watch usage errors name what is wrong" {
+    let usage = "error: usage: vein watch [--poll-ms N] -- <blood args...>"
+    assert check_line("watch") == usage
+    assert check_line("watch --") == usage
+    assert check_line("watch --poll-ms 5") == usage
+    assert check_line("watch build") == "error: unexpected argument for watch (see vein --help)"
+    assert check_line("watch --fast -- build") == "error: unknown flag '--fast' for watch (see vein --help)"
+    assert check_line("watch --poll-ms") == "error: --poll-ms needs a value"
+    for bad in ["0", "60001", "-5", "1.5", "soon", "99999999999999999999"] {
+        assert check_line("watch --poll-ms $bad -- check") == "error: bad --poll-ms '$bad', expected 1 to 60000"
+    }
+}
+
+test "vein_cli help describes the new commands and the log line" {
+    for text in ["toolchain prime", "watch [--poll-ms N] -- <blood args...>", "runs the build in the workspace", "writes the -o file", "uses CPU after each edit", "toolchain=", "inputs=", "admit=", "compile=", "publish="] {
+        assert USAGE.contains(text)
+    }
 }

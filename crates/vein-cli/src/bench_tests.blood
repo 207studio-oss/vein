@@ -40,3 +40,43 @@ test "vein_cli bench fixture has distinct modules and a one-line edit" {
     assert main_source().contains("fx.m39.total(24)")
     assert before.split("pub fn ").len() == FIXTURE_FUNCTIONS_PER_MODULE + 1
 }
+
+test "vein_cli bench reads timings from the current log line, forked and not" {
+    let plain = "vein: miss total=912ms toolchain=301ms inputs=4ms admit=0ms compile=870ms publish=12ms hydrate=1ms snapshot=2ms overlap=295ms exit=0\n"
+    assert disposition_of(plain) == "miss"
+    assert !forked_in(plain)
+    assert logged_ms(plain, "overlap") == .Some(295)
+    assert logged_ms(plain, "toolchain") == .Some(301)
+    assert logged_ms(plain, "total") == .Some(912)
+    let forked = "vein: miss forked total=40ms toolchain=1ms inputs=2ms admit=0ms compile=30ms publish=3ms hydrate=4ms snapshot=1ms overlap=0ms exit=0 (note overlap=9ms)\n"
+    assert disposition_of(forked) == "miss"
+    assert forked_in(forked)
+    assert logged_ms(forked, "overlap") == .Some(0)
+    let pulled = "noise overlap=7ms\nvein: remote-hit total=5ms toolchain=2ms inputs=1ms admit=0ms compile=0ms publish=0ms hydrate=0ms snapshot=0ms overlap=0ms exit=0\n"
+    assert disposition_of(pulled) == "remote-hit"
+    assert logged_ms(pulled, "overlap") == .Some(0)
+    assert logged_ms(pulled, "absent") == .None
+    assert logged_ms("vein: warning: overlap=3ms\n", "overlap") == .None
+}
+
+test "vein_cli bench pairs samples by round and takes the median difference" {
+    assert !vein_goes_first(0)
+    assert vein_goes_first(1)
+    assert !vein_goes_first(2)
+    assert median_difference([110u64, 900, 130], [100u64, 100, 100]) == 30
+    assert median_difference([100u64, 200], [130u64, 210]) == -20
+    assert median_difference([10u64, 1_000, 2_000], [1_000u64, 2_000, 10]) == -990
+    assert median_difference([5u64, 7], [1u64]) == 4
+    let none: Vec<u64> = []
+    assert median_difference(none.view_of(), none.view_of()) == 0
+    assert difference_text(12_345) == "+12.3 ms"
+    assert difference_text(-12_345) == "-12.3 ms"
+}
+
+test "vein_cli bench warns only when the load is above the cpu count" {
+    assert load_exceeds("{ 10.01 2.00 1.00 }", 10)
+    assert load_exceeds("11.50 2.00 1.00 1/300 42", 10)
+    assert !load_exceeds("{ 10.00 40.00 40.00 }", 10)
+    assert !load_exceeds("{ 9.99 2.00 1.00 }", 10)
+    assert !load_exceeds("unavailable", 1)
+}

@@ -2,6 +2,9 @@ namespace vein_cli
 
 pub const DEFAULT_BIND: str = "127.0.0.1:7878"
 pub const DEFAULT_CAP_BYTES: u64 = 21_474_836_480
+pub const DEFAULT_POLL_MS: u64 = 200
+pub const MAX_POLL_MS: u64 = 60_000
+pub const SUPERVISED_FLAG: str = "--supervised"
 
 pub const USAGE: str = """
 vein - content-addressed build accelerator for Blood
@@ -20,6 +23,13 @@ commands:
                            run a cache server (default 127.0.0.1:7878,
                            dir $$VEIN_HOME/remote-server, token VEIN_SERVE_TOKEN).
                            --token is visible in ps; VEIN_SERVE_TOKEN is safer
+  toolchain prime          hash the compiler's toolchain now and save the summary,
+                           so that the next build does not have to
+  watch [--poll-ms N] -- <blood args...>
+                           pre-warm the store after each settled edit. This really
+                           runs the build in the workspace: it writes the -o file
+                           and uses CPU after each edit. Ctrl-C stops it.
+                           (default poll: 200 ms)
   bench                    measure cache behaviour on a generated project
   help, --help, -h         show this text
   version, --version, -V   show the version
@@ -27,7 +37,10 @@ commands:
 environment:
   VEIN_HOME                store directory (default ~/.cache/vein)
   VEIN_BLOOD_BIN           compiler to run (default: blood on PATH)
-  VEIN_LOG=1               report hit or miss and timings on stderr
+  VEIN_LOG=1               one line on stderr: hit or miss, total=, toolchain=,
+                           inputs=, admit=, compile=, publish=, hydrate=,
+                           snapshot=, overlap= (above 0: hashed beside the
+                           compile) and exit=
   VEIN_FORK                0 never, 1 always reuse another worktree's .blood;
                            unset: only after compiles of 1.5 s or more
   VEIN_CAP                 default size cap for gc
@@ -52,7 +65,9 @@ pub enum Command {
     Gc { cap: Option<u64>, dry_run: bool }
     Serve { bind: Bind, dir: Option<str>, token: Option<str> }
     Blood { args: Vec<str> }
-    Bench
+    Prime
+    Watch { poll_ms: u64, args: Vec<str>, supervised: bool }
+    Bench { supervised: bool }
 }
 
 pub enum UsageError {
@@ -63,6 +78,9 @@ pub enum UsageError {
     MissingValue { flag: str }
     BadSize { origin: str, detail: str }
     BadBind { value: str }
+    Toolchain
+    NoBuildArguments
+    BadPoll { value: str }
 }
 
 pub fn UsageError.render(e: UsageError) -> str {
@@ -74,6 +92,9 @@ pub fn UsageError.render(e: UsageError) -> str {
         .MissingValue { flag } => "$flag needs a value",
         .BadSize { origin, detail } => "bad size in $origin: $detail",
         .BadBind { value } => "bad --bind address '$value', expected HOST:PORT",
+        .Toolchain => "usage: vein toolchain prime (see vein --help)",
+        .NoBuildArguments => "usage: vein watch [--poll-ms N] -- <blood args...>",
+        .BadPoll { value } => "bad --poll-ms '$value', expected 1 to 60000",
     }
 }
 
@@ -195,6 +216,52 @@ priv fn parse_bare(args: [str], command: str, move parsed: Command) -> Command f
     fail stray(command, args[1])
 }
 
+priv fn parse_toolchain(args: [str]) -> Command fails { UsageError } {
+    if args.len() == 2 && args[1] == "prime" { return .Prime }
+    if args.len() == 2 && asks_help(args[1]) { return .Help }
+    if args.len() == 3 && args[1] == "prime" && asks_help(args[2]) { return .Help }
+    fail UsageError.Toolchain
+}
+
+priv fn parse_poll(text: str) -> u64 fails { UsageError } {
+    let poll_ms = try {
+        std.num.parse_u64(text)?
+    } catch {
+        std.Malformed { .. } => fail UsageError.BadPoll { value: text.clone() },
+        std.Overflow { .. } => fail UsageError.BadPoll { value: text.clone() },
+    }
+    if poll_ms == 0 || poll_ms > MAX_POLL_MS { fail UsageError.BadPoll { value: text.clone() } }
+    poll_ms
+}
+
+priv fn parse_watch(args: [str]) -> Command fails { UsageError } {
+    let poll_ms = DEFAULT_POLL_MS
+    let supervised = false
+    loop (at: u64 = 1) {
+        if at >= args.len() { fail UsageError.NoBuildArguments }
+        let arg: str = args[at].clone()
+        if arg == "--" {
+            if at + 1 >= args.len() { fail UsageError.NoBuildArguments }
+            return .Watch { poll_ms, args: [args[i].clone() for i in at + 1..args.len()], supervised }
+        }
+        if asks_help(arg) { return .Help }
+        if arg == SUPERVISED_FLAG {
+            supervised = true
+            continue(at + 1)
+        }
+        if flag_name(arg) != "--poll-ms" { fail stray("watch", arg) }
+        let taken = take_value(args, at)?
+        poll_ms = parse_poll(taken.value)?
+        continue(taken.next)
+    }
+    fail UsageError.NoBuildArguments
+}
+
+priv fn parse_bench(args: [str]) -> Command fails { UsageError } {
+    if args.len() == 2 && args[1] == SUPERVISED_FLAG { return .Bench { supervised: true } }
+    parse_bare(args, "bench", .Bench { supervised: false })?
+}
+
 pub fn parse(args: [str]) -> Command fails { UsageError } {
     if args.len() == 0 { fail UsageError.NoCommand }
     let name: str = args[0].clone()
@@ -205,7 +272,9 @@ pub fn parse(args: [str]) -> Command fails { UsageError } {
         "status" => parse_bare(args, "status", .Status)?,
         "du" => parse_bare(args, "du", .Du)?,
         "verify" => parse_bare(args, "verify", .Verify)?,
-        "bench" => parse_bare(args, "bench", .Bench)?,
+        "bench" => parse_bench(args)?,
+        "toolchain" => parse_toolchain(args)?,
+        "watch" => parse_watch(args)?,
         "gc" => parse_gc(args)?,
         "serve" => parse_serve(args)?,
         "blood" => .Blood { args: [args[i].clone() for i in 1..args.len()] },
@@ -253,6 +322,18 @@ priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, st
             run_serve(bind, served, serve_token(token, std.sys.Env.var("VEIN_SERVE_TOKEN")))
         }
         .Blood { args } => run_passthrough(args.view_of(), root, "."),
-        .Bench => run_bench(),
+        .Prime => prime_report(root).emit(),
+        .Watch { poll_ms, args, supervised } => {
+            if supervised {
+                run_watch(args.view_of(), ".", root, poll_ms)
+            } else {
+                let again: Vec<str> = ["watch", SUPERVISED_FLAG, "--poll-ms", "$poll_ms", "--"]
+                for arg in args {
+                    again.push(arg.clone())
+                }
+                run_supervised(again.view_of())
+            }
+        }
+        .Bench { supervised } => if supervised { run_bench() } else { run_supervised(["bench", SUPERVISED_FLAG]) },
     }
 }

@@ -1,0 +1,48 @@
+namespace vein_cli
+
+const CHECK_TREE: str = "sleep 60 & echo $$! > \"$$1/grandchild\"; echo \"$$TMPDIR\" > \"$$1/scratch\"; : > \"$$TMPDIR/left-behind\"; echo $$$$ > \"$$1/child\"; wait"
+
+priv fn check_number(path: str) -> u32 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    std.num.parse_u64(std.sys.Fs.read_text(path)?.trim())?.to_u32()
+}
+
+priv fn check_written(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.read_text(path)?.ends_with("\n")
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => false,
+    }
+}
+
+priv fn check_gone(pid: u32) -> bool needs { std.sys.Process, std.sys.Clock } {
+    for _ in 0..500 {
+        if !vein_sys.pid_alive(pid) { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "vein_cli stopping a supervised command kills its whole group and removes its scratch" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-supervise")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let ready = std.path.join(dir, "child")
+        let argv: Vec<str> = ["/bin/sh", "-c", CHECK_TREE, "sh", dir.clone()]
+        let started = std.sys.Clock.now()
+        let code = supervise(argv.view_of()) { => check_written(ready) || std.sys.Clock.now() - started > 20_000_000_000 }?
+        assert code == 0
+        assert check_gone(check_number(ready)?)
+        assert check_gone(check_number(std.path.join(dir, "grandchild"))?)
+        let scratch: str = std.sys.Fs.read_text(std.path.join(dir, "scratch"))?.trim().clone()
+        assert scratch.contains("vein-supervised")
+        assert !std.sys.Fs.exists(scratch)?
+    }
+}
+
+test "vein_cli supervise returns the status of a command that ends by itself" {
+    provide { std.os.Libc, std.sys.Host } {
+        let argv: Vec<str> = ["/bin/sh", "-c", "exit 7"]
+        assert supervise(argv.view_of()) { => false }? == 7
+    }
+}

@@ -1,0 +1,167 @@
+namespace vein_cli
+
+const SUPERVISE_POLL_MS: i64 = 20
+const TERM_GRACE_NS: u64 = 5_000_000_000
+const SIGNAL_EXIT: u64 = 128
+
+pub enum SuperviseError {
+    Failed { detail: str }
+}
+
+priv fn failed(detail: str) -> SuperviseError { SuperviseError.Failed { detail: detail.clone() } }
+
+pub fn own_executable() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { SuperviseError } {
+    try {
+        if std.os.linux() { return std.sys.Fs.resolve("/proc/self/exe")? }
+        let spec = vein_sys.CommandSpec.new("/bin/ps")
+        for arg in ["-o", "comm=", "-p", "${std.sys.Process.pid()}"] {
+            spec.arg(arg)
+        }
+        let out = vein_sys.run_command(spec)?
+        let name = std.text.from_utf8_slice(out.stdout.view_of())?
+        std.sys.Fs.resolve(vein_sys.find_program(name.trim())?)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => fail failed("cannot locate the vein executable"),
+        vein_sys.ProcessError.ProgramNotFound { .. } | vein_sys.ProcessError.BadWorkingDirectory { .. } | vein_sys.ProcessError.BadEnvironment { .. } => fail failed("cannot locate the vein executable"),
+        vein_sys.ProcessError.Spawn { .. } | vein_sys.ProcessError.Io { .. } => fail failed("cannot locate the vein executable"),
+    }
+}
+
+pub fn spawn_child(argv: [str], cwd: str, output: std.sys.Stream, errors: std.sys.Stream, own_group: bool) -> u32 needs { std.sys.Process, std.sys.Env } fails { SuperviseError } {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() {
+        std.sys.arg(mut cmd, argv[i])
+    }
+    cmd.cwd = cwd.clone()
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: output.clone(),
+        stderr: errors.clone(),
+        own_group,
+        reset_sigpipe: true,
+    }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        let pid = child.pid()
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => pid,
+            .Err(refused) => {
+                let std.sys.IoDetachError { child: orphan, error } = move refused
+                std.sys.IoChild.abort(move orphan)
+                fail error
+            },
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail failed("cannot start $path: ${std.sys.IoKind.message(kind)}"),
+    }
+}
+
+priv fn signal(target: str, name: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let spec = vein_sys.CommandSpec.new("/bin/kill")
+    for arg in ["-s", name.clone(), "--", target.clone()] {
+        spec.arg(arg)
+    }
+    let _: Result<vein_sys.ProcessOutput, vein_sys.ProcessError> = try vein_sys.run_command(spec)
+}
+
+pub fn exited(pid: u32) -> bool needs { std.os.Libc } {
+    provide { std.sys.ProcSys } {
+        try {
+            std.sys.peek_child_exit(pid.to_i32())?.is_some()
+        } catch {
+            std.sys.IoError { .. } => true,
+        }
+    }
+}
+
+priv fn reap(pid: u32) -> u8 needs { std.sys.Process } {
+    try {
+        let (status, _) = std.perf.wait4_rusage(pid.to_i32())?
+        match status {
+            .Code { code } => (code.to_u64() % 256).to_u8(),
+            .Signal { number } => ((SIGNAL_EXIT + number.to_u64()) % 256).to_u8(),
+            .Unknown => 1,
+        }
+    } catch {
+        std.os.Errno { .. } => 1,
+    }
+}
+
+priv fn stop(pid: u32, target: str) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    signal(target, "TERM")
+    let started = std.sys.Clock.now()
+    while !exited(pid) && std.sys.Clock.now() - started < TERM_GRACE_NS {
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    signal(target, "KILL")
+    reap(pid)
+}
+
+pub fn stop_child(pid: u32) needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let _ = stop(pid, "$pid")
+}
+
+pub fn supervise(argv: [str], stop_requested: () -> bool) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { SuperviseError, std.sys.IoError } {
+    let temp: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let scratch = vein_sys.unique_staging_path(temp, "vein-supervised")
+    std.sys.Fs.make_dir_all(scratch)?
+    defer remove_tree_quietly(scratch)
+    let command: Vec<str> = ["/usr/bin/env", "TMPDIR=$scratch"]
+    for arg in argv {
+        command.push(arg.clone())
+    }
+    let pid = spawn_child(command.view_of(), ".", .Inherit, .Inherit, true)?
+    while !exited(pid) {
+        if stop_requested() {
+            let _ = stop(pid, "-$pid")
+            return 0
+        }
+        std.sys.Clock.sleep(std.time.millis(SUPERVISE_POLL_MS))
+    }
+    let code = reap(pid)
+    signal("-$pid", "KILL")
+    code
+}
+
+pub fn remove_tree_quietly(path: str) needs { std.sys.Fs } {
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove_tree(path)
+}
+
+priv fn signalled(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    let arrived = try {
+        std.sys.Signals.wait(watcher, .Some(1))?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    arrived.is_some()
+}
+
+priv fn close_quietly(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals } {
+    let _: Result<(), std.sys.IoError> = try std.sys.Signals.close(move watcher)
+}
+
+priv fn supervise_until_signal(leading: [str]) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Signals } fails { SuperviseError, std.sys.IoError } {
+    let argv: Vec<str> = [own_executable()?]
+    for arg in leading {
+        argv.push(arg.clone())
+    }
+    let watcher = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?
+    defer close_quietly(move watcher)
+    let code = supervise(argv.view_of()) { => signalled(watcher) }?
+    code
+}
+
+pub fn run_supervised(leading: [str]) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    try {
+        supervise_until_signal(leading)?
+    } catch {
+        SuperviseError.Failed { detail } => {
+            complain(detail)
+            1
+        }
+        std.sys.IoError { kind, path } => {
+            complain("cannot supervise: ${std.sys.IoKind.message(kind)}: $path")
+            1
+        }
+    }
+}
