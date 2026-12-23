@@ -176,3 +176,136 @@ test "vein_sys run_command refuses to drop an undecodable inherited variable whe
         }
     }
 }
+
+const CHECK_WAIT_FOR: str = "wait_for() { n=0; while [ ! -e \"$$1\" ]; do n=$$((n+1)); [ $$n -gt 500 ] && exit 9; sleep 0.02; done; }; "
+
+priv fn check_in(dir: str, script: str) -> CommandSpec {
+    let spec = CommandSpec.new("/bin/sh")
+    spec.arg("-c")
+    spec.arg("$CHECK_WAIT_FOR$script")
+    spec.cwd = dir.clone()
+    spec
+}
+
+priv fn check_start(spec: CommandSpec) -> RunningCommand needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
+    start_command(spec)?
+}
+
+priv fn check_finish(move cmd: RunningCommand) -> ProcessOutput needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
+    RunningCommand.finish(move cmd)?
+}
+
+priv fn check_leftovers(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.list(dir)?.len()
+}
+
+priv fn check_scratch_env(dir: str) -> std.sys.EnvMap fails { std.sys.IoError, std.Malformed } {
+    let key = std.bytes.Bytes.new()
+    key.push_str("TMPDIR")
+    let value = std.bytes.Bytes.new()
+    value.push_str(dir)
+    std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), [std.sys.EnvEntryBytes { key, value }])?
+}
+
+test "vein_sys start_command returns while the child is still running" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-split")?
+        defer std.test.TempDir.close_quiet(move t)
+        let running = check_start(check_in(t.path(), "wait_for go; cat go"))?
+        let alive = pid_alive(RunningCommand.pid(running))
+        let released = try atomic_write(std.path.join(t.path(), "go"), std.bytes.of_str("released").view_of())
+        assert alive
+        assert released.is_ok()
+        let out = check_finish(move running)?
+        assert out.exit_code == 0
+        assert check_text(out.stdout)? == "released"
+    }
+}
+
+test "vein_sys two started commands run at the same time" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-pair")?
+        defer std.test.TempDir.close_quiet(move t)
+        let first = check_start(check_in(t.path(), ": > a; wait_for b; printf first"))?
+        match (try check_start(check_in(t.path(), ": > b; wait_for a; printf second"))) {
+            .Ok(second) => {
+                let one = try check_finish(move first)
+                let two = check_finish(move second)?
+                match move one {
+                    .Ok(done) => {
+                        assert done.exit_code == 0 && two.exit_code == 0
+                        assert check_text(done.stdout)? == "first"
+                        assert check_text(two.stdout)? == "second"
+                    },
+                    .Err(_) => { assert false },
+                }
+            },
+            .Err(_) => {
+                RunningCommand.discard(move first)
+                assert false
+            },
+        }
+    }
+}
+
+test "vein_sys finish reports output, exit status, signal, peak memory and run time" {
+    provide { std.sys.Host } {
+        let exited = check_start(check_shell("sleep 0.2; printf out; printf err >&2; exit 3"))?
+        let out = check_finish(move exited)?
+        assert out.exit_code == 3
+        assert check_text(out.stdout)? == "out"
+        assert check_text(out.stderr)? == "err"
+        assert (out.max_rss_bytes ?? 0) > 0
+        assert out.duration_ms >= 200
+        let killed = check_start(check_shell("kill -TERM $$$$"))?
+        assert check_finish(move killed)?.exit_code == 143
+    }
+}
+
+test "vein_sys discard kills and reaps a running child and removes its scratch directory" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-discard")?
+        defer std.test.TempDir.close_quiet(move t)
+        let map = check_scratch_env(t.path())?
+        provide { std.sys.Env.Fixed(move map) } {
+            let spec = CommandSpec.new("/bin/sleep")
+            spec.arg("60")
+            let running = check_start(spec)?
+            let pid = RunningCommand.pid(running)
+            let before = (try check_leftovers(t.path())).ok()
+            let alive = pid_alive(pid)
+            RunningCommand.discard(move running)
+            assert (before ?? 0) == 1
+            assert alive
+            assert !pid_alive(pid)
+            assert check_leftovers(t.path())? == 0
+        }
+    }
+}
+
+test "vein_sys a failed spawn or output read leaves no scratch directory and no child" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-failed")?
+        defer std.test.TempDir.close_quiet(move t)
+        let scratch = std.path.join(t.path(), "scratch")
+        std.sys.Fs.make_dir_all(scratch)?
+        let source = std.path.join(t.path(), "source")
+        let broken = std.path.join(t.path(), "broken")
+        atomic_write(source, std.bytes.of_str("#!/no/such/interpreter\n").view_of())?
+        atomic_install_file(source, broken, true)?
+        let map = check_scratch_env(scratch)?
+        provide { std.sys.Env.Fixed(move map) } {
+            assert check_refusal(CommandSpec.new(broken)) == "spawn"
+            assert check_leftovers(scratch)? == 0
+
+            let bad_env = check_shell("true")
+            bad_env.env("A=B", "x")
+            assert check_refusal(bad_env) == "env"
+            assert check_leftovers(scratch)? == 0
+
+            let vanishing = check_in(scratch, "rm .vein-run*/stdout")
+            assert check_refusal(vanishing) == "io"
+            assert check_leftovers(scratch)? == 0
+        }
+    }
+}

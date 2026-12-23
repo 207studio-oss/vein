@@ -28,7 +28,7 @@ priv fn memory_line(snapshot: vein_sys.MemorySnapshot) -> str {
     "memory: ${vein_core.format_bytes(snapshot.available_bytes)} available of ${vein_core.format_bytes(snapshot.total_bytes)}, swap ${vein_core.format_bytes(snapshot.swap_used_bytes)}, pressure $pressure$note"
 }
 
-priv fn host_into(mut report: Report) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+priv fn host_into(mut report: Report) needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Env } {
     let profile = vein_sys.host_profile()
     report.line("host: ${vein_sys.target_triple_for(profile.os, profile.arch)}, ${profile.cpu_count} cpus")
     report.line(memory_line(vein_sys.memory_snapshot()))
@@ -151,7 +151,7 @@ priv fn remote_into(mut report: Report) needs { std.sys.Env, std.sys.Fs, std.sys
     }
 }
 
-pub fn run_doctor(root: str) -> Report needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+pub fn run_doctor(root: str) -> Report needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let report = Report.new()
     host_into(mut report)
     compiler_into(mut report)

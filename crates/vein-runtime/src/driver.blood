@@ -516,7 +516,7 @@ priv fn rss_key(prepared: Prepared) -> vein_core.RssKey {
     vein_core.RssKey { unit: prepared.unit, phase: .Back, warmth: .Cold }
 }
 
-priv fn run_admitted(store: CasStore, prepared: Prepared, spec: vein_sys.CommandSpec) -> vein_sys.ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { vein_sys.ProcessError } {
+priv fn run_admitted(store: CasStore, prepared: Prepared, spec: vein_sys.CommandSpec) -> vein_sys.ProcessOutput needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { vein_sys.ProcessError } {
     let request = vein_core.AdmissionRequest {
         unit: prepared.unit,
         family: prepared.checkout.cwd_rel.clone(),
@@ -543,7 +543,7 @@ priv fn release_admission(move admitted: Option<LeaseGuard>) needs { std.sys.Fs 
     }
 }
 
-priv fn execute_miss(store: CasStore, prepared: Prepared, compiler: Compiler, args: [str], cwd: str, mut remote: Remote) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
+priv fn execute_miss(store: CasStore, prepared: Prepared, compiler: Compiler, args: [str], cwd: str, mut remote: Remote) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
     let before = try {
         let found = trace_inputs(store.digest_cache(), prepared.checkout.root, exclusions_for(prepared))?
         Option.Some(found)
@@ -605,7 +605,7 @@ priv fn followed(flight: Option<Flight>) -> bool {
     }
 }
 
-priv fn serve_or_execute(store: CasStore, prepared: Prepared, compiler: Compiler, args: [str], cwd: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
+priv fn serve_or_execute(store: CasStore, prepared: Prepared, compiler: Compiler, args: [str], cwd: str) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
     if lookup(store, prepared) is .Some(found) { return replayed_outcome(found, .Hit) }
     let flight = join_or_none(store, prepared.probe)
     let waited = followed(flight)
@@ -627,7 +627,7 @@ priv fn release_lease(move lease: Option<StoreLease>) needs { std.sys.Fs } {
     }
 }
 
-priv fn dispatch(args: [str], cwd: str, store: CasStore, compiler: Compiler) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
+priv fn dispatch(args: [str], cwd: str, store: CasStore, compiler: Compiler) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
     let invocation = match classify(args) {
         .Bypass(why) => return bypass(compiler, args, cwd, why)?,
         .Cacheable(found) => found,
@@ -660,7 +660,7 @@ pub fn run_uncached(args: [str], cwd: str) -> RunOutcome needs { std.sys.Process
     bypass(Compiler.locate()?, args, cwd, "uncached on request")?
 }
 
-pub fn run_blood(args: [str], cwd: str, store: CasStore) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { DriverError } {
+pub fn run_blood(args: [str], cwd: str, store: CasStore) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { DriverError } {
     let started = std.sys.Clock.now()
     let compiler = Compiler.locate()?
     let outcome = dispatch(args, cwd, store, compiler)?

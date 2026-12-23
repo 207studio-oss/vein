@@ -210,7 +210,7 @@ pub fn live_host_budget(cpu_slots: u64) -> vein_core.Budget needs { std.sys.Proc
     budget_from(vein_sys.memory_snapshot(), cpu_slots, configured_limit())
 }
 
-pub fn host_cpu_slots() -> u64 needs { std.sys.Process } {
+pub fn host_cpu_slots() -> u64 needs { std.os.Libc, std.sys.Process, std.sys.Env } {
     vein_sys.host_profile().cpu_count
 }
 

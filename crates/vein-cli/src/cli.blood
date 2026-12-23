@@ -216,7 +216,7 @@ pub fn parse(args: [str]) -> Command fails { UsageError } {
     }
 }
 
-pub fn run(args: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } {
+pub fn run(args: [str]) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } {
     try {
         execute(parse(args)?)?
     } catch {
@@ -232,7 +232,7 @@ pub fn run(args: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, 
     }
 }
 
-priv fn execute(command: Command) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } fails { UsageError } {
+priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } fails { UsageError } {
     let root = vein_runtime.default_store_root()
     match command {
         .Help => {

@@ -26,14 +26,14 @@ priv fn check_fixture(ws: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     check_write(std.path.join(ws, "src/main.blood"), FIXTURE_MAIN)?
 }
 
-priv fn check_run_forking(store: CasStore, ws: str, command: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
+priv fn check_run_forking(store: CasStore, ws: str, command: str) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
     let args = command.split(" ")
     let outcome = run_blood(args.view_of(), ws, store)?
     std.sys.Stdio.eprintln("$command: ${log_line(outcome)} lookup")
     outcome
 }
 
-priv fn check_run(store: CasStore, ws: str, command: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed } {
+priv fn check_run(store: CasStore, ws: str, command: str) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed } {
     let patch = std.sys.EnvPatch.new().set("VEIN_FORK", "0")?
     provide { std.sys.Env.Overlay(patch) } { check_run_forking(store, ws, command)? }
 }
@@ -58,7 +58,7 @@ priv fn check_runs_binary(path: str) -> i32 needs { std.sys.Process, std.sys.Env
 }
 
 test "vein_runtime driver replays a build byte for byte and from a second worktree" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
@@ -91,7 +91,7 @@ test "vein_runtime driver replays a build byte for byte and from a second worktr
 }
 
 test "vein_runtime driver misses on edits, additions and new compiler variables" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver-miss")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
@@ -111,7 +111,7 @@ test "vein_runtime driver misses on edits, additions and new compiler variables"
 }
 
 test "vein_runtime driver misses when lint configuration appears in or above the workspace" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver-config")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
@@ -128,7 +128,7 @@ test "vein_runtime driver misses when lint configuration appears in or above the
 }
 
 test "vein_runtime driver never caches a compile error and bypasses unsafe requests" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver-error")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
@@ -150,7 +150,7 @@ test "vein_runtime driver never caches a compile error and bypasses unsafe reque
 }
 
 test "vein_runtime driver treats a corrupted blob as a miss and rebuilds correctly" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver-corrupt")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
@@ -171,18 +171,18 @@ test "vein_runtime driver treats a corrupted blob as a miss and rebuilds correct
     }
 }
 
-priv fn check_run_automatic(store: CasStore, ws: str, command: str, compiler: str, fork: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed } {
+priv fn check_run_automatic(store: CasStore, ws: str, command: str, compiler: str, fork: str) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed } {
     let patch = std.sys.EnvPatch.new().set("VEIN_BLOOD_BIN", compiler)?.set("VEIN_FORK", fork)?
     provide { std.sys.Env.Overlay(patch) } { check_run_forking(store, ws, command)? }
 }
 
-priv fn check_run_with_policy(store: CasStore, ws: str, command: str, fork: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed } {
+priv fn check_run_with_policy(store: CasStore, ws: str, command: str, fork: str) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed } {
     let patch = std.sys.EnvPatch.new().set("VEIN_FORK", fork)?
     provide { std.sys.Env.Overlay(patch) } { check_run_forking(store, ws, command)? }
 }
 
 test "vein_runtime driver replays a pure suite from its second run and in a second worktree" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver-pure")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
@@ -206,7 +206,7 @@ test "vein_runtime driver replays a pure suite from its second run and in a seco
 }
 
 test "vein_runtime driver never replays a suite whose test reads outside the workspace" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver-mixed")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
@@ -230,7 +230,7 @@ test "vein_runtime driver never replays a suite whose test reads outside the wor
 }
 
 test "vein_runtime driver replays the first run of a worktree hydrated with verdicts" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver-reuse")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
@@ -258,7 +258,7 @@ priv fn check_project(ws: str, marker: str) needs { std.sys.Fs } fails { std.sys
 }
 
 test "vein_runtime driver snapshots automatically only after an expensive compile" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver-policy")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
@@ -298,13 +298,13 @@ test "vein_runtime driver snapshots automatically only after an expensive compil
     }
 }
 
-priv fn check_run_with_remote(store: CasStore, ws: str, url: str, write: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed } {
+priv fn check_run_with_remote(store: CasStore, ws: str, url: str, write: str) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed } {
     let patch = std.sys.EnvPatch.new().set("VEIN_REMOTE_URL", url)?.set("VEIN_REMOTE_WRITE", write)?
     provide { std.sys.Env.Overlay(patch) } { check_run(store, ws, "build")? }
 }
 
 test "vein_runtime driver serves a second machine from a file remote and ignores a broken one" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver-remote")?
         defer std.test.TempDir.close_quiet(move t)
         let url = "file://${std.path.join(t.path(), "shared")}"
@@ -362,7 +362,7 @@ priv fn check_only_entry(dir: str) -> str needs { std.sys.Fs } fails { std.sys.I
 }
 
 test "vein_runtime driver waits on another process building the same probe and replays its result" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver-coalesce")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
@@ -427,7 +427,7 @@ priv fn digest_from_name(name: str) -> vein_core.Digest {
 }
 
 test "vein_runtime driver refuses a generation that writes somewhere the build would not" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver-hostile")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
@@ -444,7 +444,7 @@ test "vein_runtime driver refuses a generation that writes somewhere the build w
 }
 
 test "vein_runtime driver bypasses an operand outside the workspace" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-driver-outside")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?

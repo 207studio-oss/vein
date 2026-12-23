@@ -1,5 +1,6 @@
 Package {
     name: "vein_cli"
+    ffi: Ffi {}
     entry: "vein_cli.main"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

@@ -124,13 +124,13 @@ priv fn check_runs(dir: str) -> u64 needs { std.sys.Fs } {
     }
 }
 
-priv fn check_passthrough(compiler: str, root: str, cwd: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { std.Malformed } {
+priv fn check_passthrough(compiler: str, root: str, cwd: str) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { std.Malformed } {
     let patch = std.sys.EnvPatch.new().set("VEIN_BLOOD_BIN", compiler)?
     provide { std.sys.Env.Overlay(patch) } { run_passthrough(["check"], root, cwd) }
 }
 
 test "vein_cli blood runs the compiler exactly once and returns its status" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-cli-once")?
         defer std.test.TempDir.close_quiet(move t)
         let dir = std.sys.Fs.resolve(t.path())?
@@ -146,7 +146,7 @@ test "vein_cli blood runs the compiler exactly once and returns its status" {
     }
 }
 
-priv fn check_doctor(compiler: str, root: str, url: str) -> Report needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { std.Malformed } {
+priv fn check_doctor(compiler: str, root: str, url: str) -> Report needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { std.Malformed } {
     let patch = std.sys.EnvPatch.new()
         .set("VEIN_BLOOD_BIN", compiler)?
         .set("VEIN_REMOTE_URL", url)?
@@ -155,7 +155,7 @@ priv fn check_doctor(compiler: str, root: str, url: str) -> Report needs { std.s
 }
 
 test "vein_cli doctor warns on an unreachable remote without printing the token" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-cli-doctor")?
         defer std.test.TempDir.close_quiet(move t)
         let dir = std.sys.Fs.resolve(t.path())?
@@ -172,7 +172,7 @@ test "vein_cli doctor warns on an unreachable remote without printing the token"
 }
 
 test "vein_cli doctor fails when the compiler or the store is unusable" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-cli-doctor-bad")?
         defer std.test.TempDir.close_quiet(move t)
         let dir = std.sys.Fs.resolve(t.path())?

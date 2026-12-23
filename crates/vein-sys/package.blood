@@ -1,3 +1,4 @@
 Package {
     name: "vein_sys"
+    ffi: Ffi {}
 }

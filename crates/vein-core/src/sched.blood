@@ -117,13 +117,23 @@ pub enum AdmissionDecision {
     Wait(WaitReason),
 }
 
+@derive(Copy, Eq, Show)
+pub enum SoloAdmission {
+    AdmittedSizeUnclassified,
+    Contended,
+}
+
+pub fn admit_solo(active: [Lease]) -> SoloAdmission {
+    if active.len() == 0 { .AdmittedSizeUnclassified } else { .Contended }
+}
+
 priv fn demanded_slots(slots: u64) -> u64 {
     if slots == 0 { 1 } else { slots }
 }
 
 pub fn evaluate_admission(budget: Budget, active: [Lease], request: AdmissionRequest) -> AdmissionDecision {
     let limit = budget.effective_limit()
-    if active.len() == 0 {
+    if admit_solo(active) == .AdmittedSizeUnclassified {
         return if request.predicted_bytes > limit { .AdmitOversizedSolo } else { .Admit }
     }
     if budget.is_squeezed() { return .Wait(.PressureSqueeze) }

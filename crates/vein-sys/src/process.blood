@@ -242,32 +242,29 @@ priv fn exit_code_of(status: std.sys.Exit) -> i32 fails { ProcessError } {
     }
 }
 
-priv fn supervise(spec: CommandSpec, program: str, scratch: str) -> ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
-    let out_path = std.path.join(scratch, "stdout")
-    let err_path = std.path.join(scratch, "stderr")
-    let started = std.sys.Clock.now()
-    let pid = start_child(spec, program, out_path, err_path)?
-    let (status, usage) = try {
-        std.perf.wait4_rusage(pid.to_i32())?
-    } catch {
-        std.os.Errno { code } => fail ProcessError.Io { detail: "wait4 failed with errno $code" },
-    }
-    let duration_ms = (std.sys.Clock.now() - started) / NS_PER_MS
-    let exit_code = exit_code_of(status)?
-    try {
-        ProcessOutput {
-            exit_code,
-            stdout: std.sys.Fs.read(out_path)?,
-            stderr: std.sys.Fs.read(err_path)?,
-            duration_ms,
-            max_rss_bytes: usage.peak_rss_bytes,
-        }
-    } catch {
-        e => fail io_failure(e),
-    }
+pub linear struct RunningCommand {
+    priv pid: u32
+    priv scratch: str
+    priv started_ns: u64
 }
 
-pub fn run_command(spec: CommandSpec) -> ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
+pub fn RunningCommand.pid(cmd: RunningCommand) -> u32 {
+    cmd.pid
+}
+
+pub fn RunningCommand.started_ns(cmd: RunningCommand) -> u64 {
+    cmd.started_ns
+}
+
+priv fn stdout_path(scratch: str) -> str {
+    std.path.join(scratch, "stdout")
+}
+
+priv fn stderr_path(scratch: str) -> str {
+    std.path.join(scratch, "stderr")
+}
+
+pub fn start_command(spec: CommandSpec) -> RunningCommand needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
     if !spec.cwd.is_empty() {
         let usable = try {
             std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(spec.cwd))?.kind is .Dir
@@ -286,8 +283,49 @@ pub fn run_command(spec: CommandSpec) -> ProcessOutput needs { std.sys.Process, 
     } catch {
         e => fail io_failure(e),
     }
+    errdefer remove_scratch(scratch)
+    let started_ns = std.sys.Clock.now()
+    let pid = start_child(spec, program, stdout_path(scratch), stderr_path(scratch))?
+    RunningCommand { pid, scratch: scratch.clone(), started_ns }
+}
+
+pub fn RunningCommand.finish(move cmd: RunningCommand) -> ProcessOutput needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
+    let RunningCommand { pid, scratch, started_ns } = move cmd
     defer remove_scratch(scratch)
-    supervise(spec, program, scratch)?
+    let (status, usage) = try {
+        std.perf.wait4_rusage(pid.to_i32())?
+    } catch {
+        std.os.Errno { code } => fail ProcessError.Io { detail: "wait4 failed with errno $code" },
+    }
+    let duration_ms = (std.sys.Clock.now() - started_ns) / NS_PER_MS
+    let exit_code = exit_code_of(status)?
+    try {
+        ProcessOutput {
+            exit_code,
+            stdout: std.sys.Fs.read(stdout_path(scratch))?,
+            stderr: std.sys.Fs.read(stderr_path(scratch))?,
+            duration_ms,
+            max_rss_bytes: usage.peak_rss_bytes,
+        }
+    } catch {
+        e => fail io_failure(e),
+    }
+}
+
+pub fn RunningCommand.discard(move cmd: RunningCommand) needs { std.sys.Process, std.sys.Fs } {
+    let RunningCommand { pid, scratch, started_ns: _ } = move cmd
+    kill_and_reap(pid)
+    remove_scratch(scratch)
+}
+
+priv fn kill_and_reap(pid: u32) needs { std.sys.Process } {
+    let _: Result<(), std.os.Errno> = try std.sys.Process.kill(pid.to_u64(), std.sys.SIGKILL)
+    let _: Result<(std.sys.Exit, std.perf.RusageDelta), std.os.Errno> = try std.perf.wait4_rusage(pid.to_i32())
+}
+
+pub fn run_command(spec: CommandSpec) -> ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
+    let running = start_command(spec)?
+    RunningCommand.finish(move running)?
 }
 
 priv fn remove_scratch(path: str) needs { std.sys.Fs } {

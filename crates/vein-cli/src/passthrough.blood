@@ -23,7 +23,7 @@ priv fn relay(outcome: vein_runtime.RunOutcome) -> u8 needs { std.sys.Stdio } {
     exit_byte(outcome.exit_code)
 }
 
-pub fn run_passthrough(args: [str], root: str, cwd: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+pub fn run_passthrough(args: [str], root: str, cwd: str) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     try {
         let outcome = match open_or_warn(root) {
             .Some(store) => vein_runtime.run_blood(args, cwd, store)?,

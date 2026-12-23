@@ -212,3 +212,59 @@ test "dirty counts bucket monotonically" {
     assert Warmth.warm(32) == .Warm { dirty_bucket: 3 }
     assert Warmth.warm(33) == .Warm { dirty_bucket: 4 }
 }
+
+test "without leases every budget admits, split only at the effective limit" {
+    let active: Vec<Lease> = []
+    assert admit_solo(active) == .AdmittedSizeUnclassified
+    let pressures: [MemoryPressure; 3] = [.Normal, .Warn, .Critical]
+    let availables: [u64; 4] = [0, 1, gib(10), std.u64.MAX]
+    let limits: [Option<u64>; 4] = [.None, .Some(0), .Some(gib(8)), .Some(std.u64.MAX)]
+    let slot_counts: [u64; 3] = [0, 1, 8]
+    let swaps: [u64; 2] = [0, gib(6)]
+    let oversized: u64 = 0
+    let fitting: u64 = 0
+    let squeezed: u64 = 0
+    for pressure in pressures {
+        for available in availables {
+            for limit_bytes in limits {
+                for cpu_slots in slot_counts {
+                    for swap_used in swaps {
+                        let b = budget(pressure)
+                        b.available_bytes = available
+                        b.limit_bytes = limit_bytes
+                        b.cpu_slots = cpu_slots
+                        b.swap_used_bytes = swap_used
+                        if b.is_squeezed() { squeezed += 1 }
+                        let limit = b.effective_limit()
+                        let above = if limit < std.u64.MAX { limit + 1 } else { limit }
+                        let sizes: [u64; 5] = [0, limit, above, gib(64), std.u64.MAX]
+                        for bytes in sizes {
+                            let req = request("b", "y", bytes)
+                            req.cpu_slots = std.u64.MAX
+                            let decision = evaluate_admission(b, active, req)
+                            if bytes > limit {
+                                assert decision == .AdmitOversizedSolo
+                                oversized += 1
+                            } else {
+                                assert decision == .Admit
+                                fitting += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert squeezed > 0
+    assert oversized > 0
+    assert fitting > 0
+}
+
+test "any live lease makes the request contended" {
+    let one: Vec<Lease> = [lease("a", "x", 0)]
+    assert admit_solo(one) == .Contended
+    let same_unit: Vec<Lease> = [lease("b", "y", gib(64))]
+    assert admit_solo(same_unit) == .Contended
+    let several: Vec<Lease> = [lease("a", "x", gib(1)), lease("c", "y", std.u64.MAX)]
+    assert admit_solo(several) == .Contended
+}
