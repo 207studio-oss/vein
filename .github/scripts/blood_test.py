@@ -34,7 +34,12 @@ def main():
         if choice.get("cached") or observation.get("stop") == "Complete":
             continue
         failed.append(choice["name"])
-        print(f"FAILED {choice['name']}\n{observation.get('detail', '').rstrip()}\n")
+        print(f"FAILED {choice['name']}\n{observation.get('detail', '').rstrip()}")
+        for stream in ("stdout", "stderr"):
+            captured = (observation.get(stream) or "").strip()
+            if captured:
+                print(f"--- {stream} (last 4000 bytes)\n{captured[-4000:]}")
+        print()
 
     print(f"picked={report.get('picked')} executed={report.get('executed')} cached={report.get('cached')} passed={report.get('passed')} failed={report.get('failed')} refused={report.get('refused')}")
     unexpected = [name for name in failed if name not in HOST_DEPENDENT]
