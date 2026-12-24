@@ -72,6 +72,50 @@ priv fn check_discovery(root: str) needs { std.os.Libc, std.sys.Fs, std.sys.Env,
     check_that(!path_exists(ran), "a program in the working directory ran")?
 }
 
+priv fn check_banner_compiler(path: str, log: str, version: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let banner = "if [ \"$$BLOOD_TOOLCHAIN\" = local ]; then echo 'blood $version (#9c2154a3, store vintage #c0ae8ad1)'; else echo 'blood 0.0.1 (dispatched)'; fi"
+    check_program(path, "if [ \"$$1\" = --version ]; then echo \"$$PWD $$BLOOD_TOOLCHAIN\" >> '$log'; $banner; exit 0; fi\necho ok")?
+}
+
+priv fn check_probes(log: str) -> Vec<str> needs { std.sys.Fs } {
+    let text: str = try {
+        std.sys.Fs.read_text(log)?
+    } catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+    [line.clone() for line in text.split("\n") if !line.is_empty()]
+}
+
+test "vein_runtime the compiler version comes from the binary, not its directory" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-version")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        let cache = DigestCache.with_window(std.path.join(root, "digest_cache"), 0)
+        let log = std.path.join(root, "probes")
+        let driver = std.path.join(root, "vein/vein-blood-driver")
+        check_banner_compiler(driver, log, "0.0.19")?
+        assert Compiler { path: driver.clone() }.version(cache) == .Some("0.0.19")
+        assert check_probes(log) == ["/ local"]
+        assert Compiler { path: driver.clone() }.version(cache) == .Some("0.0.19")
+        assert check_probes(log).len() == 1
+
+        check_banner_compiler(driver, log, "0.0.20")?
+        assert Compiler { path: driver.clone() }.version(cache) == .Some("0.0.20")
+        assert check_probes(log).len() == 2
+
+        let misleading = std.path.join(root, "toolchains/v0.0.18/blood")
+        check_banner_compiler(misleading, log, "0.0.19")?
+        assert Compiler { path: misleading.clone() }.version(cache) == .Some("0.0.19")
+
+        let mute = std.path.join(root, "toolchains/v0.0.19/blood")
+        check_program(mute, "echo ok")?
+        assert Compiler { path: mute.clone() }.version(cache) is .None
+        assert Compiler { path: std.path.join(root, "missing/blood") }.version(cache) is .None
+    }
+}
+
 test "vein_runtime compiler discovery never looks in the working directory" {
     provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-discovery")?

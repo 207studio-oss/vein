@@ -329,8 +329,10 @@ pub fn manifest_objection(root: str, manifest: str, text: str, compiler_version:
         }
         if line.starts_with("toolchain:") && !pin_ignored {
             let pins = quoted_strings(line)
-            if pins.len() != 1 || !pin_matches(pins[0], compiler_version) {
-                return .Some("manifest pins another toolchain")
+            if pins.len() != 1 { return .Some("manifest pins another toolchain") }
+            if !pin_matches(pins[0], compiler_version) {
+                let found: str = compiler_version ?? "unknown"
+                return .Some("manifest pins another toolchain (${pins[0]}, the compiler reports $found)")
             }
         }
         for value in quoted_strings(line) {
@@ -342,15 +344,26 @@ pub fn manifest_objection(root: str, manifest: str, text: str, compiler_version:
     .None
 }
 
-priv fn refuse_manifests(root: str, manifests: Vec<ManifestFile>, compiler: Compiler, active: Option<LinkOs>) needs { std.sys.Env } fails { Declined } {
-    let choice = std.sys.Env.var("BLOOD_TOOLCHAIN")
-    let ignored = choice.is_some()
-    if choice is .Some(wanted) && wanted != "local" && !wanted.is_empty() && !pin_matches(wanted, compiler.version()) {
+priv fn pins_toolchain(manifests: Vec<ManifestFile>) -> bool {
+    for manifest in manifests {
+        for raw in manifest.text.split("\n") {
+            if raw.trim().starts_with("toolchain:") { return true }
+        }
+    }
+    false
+}
+
+priv fn refuse_manifests(root: str, manifests: Vec<ManifestFile>, compiler: Compiler, cache: DigestCache, active: Option<LinkOs>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Declined } {
+    let chosen: str = std.sys.Env.var("BLOOD_TOOLCHAIN") ?? ""
+    let ignored = !chosen.is_empty()
+    let named = ignored && chosen != "local"
+    let version: Option<str> = if named || (!ignored && pins_toolchain(manifests)) { compiler.version(cache) } else { .None }
+    if named && !pin_matches(chosen, version) {
         fail Declined { why: "BLOOD_TOOLCHAIN names another version" }
     }
     for manifest in manifests {
         if !manifest.fault.is_empty() { fail Declined { why: "${manifest.fault}: ${manifest.path}" } }
-        if manifest_objection(root, manifest.path, manifest.text, compiler.version(), ignored, active) is .Some(why) {
+        if manifest_objection(root, manifest.path, manifest.text, version, ignored, active) is .Some(why) {
             fail Declined { why: why.clone() }
         }
     }

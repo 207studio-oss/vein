@@ -203,7 +203,7 @@ priv fn exclusion_paths(job: Job, invocation: Invocation) -> Vec<str> fails { De
     excluded_paths
 }
 
-priv fn gather_facts(job: Job, invocation: Invocation, excluded_paths: Vec<str>, mut index: DigestIndex) -> Gathered needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Declined, std.sys.IoError, PathError } {
+priv fn gather_facts(job: Job, invocation: Invocation, excluded_paths: Vec<str>, mut index: DigestIndex) -> Gathered needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Declined, std.sys.IoError, PathError } {
     let checkout = job.checkout
     let here = working_dir(checkout)
     let rules = walk_rules(job.store, checkout, invocation.kind, excluded_paths)
@@ -214,7 +214,7 @@ priv fn gather_facts(job: Job, invocation: Invocation, excluded_paths: Vec<str>,
         PathError { .. } => fail Declined { why: "cannot trace inputs" },
     }
     refuse_outside_operands(checkout.root, here, job.args.view_of())?
-    refuse_manifests(checkout.root, snapshot.manifests, job.exec.compiler, invocation_link_os(invocation))?
+    refuse_manifests(checkout.root, snapshot.manifests, job.exec.compiler, job.store.digest_cache(), invocation_link_os(invocation))?
     let family = package_family(snapshot.manifests)
     let lineage = session_lineage(checkout.root, snapshot.manifests)?
     let env = compile_env()
@@ -274,7 +274,7 @@ priv fn assemble(checkout: Checkout, invocation: Invocation, identity: Identity,
     Prepared { invocation: invocation_copy(invocation), checkout: held, unit: identity.unit, session_unit: identity.session_unit, probe: identity.probe, excluded_paths, evidence }
 }
 
-priv fn prepare(job: Job, invocation: Invocation, mut index: DigestIndex, mut timings: Timings) -> Prepared needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Declined } {
+priv fn prepare(job: Job, invocation: Invocation, mut index: DigestIndex, mut timings: Timings) -> Prepared needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Declined } {
     let excluded_paths = exclusion_paths(job, invocation)?
     try {
         let hashing = std.sys.Clock.now()
@@ -1144,7 +1144,7 @@ priv fn cold_stamps(job: Job) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.En
     }
 }
 
-priv fn cold_facts(job: Job, invocation: Invocation, mut index: DigestIndex) -> Gathered needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Declined } {
+priv fn cold_facts(job: Job, invocation: Invocation, mut index: DigestIndex) -> Gathered needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Declined } {
     let excluded_paths = exclusion_paths(job, invocation)?
     try {
         gather_facts(job, invocation, excluded_paths, mut index)?

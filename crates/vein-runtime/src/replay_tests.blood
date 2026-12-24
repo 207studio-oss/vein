@@ -20,7 +20,7 @@ priv fn check_job(store: CasStore, ws: str) -> Job needs { std.sys.Env, std.sys.
     Job { store: store.duplicate(), exec, args, cwd: ws.clone(), checkout: Checkout.discover(ws)? }
 }
 
-priv fn check_prepare(job: Job, mut index: DigestIndex) -> Prepared needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Declined } {
+priv fn check_prepare(job: Job, mut index: DigestIndex) -> Prepared needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Declined } {
     let found = match classify(job.args.view_of()) {
         .Cacheable(invocation) => invocation,
         .Bypass(why) => fail Declined { why: why.clone() },

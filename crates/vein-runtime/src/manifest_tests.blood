@@ -95,6 +95,16 @@ test "vein_runtime the link OS is the one Blood reads for the target" {
     assert link_os_for("x86_64-unknown-linux-gnu", "macos-arm64", .MacOs) == .Some(.Linux)
 }
 
+test "vein_runtime toolchain pins compare against the version the compiler reports" {
+    let pinned = "Workspace {\n    members: [\".\"]\n    toolchain: \"0.0.19\"\n}\n"
+    assert manifest_objection("/ws", "/ws/workspace.blood", pinned, .Some("0.0.19"), false, .Some(.Linux)) is .None
+    assert manifest_objection("/ws", "/ws/workspace.blood", pinned, .Some("0.0.18"), false, .Some(.Linux)) == .Some("manifest pins another toolchain (0.0.19, the compiler reports 0.0.18)")
+    assert manifest_objection("/ws", "/ws/workspace.blood", pinned, .None, false, .Some(.Linux)) == .Some("manifest pins another toolchain (0.0.19, the compiler reports unknown)")
+    assert manifest_objection("/ws", "/ws/workspace.blood", pinned, .None, true, .Some(.Linux)) is .None
+    assert pin_matches("v0.0.19", .Some("0.0.19"))
+    assert !pin_matches("0.0.19", .None)
+}
+
 priv fn check_host_key() -> str {
     match std.os.target() {
         .Linux => "linux",
@@ -131,5 +141,70 @@ test "vein_runtime driver caches a workspace whose only native link block is for
         check_that(native.disposition == .Bypass && native.note == "native link inputs are not traced (libs:)", "the host's own Link block still bypasses")?
         check_write(std.path.join(ws, "package.blood"), check_ffi_manifest("        common: Link { libs: [\"m\"] }\n        $foreign: Link { libs: [\"ntdll\"] }\n"))?
         check_that(check_run(store, ws, "check")?.disposition == .Bypass, "a common Link block still bypasses")?
+    }
+}
+
+priv fn check_pinned(ws: str, pin: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    check_write(std.path.join(ws, "workspace.blood"), "Workspace {\n    members: [\".\"]\n    toolchain: \"$pin\"\n}\n")?
+}
+
+priv fn check_run_env(store: CasStore, ws: str, toolchain: str) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed, std.sys.IoError, vein_sys.ProcessError } {
+    let patch = std.sys.EnvPatch.new().set("BLOOD_TOOLCHAIN", toolchain)?.set("BLOOD_TOOLCHAIN_AUTO", "0")?
+    provide { std.sys.Env.Overlay(patch) } { check_run(store, ws, "check")? }
+}
+
+test "vein_runtime driver caches a pinned workspace whose compiler is not in a versioned directory" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-pinned")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        check_fixture(ws)?
+        let wrapper = std.path.join(t.path(), "tools/blood")
+        let _ = check_toolchain(t.path())?
+        let version: str = Compiler { path: wrapper }.version(store.digest_cache()) ?? ""
+        check_that(!version.is_empty(), "the compiler reports a release version")?
+        check_pinned(ws, version)?
+        let cold = check_run(store, ws, "check")?
+        check_that(cold.disposition == .Miss && cold.exit_code == 0 && cold.note == "", "a pin naming the compiler's own version is cached")?
+        check_that(check_run(store, ws, "check")?.disposition == .Hit, "a pinned workspace is replayed")?
+
+        check_pinned(ws, "0.0.1")?
+        let other = check_run(store, ws, "check")?
+        check_that(other.disposition == .Bypass && other.note == "manifest pins another toolchain (0.0.1, the compiler reports $version)", "a pin Blood dispatches elsewhere bypasses")?
+        check_that(check_run_env(store, ws, "")?.disposition == .Bypass, "an empty BLOOD_TOOLCHAIN keeps the manifest pin")?
+        check_that(check_run_env(store, ws, version)?.disposition == .Miss, "BLOOD_TOOLCHAIN naming the compiler's version wins over the pin")?
+        check_that(check_run_env(store, ws, "local")?.disposition == .Miss, "BLOOD_TOOLCHAIN=local runs the compiler in place")?
+        check_that(check_run_env(store, ws, "0.0.1")?.disposition == .Bypass, "BLOOD_TOOLCHAIN naming another version bypasses")?
+    }
+}
+
+priv const FAKE_DRIVER: str = "if [ \"$$1\" = --version ]; then\n  if [ \"$$BLOOD_TOOLCHAIN\" = local ]; then echo 'blood 0.0.19 (#9c2154a3, store vintage #c0ae8ad1)'; else echo 'blood 0.0.1 (dispatched)'; fi\n  exit 0\nfi\nmkdir -p .blood/store-main/k2\n[ -f .blood/store-main/k2/HEAD ] || echo head > .blood/store-main/k2/HEAD\necho ok"
+
+test "vein_runtime driver accepts vein-blood-driver in a workspace pinned to its version" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-pinned-driver")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let driver = std.path.join(t.path(), "vein/vein-blood-driver")
+        check_write(driver, "#!/bin/sh\n$FAKE_DRIVER\n")?
+        set_file_bits(driver, true)?
+        let ws = std.path.join(t.path(), "a")
+        check_project(ws, "pinned")?
+        check_pinned(ws, "0.0.19")?
+        let cold = check_run_automatic(store, ws, "check", driver, "0")?
+        check_that(cold.disposition == .Miss && cold.note == "", "vein-blood-driver serves a workspace pinned to its version")?
+        check_that(check_run_automatic(store, ws, "check", driver, "0")?.disposition == .Hit, "the pinned workspace is replayed")?
+        check_pinned(ws, "0.0.18")?
+        check_that(check_run_automatic(store, ws, "check", driver, "0")?.disposition == .Bypass, "a pin naming another release bypasses")?
+    }
+}
+
+test "vein_runtime the compiler version is read from its banner" {
+    assert banner_version("blood 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1)\n") == .Some("0.0.19")
+    assert banner_version("blood 0.0.19 (store vintage #c0ae8ad1)") == .Some("0.0.19")
+    assert banner_version("blood 10.20.3 (#9c2154a3)\nmore\n") == .Some("10.20.3")
+    for refused in ["", "ok\n", "blood\n", "blood v0.0.19 (#1)\n", "blood 0.0.19.1\n", "blood 0.01.9\n", "blood 0.0.x\n", "rustc 1.80.0 (abc)\n", " \nblood 0.0.19\n"] {
+        assert banner_version(refused) is .None
     }
 }
