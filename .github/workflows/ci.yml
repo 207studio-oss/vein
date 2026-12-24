@@ -1,0 +1,161 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  BLOOD_VERSION: "0.0.19"
+  GITLEAKS_VERSION: "8.30.1"
+
+jobs:
+  hygiene:
+    name: Hygiene, leak & link checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Project files are present
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in README.md LICENSE CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md \
+                   docs/ARCHITECTURE.md docs/CLI.md docs/BENCHMARKS.md docs/benchmarks/results-2026-12-24.csv \
+                   docs/media/banner-dark.svg docs/media/banner-light.svg \
+                   docs/media/benchmarks-dark.svg docs/media/benchmarks-light.svg \
+                   docs/media/architecture-dark.svg docs/media/architecture-light.svg; do
+            if [ ! -s "$f" ]; then
+              echo "::error file=$f::missing or empty"
+              exit 1
+            fi
+          done
+
+      - name: Text hygiene
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          if git grep -n -I -E '^(<<<<<<<|>>>>>>>)( |$)' -- .; then
+            echo "::error::merge conflict markers in tracked files"
+            status=1
+          fi
+          crlf="$(git ls-files --eol | awk '$1 ~ /crlf/ || $2 ~ /crlf/ { print $NF }')"
+          if [ -n "$crlf" ]; then
+            echo "::error::CRLF line endings: $crlf"
+            status=1
+          fi
+          if git grep -n -I -E '[[:space:]]+$' -- . ':!patches/'; then
+            echo "::error::trailing whitespace in tracked files"
+            status=1
+          fi
+          large="$(git ls-files -z | xargs -0 -r du -k | awk '$1 > 2048 { print $2 }')"
+          if [ -n "$large" ]; then
+            echo "::error::files over 2 MiB: $large"
+            status=1
+          fi
+          exit "$status"
+
+      - name: No local paths in tracked files
+        shell: bash
+        run: |
+          set -euo pipefail
+          s=/
+          b=$'\\'
+          pat="(${s}Users${s}|${s}home${s})[A-Za-z0-9._-]+${s}|C:${b}${b}Users${b}${b}"
+          if git grep -n -E "$pat" -- .; then
+            echo "::error::a local path leaked into tracked files"
+            exit 1
+          fi
+
+      - name: No private words in tracked files
+        shell: bash
+        env:
+          LEAK_WORDS: ${{ secrets.LEAK_WORDS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LEAK_WORDS:-}" ]; then
+            echo "LEAK_WORDS is not available to this run; skipping"
+            exit 0
+          fi
+          printf '%s\n' "$LEAK_WORDS" | tr '|' '\n' | sed '/^[[:space:]]*$/d' > "$RUNNER_TEMP/leak-words"
+          if git grep -l -i -F -f "$RUNNER_TEMP/leak-words" -- .; then
+            echo "::error::private words found in the files listed above"
+            exit 1
+          fi
+
+      - name: Secret scan (gitleaks, full history)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLO "$base/$archive"
+          curl -fsSLO "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          grep " ${archive}\$" "gitleaks_${GITLEAKS_VERSION}_checksums.txt" | sha256sum -c -
+          tar -xzf "$archive" gitleaks
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose .
+
+      - name: Markdown links and anchors
+        run: python3 .github/scripts/check_links.py
+
+      - name: SVGs parse and charts match the benchmark CSV
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c 'import sys, xml.etree.ElementTree as ET; [ET.parse(p) for p in sys.argv[1:]]' docs/media/*.svg
+          python3 docs/media/render.py --check
+
+      - name: Shell scripts
+        run: shellcheck scripts/*.sh
+
+  blood:
+    name: Blood 0.0.19 check, test & build (linux-x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Clang and LLD 19
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-19 lld-19
+
+      - name: Install Blood
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/anomalyco/blood/raw/v${BLOOD_VERSION}/tools/install/install.sh"
+          sh install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch locked packages
+        run: |
+          blood --version
+          blood pkg fetch
+
+      - name: Type and ownership check
+        run: blood check
+
+      - name: Tests
+        run: python3 .github/scripts/blood_test.py
+
+      - name: Release build
+        run: |
+          blood build --release vein_cli.main -o vein
+          ./vein --version
+          ./vein --help > /dev/null

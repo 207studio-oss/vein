@@ -6,3 +6,4 @@ std-store/
 *.o
 *.dSYM/
 .DS_Store
+.leak-words
