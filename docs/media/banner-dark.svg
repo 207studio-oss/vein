@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="340" viewBox="0 0 1280 340" role="img" aria-label="VEIN: a content-addressed build cache for the Blood compiler">
+<title>VEIN: a content-addressed build cache for the Blood compiler</title>
+<defs>
+<linearGradient id="bannerBg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1117"/><stop offset="1" stop-color="#1c0d12"/></linearGradient>
+</defs>
+<rect x="0.5" y="0.5" width="1279" height="339" rx="20" fill="url(#bannerBg)" stroke="#30363d"/>
+<text x="76.0" y="170.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="104" font-weight="800" fill="#e6edf3" text-anchor="start" letter-spacing="8">VEIN</text>
+<text x="80.0" y="214.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="26" font-weight="600" fill="#e6edf3" text-anchor="start">Content-addressed build cache for the Blood compiler</text>
+<text x="80.0" y="248.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="400" fill="#9198a1" text-anchor="start">One compile per machine or team, replayed in milliseconds in every worktree.</text>
+<rect x="80" y="270" width="257" height="34" rx="17" fill="#161b22" stroke="#ff5c63" stroke-opacity="0.55"/>
+<text x="208.4" y="292.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#e6edf3" text-anchor="middle">904.5× fresh-worktree build</text>
+<rect x="348.8" y="270" width="198" height="34" rx="17" fill="#161b22" stroke="#ff5c63" stroke-opacity="0.55"/>
+<text x="447.8" y="292.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#e6edf3" text-anchor="middle">1,240.9× blood check</text>
+<rect x="558.8" y="270" width="215" height="34" rx="17" fill="#161b22" stroke="#ff5c63" stroke-opacity="0.55"/>
+<text x="666.2" y="292.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#e6edf3" text-anchor="middle">byte-identical outputs</text>
+<path d="M905,66 C975,66 990,134 1036,170" fill="none" stroke="#ff5c63" stroke-width="2.2" stroke-opacity="0.45" stroke-linecap="round"/>
+<circle cx="905" cy="66" r="6" fill="#0d1117" stroke="#ff9a8d" stroke-width="2.5"/>
+<path d="M885,128 C955,128 990,155 1036,170" fill="none" stroke="#ff5c63" stroke-width="3.1" stroke-opacity="0.55" stroke-linecap="round"/>
+<circle cx="885" cy="128" r="6" fill="#0d1117" stroke="#ff9a8d" stroke-width="2.5"/>
+<path d="M880,198 C950,198 990,180 1036,170" fill="none" stroke="#ff5c63" stroke-width="4.0" stroke-opacity="0.65" stroke-linecap="round"/>
+<circle cx="880" cy="198" r="6" fill="#0d1117" stroke="#ff9a8d" stroke-width="2.5"/>
+<path d="M895,262 C965,262 990,202 1036,170" fill="none" stroke="#ff5c63" stroke-width="2.2" stroke-opacity="0.45" stroke-linecap="round"/>
+<circle cx="895" cy="262" r="6" fill="#0d1117" stroke="#ff9a8d" stroke-width="2.5"/>
+<path d="M930,312 C1000,312 990,220 1036,170" fill="none" stroke="#ff5c63" stroke-width="3.1" stroke-opacity="0.55" stroke-linecap="round"/>
+<circle cx="930" cy="312" r="6" fill="#0d1117" stroke="#ff9a8d" stroke-width="2.5"/>
+<text x="893.0" y="70.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#6e7681" text-anchor="end">worktree</text>
+<text x="873.0" y="132.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#6e7681" text-anchor="end">worktree</text>
+<text x="868.0" y="202.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#6e7681" text-anchor="end">CI runner</text>
+<text x="883.0" y="266.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#6e7681" text-anchor="end">worktree</text>
+<text x="918.0" y="316.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#6e7681" text-anchor="end">agent</text>
+<path d="M1084,170 C1130,170 1140,100 1188,100" fill="none" stroke="#ff9a8d" stroke-width="2.4" stroke-dasharray="6 6" stroke-linecap="round"/>
+<circle cx="1194" cy="100" r="7" fill="#0d1117" stroke="#ff9a8d" stroke-width="2.5"/>
+<text x="1194.0" y="82.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#6e7681" text-anchor="middle">vein serve</text>
+<circle cx="1060" cy="170" r="34" fill="#161b22" stroke="#ff5c63" stroke-width="3"/>
+<circle cx="1060" cy="170" r="22" fill="#ff5c63" fill-opacity="0.16"/>
+<text x="1060.0" y="175.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="700" fill="#e6edf3" text-anchor="middle">CAS</text>
+<text x="1060.0" y="228.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#6e7681" text-anchor="middle">one compile, many replays</text>
+</svg>

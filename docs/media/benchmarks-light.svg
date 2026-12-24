@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="852" viewBox="0 0 1280 852" role="img" aria-label="VEIN measured benchmark medians against stock blood">
+<title>VEIN measured benchmark medians against stock blood</title>
+<defs>
+<linearGradient id="benchBg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#fff0ef"/></linearGradient>
+</defs>
+<rect x="0.5" y="0.5" width="1279" height="851" rx="20" fill="url(#benchBg)" stroke="#d0d7de"/>
+<text x="40.0" y="52.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#1f2328" text-anchor="start">VEIN vs stock blood: measured medians</text>
+<text x="40.0" y="80.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#59636e" text-anchor="start">Real-world 22k-LOC Blood 0.0.19 workspace · wall time, log scale, lower is better · n = 5 (n = 3 for parallel)</text>
+<rect x="40" y="98" width="14" height="14" rx="3" fill="#8c959f"/>
+<text x="62.0" y="110.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#1f2328" text-anchor="start">stock blood 0.0.19</text>
+<rect x="270" y="98" width="14" height="14" rx="3" fill="#d1242f"/>
+<text x="292.0" y="110.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#1f2328" text-anchor="start">vein + vein-blood-driver</text>
+<line x1="563.0" y1="126" x2="563.0" y2="726" stroke="#e6e9ed" stroke-width="1"/>
+<text x="563.0" y="746.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#818b98" text-anchor="middle">10 ms</text>
+<line x1="671.0" y1="126" x2="671.0" y2="726" stroke="#e6e9ed" stroke-width="1"/>
+<text x="671.0" y="746.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#818b98" text-anchor="middle">100 ms</text>
+<line x1="779.0" y1="126" x2="779.0" y2="726" stroke="#e6e9ed" stroke-width="1"/>
+<text x="779.0" y="746.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#818b98" text-anchor="middle">1 s</text>
+<line x1="887.0" y1="126" x2="887.0" y2="726" stroke="#e6e9ed" stroke-width="1"/>
+<text x="887.0" y="746.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#818b98" text-anchor="middle">10 s</text>
+<line x1="995.0" y1="126" x2="995.0" y2="726" stroke="#e6e9ed" stroke-width="1"/>
+<text x="995.0" y="746.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#818b98" text-anchor="middle">100 s</text>
+<text x="40.0" y="156.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#818b98" text-anchor="start" letter-spacing="1.2">REUSE ACROSS WORKTREES, CI RUNNERS AND MACHINES</text>
+<line x1="40" y1="164" x2="1240" y2="164" stroke="#d0d7de"/>
+<text x="40.0" y="196.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="start">Fresh worktree · release build</text>
+<text x="40.0" y="216.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="start">new git worktree after one cold build</text>
+<rect x="520" y="182" width="399.2" height="14" rx="3" fill="#8c959f"/>
+<text x="927.2" y="194.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">19.898 s</text>
+<rect x="520" y="202" width="80.0" height="14" rx="3" fill="#d1242f"/>
+<text x="608.0" y="214.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">22 ms</text>
+<text x="1240.0" y="206.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1a7f37" text-anchor="end">904.5× faster</text>
+<text x="40.0" y="254.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="start">Fresh worktree · blood check</text>
+<text x="40.0" y="274.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="start">type and ownership check</text>
+<rect x="520" y="240" width="360.4" height="14" rx="3" fill="#8c959f"/>
+<text x="888.4" y="252.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">8.686 s</text>
+<rect x="520" y="260" width="26.2" height="14" rx="3" fill="#d1242f"/>
+<text x="554.2" y="272.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">7 ms</text>
+<text x="1240.0" y="264.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1a7f37" text-anchor="end">1,240.9× faster</text>
+<text x="40.0" y="312.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="start">Fresh worktree · after a 1-line edit</text>
+<text x="40.0" y="332.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="start">the edit was already built in another worktree</text>
+<rect x="520" y="298" width="398.4" height="14" rx="3" fill="#8c959f"/>
+<text x="926.4" y="310.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">19.557 s</text>
+<rect x="520" y="318" width="92.9" height="14" rx="3" fill="#d1242f"/>
+<text x="620.9" y="330.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">29 ms</text>
+<text x="1240.0" y="322.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1a7f37" text-anchor="end">674.4× faster</text>
+<text x="40.0" y="370.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="start">Empty store · remote CAS pull</text>
+<text x="40.0" y="390.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="start">vein serve on loopback, vs a stock cold build</text>
+<rect x="520" y="356" width="440.0" height="14" rx="3" fill="#8c959f"/>
+<text x="968.0" y="368.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">47.437 s</text>
+<rect x="520" y="376" width="195.4" height="14" rx="3" fill="#d1242f"/>
+<text x="723.4" y="388.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">258 ms</text>
+<text x="1240.0" y="380.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1a7f37" text-anchor="end">183.9× faster</text>
+<text x="40.0" y="428.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="start">4 parallel worktrees · cold (wall)</text>
+<text x="40.0" y="448.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="start">VEIN: 1 compile, 3 coalesced</text>
+<rect x="520" y="414" width="514.8" height="14" rx="3" fill="#8c959f"/>
+<text x="1042.8" y="426.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">233.557 s</text>
+<rect x="520" y="434" width="443.2" height="14" rx="3" fill="#d1242f"/>
+<text x="971.2" y="446.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">50.791 s</text>
+<text x="1240.0" y="438.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1a7f37" text-anchor="end">4.6× faster</text>
+<text x="40.0" y="486.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="start">No-op rebuild · same worktree</text>
+<text x="40.0" y="506.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="start">nothing changed</text>
+<rect x="520" y="472" width="149.1" height="14" rx="3" fill="#8c959f"/>
+<text x="677.1" y="484.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">96 ms</text>
+<rect x="520" y="492" width="117.5" height="14" rx="3" fill="#d1242f"/>
+<text x="645.5" y="504.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">49 ms</text>
+<text x="1240.0" y="496.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1a7f37" text-anchor="end">2.0× faster</text>
+<text x="40.0" y="544.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#818b98" text-anchor="start" letter-spacing="1.2">FIRST-MISS AND INCREMENTAL COST</text>
+<line x1="40" y1="552" x2="1240" y2="552" stroke="#d0d7de"/>
+<text x="40.0" y="584.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="start">Cold release build · first miss</text>
+<text x="40.0" y="604.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="start">hash, stage and publish around the compile</text>
+<rect x="520" y="570" width="440.0" height="14" rx="3" fill="#8c959f"/>
+<text x="968.0" y="582.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">47.437 s</text>
+<rect x="520" y="590" width="444.4" height="14" rx="3" fill="#d1242f"/>
+<text x="972.4" y="602.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">52.101 s</text>
+<text x="1240.0" y="594.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#9a6700" text-anchor="end">+9.8% slower</text>
+<text x="40.0" y="642.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="start">1-line edit · same worktree</text>
+<text x="40.0" y="662.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="start">incremental recompile</text>
+<rect x="520" y="628" width="361.9" height="14" rx="3" fill="#8c959f"/>
+<text x="889.9" y="640.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">8.980 s</text>
+<rect x="520" y="648" width="370.0" height="14" rx="3" fill="#d1242f"/>
+<text x="898.0" y="660.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">10.664 s</text>
+<text x="1240.0" y="652.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#9a6700" text-anchor="end">+18.8% slower</text>
+<text x="40.0" y="700.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="start">Cold blood check · first miss</text>
+<text x="40.0" y="720.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="start">nothing to reuse yet</text>
+<rect x="520" y="686" width="360.4" height="14" rx="3" fill="#8c959f"/>
+<text x="888.4" y="698.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">8.700 s</text>
+<rect x="520" y="706" width="373.6" height="14" rx="3" fill="#d1242f"/>
+<text x="901.6" y="718.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="500" fill="#59636e" text-anchor="start">11.516 s</text>
+<text x="1240.0" y="710.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#9a6700" text-anchor="end">+32.4% slower</text>
+<text x="40.0" y="780.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="start">Linux 6.12 x86_64 VM · 8-core Intel Xeon · 15 GiB RAM · Clang/LLD 19.1.7 · 122 .blood files, 21,963 lines, 11.4 MB release binary</text>
+<text x="40.0" y="802.0" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="start">178 runs, every exit 0, every release binary byte-identical across configurations (SHA-256) · raw data: docs/benchmarks/results-2026-12-24.csv</text>
+</svg>
