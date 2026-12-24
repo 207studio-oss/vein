@@ -1,0 +1,135 @@
+namespace vein_runtime
+
+const WINDOWS_ONLY: str = "Package {\n    name: \"engine\"\n    entry: \"engine.main\"\n    ffi: Ffi {\n        windows: Link { libs: [\"ntdll\"] }\n    }\n}\n"
+
+const PER_OS: str = "Package {\n    name: \"desktop\"\n    ffi: .Some { value: Ffi {\n        symbols: [\"desktop_*\"]\n        macos: Link {\n            c_sources: [\"mac/desktop.m\"]\n            frameworks: [\"AppKit\"]\n        }\n        linux: Link {\n            c_sources: [\"desktop_stub.c\"]\n            c_flags: [\"-std=c11\"]\n        }\n        windows: Link {\n            c_sources: [\"win/desktop.c\"]\n            libs: [\"shell32\"]\n        }\n    } }\n}\n"
+
+const TRACED_LIBS: str = "native link inputs are not traced (libs:)"
+
+priv fn objection_for(text: str, active: Option<LinkOs>) -> Option<str> {
+    manifest_objection("/ws", "/ws/package.blood", text, .Some("0.0.19"), false, active)
+}
+
+test "vein_runtime a Link block for another OS never forces a bypass" {
+    assert objection_for(WINDOWS_ONLY, .Some(.Linux)) is .None
+    assert objection_for(WINDOWS_ONLY, .Some(.MacOs)) is .None
+    assert objection_for(WINDOWS_ONLY, .Some(.Windows)) == .Some(TRACED_LIBS)
+    assert objection_for(WINDOWS_ONLY, .None) == .Some(TRACED_LIBS)
+    let one_line = "Package { name: \"x\", ffi: Ffi { windows: Link { libs: [\"ntdll\"] }, macos: Link { frameworks: [\"Metal\"] } } }\n"
+    assert objection_for(one_line, .Some(.Linux)) is .None
+    assert objection_for(one_line, .Some(.MacOs)) == .Some("native link inputs are not traced (frameworks:)")
+    let outside = "Package {\n    ffi: Ffi {\n        windows: Link { lib_dirs: [\"../sdk/lib\"] }\n    }\n}\n"
+    assert objection_for(outside, .Some(.Linux)) is .None
+    assert objection_for(outside, .Some(.Windows)) == .Some("native link inputs are not traced (lib_dirs:)")
+}
+
+test "vein_runtime the target OS block and common stay traced" {
+    assert objection_for(PER_OS, .Some(.Linux)) == .Some("native link inputs are not traced (c_sources:)")
+    assert objection_for(PER_OS, .Some(.MacOs)) == .Some("native link inputs are not traced (c_sources:)")
+    assert objection_for(PER_OS, .Some(.Windows)) == .Some("native link inputs are not traced (c_sources:)")
+    let common = "Package {\n    ffi: Ffi {\n        common: Link { libs: [\"m\"] }\n        windows: Link { libs: [\"ntdll\"] }\n    }\n}\n"
+    for os in [LinkOs.Linux, LinkOs.MacOs, LinkOs.Windows] {
+        assert objection_for(common, .Some(os)) == .Some("native link inputs are not traced (libs:)")
+    }
+    let linux_only = "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"ntdll\"] }\n        linux: Link { libs: [\"dl\"] }\n    }\n}\n"
+    assert objection_for(linux_only, .Some(.Linux)) == .Some("native link inputs are not traced (libs:)")
+    assert objection_for(linux_only, .Some(.MacOs)) is .None
+}
+
+test "vein_runtime comments and strings never hide the active Link block" {
+    let commented = "Package {\n    ffi: Ffi {\n        // windows: Link {\n        linux: Link { libs: [\"dl\"] }\n    }\n}\n"
+    assert objection_for(commented, .Some(.Linux)) == .Some("native link inputs are not traced (libs:)")
+    let braced = "Package {\n    ffi: Ffi {\n        windows: Link { c_flags: [\"-DOPEN={\", \"-DQUOTE=\\\"}\"] }\n        linux: Link { libs: [\"dl\"] }\n    }\n}\n"
+    assert objection_for(braced, .Some(.Linux)) == .Some("native link inputs are not traced (libs:)")
+    assert objection_for(braced, .Some(.MacOs)) is .None
+    let named = "Package {\n    name: \"windows: Link {\"\n    ffi: Ffi { linux: Link { libs: [\"dl\"] } }\n}\n"
+    assert objection_for(named, .Some(.Linux)) == .Some("native link inputs are not traced (libs:)")
+    let prefixed = "Package {\n    ffi: Ffi { xwindows: Link { libs: [\"dl\"] } }\n}\n"
+    assert objection_for(prefixed, .Some(.Linux)) == .Some("native link inputs are not traced (libs:)")
+}
+
+test "vein_runtime a manifest the scan cannot follow keeps every Link block" {
+    for text in [
+        "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"ntdll\"]\n    }\n",
+        "Package {\n    ffi: Ffi {\n        windows: Link { libs: [r\"ntdll\"] }\n    }\n}\n",
+        "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"$${lib}\"] }\n    }\n}\n",
+        "Package {\n    ffi: Ffi {\n        windows: Link { libs: ['n'] }\n    }\n}\n",
+        "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"ntdll] }\n    }\n}\n",
+        "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"ntdll\"] } }\n    }\n}\n",
+    ] {
+        assert objection_for(text, .Some(.Linux)) == .Some(TRACED_LIBS)
+    }
+}
+
+test "vein_runtime the scan blanks only the skipped block and keeps line breaks" {
+    let scanned = active_link_text(WINDOWS_ONLY, .Some(.Linux))
+    assert scanned.len() == WINDOWS_ONLY.len()
+    assert scanned.split("\n").len() == WINDOWS_ONLY.split("\n").len()
+    assert scanned.contains("name: \"engine\"") && scanned.contains("ffi: Ffi {")
+    assert !scanned.contains("ntdll") && !scanned.contains("windows")
+    assert active_link_text(WINDOWS_ONLY, .Some(.Windows)) == WINDOWS_ONLY
+    assert active_link_text(WINDOWS_ONLY, .None) == WINDOWS_ONLY
+}
+
+test "vein_runtime the link OS is the one Blood reads for the target" {
+    assert spelled_link_os("linux-x64") == .Some(.Linux)
+    assert spelled_link_os("x86_64-unknown-linux-gnu") == .Some(.Linux)
+    assert spelled_link_os("aarch64-unknown-linux-musl") == .Some(.Linux)
+    assert spelled_link_os("x86_64-redhat-linux-gnu") == .Some(.Linux)
+    assert spelled_link_os("aarch64-apple-darwin") == .Some(.MacOs)
+    assert spelled_link_os("arm64-apple-darwin24.0.0") == .Some(.MacOs)
+    assert spelled_link_os("macos-arm64") == .Some(.MacOs)
+    assert spelled_link_os("x86_64-pc-windows-msvc") == .Some(.Windows)
+    assert spelled_link_os("windows-x64") == .Some(.Windows)
+    assert spelled_link_os("aarch64-unknown-linux-android28") is .None
+    assert spelled_link_os("arm64-apple-ios17.0") is .None
+    assert spelled_link_os("wasm32-wasip1") is .None
+    assert spelled_link_os("") is .None
+    assert link_os_for("host", "", .Linux) == .Some(.Linux)
+    assert link_os_for("host", "", .MacOs) == .Some(.MacOs)
+    assert link_os_for("host", "", .Windows) == .Some(.Windows)
+    assert link_os_for("host", "  ", .Linux) == .Some(.Linux)
+    assert link_os_for("host", "x86_64-pc-windows-msvc", .Linux) is .None
+    assert link_os_for("host", "", .Wasm) is .None
+    assert link_os_for("aarch64-apple-darwin", "", .Linux) == .Some(.MacOs)
+    assert link_os_for("x86_64-unknown-linux-gnu", "macos-arm64", .MacOs) == .Some(.Linux)
+}
+
+priv fn check_host_key() -> str {
+    match std.os.target() {
+        .Linux => "linux",
+        .MacOs => "macos",
+        .Windows => "windows",
+        .Wasm => "linux",
+    }
+}
+
+priv fn check_ffi_manifest(blocks: str) -> str {
+    "Package {\n    name: \"tiny\"\n    entry: \"tiny.main\"\n    ffi: Ffi {\n$blocks    }\n}\n"
+}
+
+test "vein_runtime driver caches a workspace whose only native link block is for another OS" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-foreign-link")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        check_fixture(ws)?
+        let foreign: str = if check_host_key() == "windows" { "linux" } else { "windows" }
+        check_write(std.path.join(ws, "package.blood"), check_ffi_manifest("        $foreign: Link { libs: [\"ntdll\"] }\n"))?
+        let cold = check_run(store, ws, "check")?
+        check_that(cold.disposition == .Miss && cold.exit_code == 0 && cold.note == "", "a foreign Link block is compiled through the cache")?
+        check_that(check_run(store, ws, "check")?.disposition == .Hit, "a foreign Link block is replayed")?
+        let other = std.path.join(t.path(), "b")
+        check_fixture(other)?
+        check_write(std.path.join(other, "package.blood"), check_ffi_manifest("        $foreign: Link { libs: [\"ntdll\"] }\n"))?
+        check_that(check_run(store, other, "check")?.disposition == .Hit, "a second worktree replays it")?
+
+        let host = check_host_key()
+        check_write(std.path.join(ws, "package.blood"), check_ffi_manifest("        $foreign: Link { libs: [\"ntdll\"] }\n        $host: Link { libs: [\"m\"] }\n"))?
+        let native = check_run(store, ws, "check")?
+        check_that(native.disposition == .Bypass && native.note == "native link inputs are not traced (libs:)", "the host's own Link block still bypasses")?
+        check_write(std.path.join(ws, "package.blood"), check_ffi_manifest("        common: Link { libs: [\"m\"] }\n        $foreign: Link { libs: [\"ntdll\"] }\n"))?
+        check_that(check_run(store, ws, "check")?.disposition == .Bypass, "a common Link block still bypasses")?
+    }
+}

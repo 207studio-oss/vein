@@ -214,7 +214,7 @@ priv fn gather_facts(job: Job, invocation: Invocation, excluded_paths: Vec<str>,
         PathError { .. } => fail Declined { why: "cannot trace inputs" },
     }
     refuse_outside_operands(checkout.root, here, job.args.view_of())?
-    refuse_manifests(checkout.root, snapshot.manifests, job.exec.compiler)?
+    refuse_manifests(checkout.root, snapshot.manifests, job.exec.compiler, invocation_link_os(invocation))?
     let family = package_family(snapshot.manifests)
     let lineage = session_lineage(checkout.root, snapshot.manifests)?
     let env = compile_env()
