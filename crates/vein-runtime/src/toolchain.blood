@@ -101,9 +101,87 @@ pub fn Compiler.locate() -> Compiler needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     compiler_in(vein_sys.current_exe_dir())?
 }
 
-pub fn Compiler.version(c: Compiler) -> Option<str> {
-    let dir = leaf_name(parent_of(c.path))
-    if dir.len() > 1 && dir.starts_with("v") { .Some(dir[1..dir.len()].clone()) } else { .None }
+priv const VERSION_MAGIC: str = "VEIN-VERSION-1"
+
+priv fn release_version(text: str) -> bool {
+    let parts = text.split(".")
+    if text.len() > 64 || parts.len() != 3 { return false }
+    for part in parts {
+        if part.is_empty() || (part.len() > 1 && part.byte(0) == '0') { return false }
+        for i in 0..part.len() {
+            if part.byte(i) < '0' || part.byte(i) > '9' { return false }
+        }
+    }
+    true
+}
+
+pub fn banner_version(banner: str) -> Option<str> {
+    let lines = banner.split("\n")
+    if lines.is_empty() { return .None }
+    let words = lines[0].trim().split(" ")
+    if words.len() < 2 || words[0] != "blood" || !release_version(words[1]) { return .None }
+    .Some(words[1].clone())
+}
+
+pub fn version_command(path: str) -> vein_sys.CommandSpec {
+    let spec = vein_sys.CommandSpec.new(path)
+    spec.arg("--version")
+    spec.cwd = "/"
+    spec.env("BLOOD_TOOLCHAIN", "local")
+    spec
+}
+
+priv fn reported_version(path: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    match (try vein_sys.run_command(version_command(path))) {
+        .Ok(out) => if out.exit_code == 0 { banner_version(std.text.from_utf8_slice(out.stdout.view_of()) ?? "") } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+priv fn compiler_mark(path: str) -> Option<FileMark> needs { std.sys.Fs } {
+    try {
+        follow_mark(path)?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn version_body(path: str, key: str, version: str) -> str {
+    "$VERSION_MAGIC\n$path\n$key\n$version\n"
+}
+
+priv fn sealed_version(path: str, key: str, version: str) -> str {
+    let body = version_body(path, key, version)
+    "$body${digest_of_text(body).to_hex()}\n"
+}
+
+priv fn recorded_version(record: str, path: str, key: str) -> Option<str> needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text(record)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let lines = text.split("\n")
+    if lines.len() != 6 || !release_version(lines[3]) { return .None }
+    if text == sealed_version(path, key, lines[3]) { .Some(lines[3].clone()) } else { .None }
+}
+
+pub fn Compiler.version(c: Compiler, cache: DigestCache) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let before = compiler_mark(c.path)?
+    let key = mark_key(before)
+    let record = index_path(cache, "versions", c.path)
+    if recorded_version(record, c.path, key) is .Some(known) { return .Some(known) }
+    let started_ns = std.sys.Clock.wall().ns
+    let version = reported_version(c.path)?
+    let unchanged = match compiler_mark(c.path) {
+        .Some(after) => mark_key(after) == key,
+        .None => false,
+    }
+    if unchanged && mark_is_settled(before, started_ns, cache.window_ns) {
+        let _: Result<(), std.sys.IoError> = try vein_sys.atomic_write(record, std.bytes.of_str(sealed_version(c.path, key, version)).view_of())
+    }
+    .Some(version)
 }
 
 pub fn pin_matches(pin: str, version: Option<str>) -> bool {

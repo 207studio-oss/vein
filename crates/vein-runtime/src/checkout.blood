@@ -161,16 +161,175 @@ priv fn leaves_root(root: str, manifest: str, value: str) -> bool {
     below(root, std.path.normalize(joined)).is_none()
 }
 
-pub fn manifest_objection(root: str, manifest: str, text: str, compiler_version: Option<str>, pin_ignored: bool) -> Option<str> {
-    for raw in text.split("\n") {
+@derive(Copy, Eq, Show)
+pub enum LinkOs { Linux, MacOs, Windows }
+
+pub fn LinkOs.key(os: LinkOs) -> str {
+    match os {
+        .Linux => "linux",
+        .MacOs => "macos",
+        .Windows => "windows",
+    }
+}
+
+pub fn spelled_link_os(spelling: str) -> Option<LinkOs> {
+    let found: Option<LinkOs> = .None
+    for part in spelling.trim().split("-") {
+        if part.starts_with("android") { return .None }
+        let named: Option<LinkOs> = if part == "linux" {
+            .Some(.Linux)
+        } else if part == "windows" {
+            .Some(.Windows)
+        } else if part.starts_with("darwin") || part.starts_with("macos") {
+            .Some(.MacOs)
+        } else {
+            .None
+        }
+        if named.is_some() {
+            if found.is_some() && found != named { return .None }
+            found = named
+        }
+    }
+    found
+}
+
+pub fn link_os_for(target: str, native_override: str, host: std.os.Os) -> Option<LinkOs> {
+    if target != "host" { return spelled_link_os(target) }
+    if !native_override.trim().is_empty() { return .None }
+    match host {
+        .Linux => .Some(.Linux),
+        .MacOs => .Some(.MacOs),
+        .Windows => .Some(.Windows),
+        .Wasm => .None,
+    }
+}
+
+priv fn native_override() -> str needs { std.sys.Env } {
+    let .Some(raw) = std.sys.Env.var_bytes("BLOOD_NATIVE_TARGET") else { return "" }
+    std.text.from_utf8_slice(raw.view_of()) ?? "?"
+}
+
+priv fn invocation_link_os(invocation: Invocation) -> Option<LinkOs> needs { std.sys.Env } {
+    link_os_for(invocation.target, native_override(), std.os.target())
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn word_end(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && is_word_byte(text.byte(at)) { at += 1 }
+    at
+}
+
+priv fn after_space(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && (text.byte(at) == ' ' || text.byte(at) == '\t' || text.byte(at) == '\r' || text.byte(at) == '\n') { at += 1 }
+    at
+}
+
+priv fn link_brace(text: str, from: u64) -> Option<u64> {
+    let colon = after_space(text, from)
+    if colon >= text.len() || text.byte(colon) != ':' { return .None }
+    let head = after_space(text, colon + 1)
+    let head_end = word_end(text, head)
+    if text[head..head_end] != "Link" { return .None }
+    let brace = after_space(text, head_end)
+    if brace < text.len() && text.byte(brace) == '{' { .Some(brace) } else { .None }
+}
+
+priv fn string_end(text: str, quote: u64) -> Option<u64> {
+    let n = text.len()
+    if quote > 0 && (text.byte(quote - 1) == 'r' || text.byte(quote - 1) == '#') { return .None }
+    if quote + 2 < n && text.byte(quote + 1) == '"' && text.byte(quote + 2) == '"' { return .None }
+    let at = quote + 1
+    while at < n {
+        let b = text.byte(at)
+        if b == '"' { return .Some(at + 1) }
+        if b == '$' && at + 1 < n && text.byte(at + 1) == '{' { return .None }
+        at += if b == '\\' { 2 } else { 1 }
+    }
+    .None
+}
+
+priv fn line_end(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && text.byte(at) != '\n' { at += 1 }
+    at
+}
+
+priv fn blanked(text: str, cuts: Vec<(u64, u64)>) -> str {
+    let out = ""
+    let kept: u64 = 0
+    for (start, end) in cuts {
+        out.push(text[kept..start])
+        for i in start..end {
+            out.push(if text.byte(i) == '\n' { "\n" } else { " " })
+        }
+        kept = end
+    }
+    out.push(text[kept..text.len()])
+    out
+}
+
+pub fn active_link_text(text: str, active: Option<LinkOs>) -> str {
+    let .Some(os) = active else { return text.clone() }
+    let cuts: Vec<(u64, u64)> = []
+    let depth: u64 = 0
+    let skipping: Option<(u64, u64)> = .None
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == '/' && at + 1 < text.len() && text.byte(at + 1) == '/' {
+            at = line_end(text, at)
+        } else if b == '"' {
+            let .Some(end) = string_end(text, at) else { return text.clone() }
+            at = end
+        } else if b == '\'' {
+            return text.clone()
+        } else if b == '{' {
+            depth += 1
+            at += 1
+        } else if b == '}' {
+            if depth == 0 { return text.clone() }
+            depth -= 1
+            if skipping is .Some((start, outer)) && outer == depth {
+                cuts.push((start, at + 1))
+                skipping = .None
+            }
+            at += 1
+        } else if is_word_byte(b) {
+            let end = word_end(text, at)
+            let key = text[at..end]
+            let foreign = skipping.is_none() && key != os.key() && (key == "linux" || key == "macos" || key == "windows")
+            if foreign && link_brace(text, end) is .Some(brace) {
+                skipping = .Some((at, depth))
+                depth += 1
+                at = brace + 1
+            } else {
+                at = end
+            }
+        } else {
+            at += 1
+        }
+    }
+    if skipping.is_some() || depth != 0 { return text.clone() }
+    blanked(text, cuts)
+}
+
+pub fn manifest_objection(root: str, manifest: str, text: str, compiler_version: Option<str>, pin_ignored: bool, active: Option<LinkOs>) -> Option<str> {
+    for raw in active_link_text(text, active).split("\n") {
         let line = raw.trim()
         for field in UNBOUNDED_LINK_FIELDS.split(" ") {
             if line.contains(field) { return .Some("native link inputs are not traced ($field)") }
         }
         if line.starts_with("toolchain:") && !pin_ignored {
             let pins = quoted_strings(line)
-            if pins.len() != 1 || !pin_matches(pins[0], compiler_version) {
-                return .Some("manifest pins another toolchain")
+            if pins.len() != 1 { return .Some("manifest pins another toolchain") }
+            if !pin_matches(pins[0], compiler_version) {
+                let found: str = compiler_version ?? "unknown"
+                return .Some("manifest pins another toolchain (${pins[0]}, the compiler reports $found)")
             }
         }
         for value in quoted_strings(line) {
@@ -182,15 +341,26 @@ pub fn manifest_objection(root: str, manifest: str, text: str, compiler_version:
     .None
 }
 
-priv fn refuse_manifests(root: str, manifests: Vec<ManifestFile>, compiler: Compiler) needs { std.sys.Env } fails { Declined } {
-    let choice = std.sys.Env.var("BLOOD_TOOLCHAIN")
-    let ignored = choice.is_some()
-    if choice is .Some(wanted) && wanted != "local" && !wanted.is_empty() && !pin_matches(wanted, compiler.version()) {
+priv fn pins_toolchain(manifests: Vec<ManifestFile>) -> bool {
+    for manifest in manifests {
+        for raw in manifest.text.split("\n") {
+            if raw.trim().starts_with("toolchain:") { return true }
+        }
+    }
+    false
+}
+
+priv fn refuse_manifests(root: str, manifests: Vec<ManifestFile>, compiler: Compiler, cache: DigestCache, active: Option<LinkOs>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Declined } {
+    let chosen: str = std.sys.Env.var("BLOOD_TOOLCHAIN") ?? ""
+    let ignored = !chosen.is_empty()
+    let named = ignored && chosen != "local"
+    let version: Option<str> = if named || (!ignored && pins_toolchain(manifests)) { compiler.version(cache) } else { .None }
+    if named && !pin_matches(chosen, version) {
         fail Declined { why: "BLOOD_TOOLCHAIN names another version" }
     }
     for manifest in manifests {
         if !manifest.fault.is_empty() { fail Declined { why: "${manifest.fault}: ${manifest.path}" } }
-        if manifest_objection(root, manifest.path, manifest.text, compiler.version(), ignored) is .Some(why) {
+        if manifest_objection(root, manifest.path, manifest.text, version, ignored, active) is .Some(why) {
             fail Declined { why: why.clone() }
         }
     }

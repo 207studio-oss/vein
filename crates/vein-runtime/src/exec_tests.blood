@@ -115,7 +115,7 @@ test "vein_runtime the compiler gets the same daemon environment whether or not 
     }
 }
 
-priv fn check_probe(store: CasStore, ws: str, compiler: str, set: Vec<(str, str)>) -> vein_core.ProbeId needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, StoreError, Declined, CheckFailed } {
+priv fn check_probe(store: CasStore, ws: str, compiler: str, set: Vec<(str, str)>) -> vein_core.ProbeId needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, StoreError, Declined, CheckFailed } {
     let patch = check_clean_patch(set)?.set("DEVELOPER_DIR", std.path.join(ws, "no-developer"))?
     provide { std.sys.Env.Overlay(patch) } {
         let args: Vec<str> = ["build"]

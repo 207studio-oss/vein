@@ -42,9 +42,7 @@ priv fn host_into(mut report: Report) needs { std.os.Libc, std.sys.Process, std.
 }
 
 priv fn version_of(path: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { vein_sys.ProcessError } {
-    let spec = vein_sys.CommandSpec.new(path)
-    spec.arg("--version")
-    let out = vein_sys.run_command(spec)?
+    let out = vein_sys.run_command(vein_runtime.version_command(path))?
     if out.exit_code != 0 { fail vein_sys.ProcessError.Io { detail: "--version exited ${out.exit_code}" } }
     let text = std.text.from_utf8_slice(out.stdout.view_of()) ?? ""
     text.trim().clone()
