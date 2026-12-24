@@ -4,6 +4,9 @@ const NS_PER_SEC: i64 = 1_000_000_000
 const EXECUTABLE_MODE: u32 = 493
 const REGULAR_MODE: u32 = 420
 const EXEC_BITS: u16 = 73
+const PRIVATE_DIR_MODE: u16 = 448
+const PERMISSION_BITS: u16 = 4095
+const OTHERS_WRITE_BITS: u16 = 18
 
 @derive(Copy, Eq)
 pub struct FileStamp {
@@ -105,6 +108,79 @@ pub fn is_executable_file(path: str) -> bool needs { std.sys.Fs } fails { std.sy
     } catch {
         std.sys.IoError { kind, path: at } => if kind is .NotFound { false } else { fail std.sys.io(kind, at) },
     }
+}
+
+priv fn without_trailing_slashes(path: str) -> str {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' {
+        end -= 1
+    }
+    path[0..end].clone()
+}
+
+priv fn names_an_entry(path: str) -> bool {
+    std.path.is_abs(path) && !path.ends_with("/.") && !path.ends_with("/..")
+}
+
+priv fn lstat_owned(path: str) -> (std.sys.Stat, bool) needs { std.os.Libc } fails { std.sys.IoError } {
+    try {
+        let raw = std.os.lstat(path)?
+        let owned = std.os.current_euid() is .Some(euid) && std.sys.stat_uid(raw) == euid
+        (std.sys.stat_meta(raw), owned)
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, path),
+    }
+}
+
+priv fn open_dir_nofollow(path: str) -> std.os.Fd needs { std.os.Libc } fails { std.sys.IoError } {
+    try {
+        std.os.open(path, std.os.O_RDONLY | std.os.o_directory() | std.os.o_nofollow(), 0)?
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, path),
+    }
+}
+
+pub fn is_private_dir(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let entry = without_trailing_slashes(path)
+    if !names_an_entry(entry) {
+        return false
+    }
+    try {
+        let (st, owned) = lstat_owned(entry)?
+        owned && st.kind is .Dir && st.mode & PERMISSION_BITS == PRIVATE_DIR_MODE
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn ensure_private_dir(path: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let entry = without_trailing_slashes(path)
+    if !names_an_entry(entry) {
+        fail std.sys.io(.Invalid, path)
+    }
+    make_parent_dirs(entry)?
+    try {
+        std.sys.Fs.create_dir_mode(entry, PRIVATE_DIR_MODE.to_u32())?
+    } catch {
+        std.sys.IoError { kind, path: at } => if !(kind is .Exists) { fail std.sys.io(kind, at) },
+    }
+    let (found, owned) = lstat_owned(entry)?
+    if !(found.kind is .Dir) {
+        fail std.sys.io(.NotDir, path)
+    }
+    if !owned || found.mode & OTHERS_WRITE_BITS != 0 {
+        fail std.sys.io(.Denied, path)
+    }
+    if found.mode & PERMISSION_BITS == PRIVATE_DIR_MODE {
+        return
+    }
+    let fd = open_dir_nofollow(entry)?
+    defer std.sys.close_quiet(move fd)
+    let held = std.sys.Fs.stat_fd(fd)?
+    if held.inode != found.inode || held.dev != found.dev || held.mode & OTHERS_WRITE_BITS != 0 {
+        fail std.sys.io(.Denied, path)
+    }
+    std.sys.set_file_mode(fd, PRIVATE_DIR_MODE.to_u32())?
 }
 
 pub fn walk_files(dir: str) -> Vec<WalkEntry> needs { std.sys.Fs } fails { std.sys.IoError, NonUtf8Name } {
