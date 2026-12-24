@@ -1,6 +1,6 @@
 # Architecture
 
-VEIN is a content-addressed cache in front of the Blood compiler. This page describes what it hashes, how one invocation runs, how a stored result is checked before it is replayed, and how processes and machines share results. Everything here is derived from the source in `crates/`; file names are given so you can check.
+VEIN is a content-addressed cache in front of the Blood compiler. Version 0.1.0 is a cache-hit accelerator for git worktrees, concurrent agents and the Warp Remote CAS: it makes a build fast when a verified result already exists somewhere, and a true zero-cache build still runs the full compile. This page describes what it hashes, how one invocation runs, how a stored result is checked before it is replayed, and how processes and machines share results. Everything here is derived from the source in `crates/`; file names are given so you can check.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="media/architecture-dark.svg">

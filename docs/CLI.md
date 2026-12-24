@@ -144,7 +144,7 @@ Polls the workspace's source and manifest stamps every `N` ms (default 200, rang
 
 ### `vein bench`
 
-Generates a 41-file, 361-function Blood project in a temporary directory and measures VEIN against plain `blood` with the compiler VEIN would use, 6 samples per row, alternating which goes first. Rows: warm hit, cold builds with and without a remote, a one-file edit, a `vein watch` pre-warmed edit, and fresh edited worktrees under each `VEIN_FORK` policy. It prints the load average (with a warning when it exceeds the CPU count), medians and ranges, per-pair differences and ratios, then either `checks: every hit and miss had the expected disposition; every hit was byte-identical` (exit 0) or one `FAILED …` line per problem (exit 1).
+Generates a 41-file, 361-function Blood project in a temporary directory and measures VEIN against plain `blood` with the compiler VEIN would use, 6 samples per row, alternating which goes first. Rows: warm hit, zero-cache misses into an empty store (with and without a primed toolchain), a hit from a second worktree, remote cache hits on an empty local store from a `file://` remote and from `vein serve`, a one-file edit, a `vein watch` pre-warmed edit, and fresh edited worktrees under each `VEIN_FORK` policy. It prints the load average (with a warning when it exceeds the CPU count), medians and ranges, per-pair differences and ratios, then either `checks: every hit and miss had the expected disposition; every hit was byte-identical` (exit 0) or one `FAILED …` line per problem (exit 1).
 
 ## Caching rules for `vein blood`
 

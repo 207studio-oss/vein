@@ -71,8 +71,9 @@ def banner(t):
     width, height = 1280, 340
     body = backdrop(width, height, t, "bannerBg")
     body.append(text(76, 170, "VEIN", 104, t["text"], 800, extra=' letter-spacing="8"'))
+    body.append(text(392, 170, "v0.1.0", 24, t["muted"], 600, family=MONO))
     body.append(text(80, 214, "Content-addressed build cache for the Blood compiler", 26, t["text"], 600))
-    body.append(text(80, 248, "One compile per machine or team, replayed in milliseconds in every worktree.", 18, t["muted"]))
+    body.append(text(80, 248, "Cache-hit accelerator for git worktrees, multi-agent builds and Warp Remote CAS.", 18, t["muted"]))
     x = 80
     for chip in ["904.5× fresh-worktree build", "1,240.9× blood check", "byte-identical outputs"]:
         w = len(chip) * 8.4 + 30
@@ -119,17 +120,17 @@ def verdict(stock, vein):
 
 def benchmarks(t, m):
     reuse = [
-        ("Fresh worktree · release build", "new git worktree after one cold build", ("fresh_worktree", "S"), ("fresh_worktree", "V")),
-        ("Fresh worktree · blood check", "type and ownership check", ("check_fresh_worktree", "S"), ("check_fresh_worktree", "V")),
-        ("Fresh worktree · after a 1-line edit", "the edit was already built in another worktree", ("fresh_worktree_same_edit", "S"), ("fresh_worktree_same_edit", "V")),
-        ("Empty store · remote CAS pull", "vein serve on loopback, vs a stock cold build", ("cold", "S"), ("remote_pull_empty_store", "V")),
-        ("4 parallel worktrees · cold (wall)", "VEIN: 1 compile, 3 coalesced", ("parallel4_wall", "S"), ("parallel4_wall", "V")),
-        ("No-op rebuild · same worktree", "nothing changed", ("noop", "S"), ("noop", "V")),
+        ("Fresh worktree · release build", "local hit: new git worktree after one build", ("fresh_worktree", "S"), ("fresh_worktree", "V")),
+        ("Fresh worktree · blood check", "local hit: type and ownership check", ("check_fresh_worktree", "S"), ("check_fresh_worktree", "V")),
+        ("Fresh worktree · after a 1-line edit", "local hit: the edit was built in another worktree", ("fresh_worktree_same_edit", "S"), ("fresh_worktree_same_edit", "V")),
+        ("Remote cache hit · empty local store (loopback)", "Warp Remote CAS, no compile · vs stock zero-cache cold build", ("cold", "S"), ("remote_pull_empty_store", "V")),
+        ("4 agents, same commit, empty store (wall)", "1 compile shared: 3 of 4 coalesced", ("parallel4_wall", "S"), ("parallel4_wall", "V")),
+        ("No-op rebuild · same worktree", "local hit: nothing changed", ("noop", "S"), ("noop", "V")),
     ]
     cost = [
-        ("Cold release build · first miss", "hash, stage and publish around the compile", ("cold", "S"), ("cold", "V")),
-        ("1-line edit · same worktree", "incremental recompile", ("edit_incremental", "S"), ("edit_incremental", "V")),
-        ("Cold blood check · first miss", "nothing to reuse yet", ("check_cold", "S"), ("check_cold", "V")),
+        ("True zero-cache cold build", "first miss: hash, stage and publish around the compile", ("cold", "S"), ("cold", "V")),
+        ("1-line edit · same worktree", "incremental miss", ("edit_incremental", "S"), ("edit_incremental", "V")),
+        ("Zero-cache blood check", "first miss: nothing to reuse yet", ("check_cold", "S"), ("check_cold", "V")),
     ]
     width, row_h, top = 1280, 58, 132
     height = top + (len(reuse) + len(cost)) * row_h + 2 * 40 + 118
@@ -140,7 +141,7 @@ def benchmarks(t, m):
         return x0 + (math.log10(value) - lo) / (hi - lo) * (x1 - x0)
 
     body = backdrop(width, height, t, "benchBg")
-    body.append(text(40, 52, "VEIN vs stock blood: measured medians", 26, t["text"], 700))
+    body.append(text(40, 52, "VEIN v0.1.0 vs stock blood: measured medians", 26, t["text"], 700))
     body.append(text(40, 80, "Real-world 22k-LOC Blood 0.0.19 workspace · wall time, log scale, lower is better · n = 5 (n = 3 for parallel)", 15, t["muted"]))
     for i, (label, fill) in enumerate([("stock blood 0.0.19", t["stock"]), ("vein + vein-blood-driver", t["accent"])]):
         lx = 40 + i * 230
@@ -154,7 +155,7 @@ def benchmarks(t, m):
         body.append(text(gx, rows_end + 12, label, 12, t["faint"], 500, "middle", MONO))
 
     y = top
-    for heading, rows in [("Reuse across worktrees, CI runners and machines", reuse), ("First-miss and incremental cost", cost)]:
+    for heading, rows in [("Cache hits: worktrees, agents, Warp Remote CAS (accelerated)", reuse), ("Zero-cache and incremental compiles (not accelerated)", cost)]:
         body.append(text(40, y + 24, heading.upper(), 12, t["faint"], 700, extra=' letter-spacing="1.2"'))
         body.append(f'<line x1="40" y1="{y + 32}" x2="{width - 40}" y2="{y + 32}" stroke="{t["border"]}"/>')
         y += 40

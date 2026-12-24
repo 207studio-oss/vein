@@ -1,24 +1,35 @@
 # Benchmarks
 
-This page documents the measurements behind the README: what was run, on what, how often, and every number that came out, including the scenarios where VEIN is slower than stock `blood`.
+This page documents the measurements behind the README for VEIN v0.1.0: what was run, on what, how often, and every number that came out, including the scenarios where VEIN is slower than stock `blood`.
+
+VEIN v0.1.0 is a **worktree, multi-agent and Warp Remote CAS cache-hit accelerator**. The large speedups below are all cache hits: a result was replayed from the local store, shared with a concurrent build of the same commit, or fetched from a Warp Remote CAS server. VEIN is **not** a zero-cache cold-compile accelerator: the true zero-cache cold build took 47.437 s with stock `blood` and 52.101 s with VEIN, a +9.8% first-miss cost.
 
 - Raw data: [`docs/benchmarks/results-2026-12-24.csv`](benchmarks/results-2026-12-24.csv) (178 rows, one per run).
 - Charts: [`docs/media/benchmarks-dark.svg`](media/benchmarks-dark.svg) and [`docs/media/benchmarks-light.svg`](media/benchmarks-light.svg) are generated from that CSV by [`docs/media/render.py`](media/render.py); CI fails if they drift from it.
 
 ## Summary
 
+### Cache hits: what VEIN accelerates
+
 | Scenario | n | Stock `blood` | `vein` | Result |
 | :--- | ---: | ---: | ---: | ---: |
-| Fresh worktree, release build | 5 | 19.898 s | **0.022 s** | **904.5× faster** |
-| Fresh worktree, `blood check` | 5 | 8.686 s | **0.007 s** | **1,240.9× faster** |
-| Fresh worktree after a 1-line edit | 5 | 19.557 s | **0.029 s** | **674.4× faster** |
-| 4 parallel worktrees, cold (wall) | 3 | 233.557 s | **50.791 s** | **4.6× faster** |
-| Empty store, Warp Remote CAS pull (loopback) | 5 | 47.437 s (cold) | **0.258 s** | **183.9× faster** |
-| Empty store, Warp Remote CAS pull (loopback) | 5 | 19.898 s (fresh worktree) | **0.258 s** | **77.1× faster** |
-| No-op rebuild, same worktree | 5 | 0.096 s | **0.049 s** | 2.0× faster |
-| Cold release build (first miss) | 5 | 47.437 s | 52.101 s | +9.8% slower |
-| 1-line edit, same worktree | 5 | 8.980 s | 10.664 s | +18.8% slower |
-| Cold `blood check` (first miss) | 5 | 8.700 s | 11.516 s | +32.4% slower |
+| Fresh worktree, release build (local hit) | 5 | 19.898 s | **0.022 s** | **904.5× faster** |
+| Fresh worktree, `blood check` (local hit) | 5 | 8.686 s | **0.007 s** | **1,240.9× faster** |
+| Fresh worktree after a 1-line edit (local hit) | 5 | 19.557 s | **0.029 s** | **674.4× faster** |
+| 4 agents build the same commit at once on an empty store (wall; 1 compile + 3 coalesced) | 3 | 233.557 s | **50.791 s** | **4.6× faster** |
+| Warp Remote CAS: remote cache hit on an empty local store (loopback), vs stock fresh-worktree build | 5 | 19.898 s | **0.258 s** | **77.1× faster** |
+| Warp Remote CAS: remote cache hit on an empty local store (loopback), vs stock zero-cache cold build | 5 | 47.437 s | **0.258 s** | **183.9× faster** |
+| No-op rebuild, same worktree (local hit) | 5 | 0.096 s | **0.049 s** | 2.0× faster |
+
+The 0.258 s Warp Remote CAS figure is a **remote cache hit on an empty local store over loopback**: VEIN compiled nothing; it downloaded the stored result from `vein serve`, verified it and installed it. It is not a cold build. The 4-agent row is a cache-sharing win too: one agent compiled (50.8 s, slower than a single stock build) and the other three replayed its result instead of compiling.
+
+### Zero-cache and incremental compiles: what VEIN does not accelerate
+
+| Scenario | n | Stock `blood` | `vein` | Result |
+| :--- | ---: | ---: | ---: | ---: |
+| True zero-cache cold build (first miss, empty store, release) | 5 | 47.437 s | 52.101 s | **+9.8% slower** |
+| 1-line edit, same worktree (incremental miss) | 5 | 8.980 s | 10.664 s | +18.8% slower |
+| Zero-cache `blood check` (first miss) | 5 | 8.700 s | 11.516 s | +32.4% slower |
 
 All values are medians of wall-clock time. Ratios are stock median ÷ VEIN median; percentages are VEIN median ÷ stock median − 1.
 
@@ -48,15 +59,15 @@ Rounds interleave the configurations and rotate which goes first (visible in the
 
 | CSV name | What was measured |
 | :--- | :--- |
-| `cold` | First release build of the workspace; for V, a miss into an empty store |
+| `cold` | True zero-cache cold build: the first release build of the workspace; for V, a miss into an empty store |
 | `noop` | The same release build again in the same worktree, nothing changed |
 | `fresh_worktree` | Release build in a new git worktree of the same commit, after the cold build |
 | `edit_incremental` | Release build in the same worktree after a 1-line edit |
 | `fresh_worktree_same_edit` | Release build in a new worktree carrying the same 1-line edit, after it was built once |
 | `check_cold`, `check_fresh_worktree` | `blood check`, first run and then in a new worktree |
-| `parallel4_job1..4`, `parallel4_wall` | Four worktrees building cold at the same time; per-job times and the wall time of the whole set |
-| `remote_push_cold` | V cold build with `VEIN_REMOTE_WRITE=1` against `vein serve` on loopback |
-| `remote_pull_empty_store` | V build with an empty local store, pulling from that server |
+| `parallel4_job1..4`, `parallel4_wall` | Four worktrees building the same commit at the same time with nothing cached; per-job times and the wall time of the whole set. With VEIN, one job compiles and three are coalesced onto it |
+| `remote_push_cold` | V zero-cache cold build with `VEIN_REMOTE_WRITE=1`, uploading to `vein serve` on loopback |
+| `remote_pull_empty_store` | Remote cache hit on an empty local store: a V build with nothing in its local store, served by that loopback server without compiling |
 | `prime_deps`, `cold_after_prime` | `vein toolchain prime --deps`, then a cold V build that uses the sealed library bundle |
 | `asis_cold`, `asis_fresh_worktree` | The unmodified workspace, before the bypass fixes (see below) |
 
@@ -130,7 +141,7 @@ Medians, minimums and maximums in seconds. "VEIN dispositions" counts what VEIN 
 ## Output verification
 
 - Every one of the 178 runs exited 0.
-- Every release build from the same source state produced the same binary in S, D and V: `f8c785123ce12950` for the unedited workspace (including the 12 parallel jobs, the remote push and the remote pull) and `dc6a009f177eb75a` after the 1-line edit. Hits, coalesced runs and remote hits replayed exactly the bytes a compile produced.
+- Every release build from the same source state produced the same binary in S, D and V: `f8c785123ce12950` for the unedited workspace (including the 12 parallel jobs, the remote push and the remote cache hits) and `dc6a009f177eb75a` after the 1-line edit. Hits, coalesced runs and remote hits replayed exactly the bytes a compile produced.
 - The build after `vein toolchain prime --deps` produced a different binary, `a27e2b572ccb01c8`, identical across its 3 runs. It links against the sealed library bundle, so it is not expected to match the non-bundle build byte for byte.
 
 ## Where the time goes
@@ -143,11 +154,11 @@ The driver on its own was slower than stock `blood` on every non-trivial build i
 | 1-line edit, same worktree | +6.3% | +11.7% | +18.8% |
 | Cold `blood check` | +22.9% | +7.7% | +32.4% |
 | Fresh worktree, release build | +17.4% | 1,062.1× faster | 904.5× faster |
-| 4 parallel worktrees (wall) | +5.7% | 4.9× faster | 4.6× faster |
+| 4 agents on the same commit (wall) | +5.7% | 4.9× faster | 4.6× faster |
 
 - **Misses.** On a miss VEIN hashes the workspace and toolchain, takes an admission lease, compiles into private staging, re-checks its inputs after the compile and publishes the outputs. On a cold store the toolchain hashing overlaps with the compile.
 - **Incremental edits.** The `edit_incremental` misses were logged as `miss forked`, meaning VEIN restored a stored compiler session into the worktree before compiling (see [ARCHITECTURE.md](ARCHITECTURE.md#sessions-and-forking)). VEIN's own share of that miss was 11.7% over the driver alone; the data does not split it further.
-- **Remote.** Uploading added 3.4% to a cold build (`remote_push_cold` 53.872 s vs `cold` 52.101 s). The pull into an empty store took 0.258 s, about 0.24 s more than a local fresh-worktree hit.
+- **Remote.** Uploading added 3.4% to a cold build (`remote_push_cold` 53.872 s vs `cold` 52.101 s). The remote cache hit on an empty local store (loopback) took 0.258 s, about 0.24 s more than a local fresh-worktree hit.
 - **Library bundle.** `vein toolchain prime --deps` took 76.431 s; the cold build after it took 48.920 s, 6.1% less than a plain VEIN cold build but still 3.1% more than stock. Over one cold build the bundle does not pay for itself.
 - **Parallel.** With VEIN one job compiled and the other three were coalesced onto it, so all four finished within 0.1 s of each other. Round 2 of the driver-only run took 755.088 s of wall time against 243.357 s and 246.869 s for the other rounds; the cause was not investigated, and the median is reported.
 
@@ -156,7 +167,7 @@ The driver on its own was slower than stock `blood` on every non-trivial build i
 - One workspace, one machine, one day. Other workspaces, file systems and CPUs will differ.
 - The VM was not idle: 1-minute load averages ranged from 2.46 to 10.73 across runs (recorded per row).
 - n is 5 for most scenarios and 3 for the parallel, bundle and unmodified-workspace scenarios.
-- The remote server ran on loopback, so the pull numbers do not include network latency or bandwidth.
+- The remote server ran on loopback, so the remote cache hit numbers do not include network latency or bandwidth.
 - The harness that drove these runs lived beside the private workspace and is not part of this repository. The CSV is published as recorded.
 
 ## Reproducing on your own workspace

@@ -9,8 +9,9 @@
 <br/>
 
 [![CI](https://github.com/207studio-oss/vein/actions/workflows/ci.yml/badge.svg)](https://github.com/207studio-oss/vein/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-v0.1.0-c62a2f.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Blood 0.0.19](https://img.shields.io/badge/Blood-0.0.19-c62a2f.svg)](https://github.com/anomalyco/blood/releases/tag/v0.0.19)
+[![Blood 0.0.19](https://img.shields.io/badge/Blood-0.0.19-informational.svg)](https://github.com/anomalyco/blood/releases/tag/v0.0.19)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-informational.svg)](#requirements)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-178%20runs%2C%20byte--identical-brightgreen.svg)](docs/BENCHMARKS.md)
 
@@ -23,6 +24,7 @@
   <a href="#honest-caveats">Caveats</a>
 </p>
 
+**VEIN v0.1.0: a worktree, multi-agent and Warp Remote CAS cache-hit accelerator for Blood.**<br/>
 *One compile per machine, or per team. Verified replay in milliseconds in every worktree, agent and CI runner.*
 
 </div>
@@ -31,14 +33,17 @@
 
 ## Why VEIN?
 
+> [!IMPORTANT]
+> **VEIN v0.1.0 accelerates cache hits, not cold compiles.** It wins when a verified result already exists: in the local store (another worktree or an earlier run), in another process building the same commit (multi-agent coalescing), or on a Warp Remote CAS server. It does not make a zero-cache cold compile faster: that still runs the full compiler, and under VEIN it took **52.101 s** against **47.437 s** for stock `blood` (**+9.8%** first-miss cost).
+
 Blood's compiler keeps its incremental state in each checkout's `.blood/` directory. That works for one developer in one checkout. It does not help when several agents, git worktrees and CI runners build the same commit at the same time: each of them starts from nothing. On the real-world workspace we measured, a stock release build in a fresh worktree took **19.9 s** and `blood check` took **8.7 s**, even though the identical commit had just been built next door.
 
 **VEIN** sits in front of the compiler. You run `vein blood <args>` instead of `blood <args>`; VEIN computes a content-addressed key from everything the compile can observe and either replays verified outputs from its store or runs the compiler once and stores the result.
 
 - **Replay across worktrees and machines.** Keys use workspace-relative paths, so the same commit hits in any worktree. The fresh-worktree release build above drops to **22 ms** and `blood check` to **7 ms**, with byte-identical output.
 - **Sound, or it steps aside.** VEIN caches only what it can trace: Blood sources, manifests, the lock file, the compiler and its standard library, the host C toolchain and the compiler's environment. When a compile could read something else (native link inputs for the target OS, untraceable `BLOOD_*` paths, unknown flags, outputs outside the workspace), VEIN *bypasses*: it runs the compiler exactly as you invoked it and stores nothing. Every replay re-checks the recorded reads and re-hashes every object it replays.
-- **One compile for N concurrent builders.** A per-key flight lock lets one process compile while the others wait and replay its result. Four cold worktrees building in parallel took **50.8 s** of wall time instead of **233.6 s**. A cross-process admission gate leases memory from recorded RSS peaks and live host pressure to keep concurrent compiles from pushing the machine into swap.
-- **Warp Remote CAS.** `vein serve` is a built-in HTTP/1.1 cache server; `file://` remotes work on a shared volume. Every downloaded object is verified against its BLAKE3 digest before use. An empty store pulled the release build from a loopback server in **258 ms**.
+- **One compile for N concurrent builders.** A per-key flight lock lets one process compile while the others wait and replay its result. Four worktrees building the same commit at once on an empty store shared one compile and finished in **50.8 s** of wall time instead of **233.6 s**; the compile itself was not faster. A cross-process admission gate leases memory from recorded RSS peaks and live host pressure to keep concurrent compiles from pushing the machine into swap.
+- **Warp Remote CAS.** `vein serve` is a built-in HTTP/1.1 cache server; `file://` remotes work on a shared volume. Every downloaded object is verified against its BLAKE3 digest before use. A remote cache hit on an empty local store (loopback) replayed the release build in **258 ms**, without compiling.
 - **Optional patched driver.** `scripts/sync-driver.sh` builds `vein-blood-driver`, Blood 0.0.19 with [`patches/vein-driver.patch`](patches/vein-driver.patch), which lets one resident compiler daemon serve every worktree and adds sealed library bundles. VEIN finds it automatically and also works with stock `blood`.
 
 ---
@@ -53,19 +58,28 @@ Blood's compiler keeps its incremental state in each checkout's `.blood/` direct
 
 Medians on a real-world 22k-LOC Blood 0.0.19 workspace (122 `.blood` files, 21,963 lines, 11.4 MB release binary), on a Linux 6.12 x86_64 VM with an 8-core Intel Xeon, 15 GiB RAM and Clang/LLD 19.1.7. All 178 runs exited 0, and every release binary was byte-identical across stock `blood`, `vein-blood-driver` and `vein` (SHA-256 prefixes below).
 
+### Cache hits: what VEIN accelerates
+
 | Scenario | n | Stock `blood` | `vein` | Result | Output SHA-256 |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| **Fresh worktree, release build** | 5 | 19.898 s | **0.022 s** | **904.5× faster** | `f8c785123ce12950` (identical) |
-| **Fresh worktree, `blood check`** | 5 | 8.686 s | **0.007 s** | **1,240.9× faster** | no artifact |
-| **Fresh worktree after a 1-line edit** | 5 | 19.557 s | **0.029 s** | **674.4× faster** | `dc6a009f177eb75a` (identical) |
-| **4 parallel worktrees, cold (wall)** | 3 | 233.557 s | **50.791 s** | **4.6× faster** | `f8c785123ce12950` (1 miss + 3 coalesced) |
-| **Empty store, Warp Remote CAS pull (loopback)** | 5 | 47.437 s cold / 19.898 s fresh worktree | **0.258 s** | **183.9× / 77.1× faster** | `f8c785123ce12950` (remote-hit) |
-| No-op rebuild, same worktree | 5 | 0.096 s | **0.049 s** | 2.0× faster | `f8c785123ce12950` |
-| Cold release build (first miss) | 5 | 47.437 s | 52.101 s | +9.8% slower | `f8c785123ce12950` |
-| 1-line edit, same worktree | 5 | 8.980 s | 10.664 s | +18.8% slower | `dc6a009f177eb75a` |
-| Cold `blood check` (first miss) | 5 | 8.700 s | 11.516 s | +32.4% slower | no artifact |
+| **Fresh worktree, release build** (local hit) | 5 | 19.898 s | **0.022 s** | **904.5× faster** | `f8c785123ce12950` (identical) |
+| **Fresh worktree, `blood check`** (local hit) | 5 | 8.686 s | **0.007 s** | **1,240.9× faster** | no artifact |
+| **Fresh worktree after a 1-line edit** (local hit) | 5 | 19.557 s | **0.029 s** | **674.4× faster** | `dc6a009f177eb75a` (identical) |
+| **4 agents build the same commit at once, empty store** (wall; 1 compile + 3 coalesced) | 3 | 233.557 s | **50.791 s** | **4.6× faster** | `f8c785123ce12950` |
+| **Warp Remote CAS: remote cache hit on an empty local store (loopback)** | 5 | 19.898 s fresh-worktree build · 47.437 s zero-cache cold build | **0.258 s** | **77.1× · 183.9× faster** | `f8c785123ce12950` (remote-hit) |
+| No-op rebuild, same worktree (local hit) | 5 | 0.096 s | **0.049 s** | 2.0× faster | `f8c785123ce12950` |
 
-VEIN wins whenever there is something to reuse, and costs time when there is not: the first miss pays for hashing, staging and publishing, and part of the gap comes from `vein-blood-driver` itself, which was slower than stock `blood` on these cold builds. **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** has the methodology, the driver-only column, min/max for every scenario and the raw CSV.
+The Warp Remote CAS row is a **remote cache hit on an empty local store over loopback**: VEIN compiled nothing, it downloaded the stored result, verified it and installed it. It is not a cold build. The ratios compare that hit against what stock `blood` needs for the same binary without a cache.
+
+### Zero-cache and incremental compiles: what VEIN does not accelerate
+
+| Scenario | n | Stock `blood` | `vein` | Result | Output SHA-256 |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| **True zero-cache cold build** (first miss, empty store, release) | 5 | 47.437 s | 52.101 s | **+9.8% slower** | `f8c785123ce12950` |
+| 1-line edit, same worktree (incremental miss) | 5 | 8.980 s | 10.664 s | +18.8% slower | `dc6a009f177eb75a` |
+| Zero-cache `blood check` (first miss) | 5 | 8.700 s | 11.516 s | +32.4% slower | no artifact |
+
+When there is nothing to reuse, VEIN costs time: the first miss pays for hashing, staging and publishing, and part of the gap comes from `vein-blood-driver` itself, which was slower than stock `blood` on these compiles. **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** has the methodology, the driver-only column, min/max for every scenario and the raw CSV.
 
 > [!NOTE]
 > These runs predate the two bypass fixes in this release. To get past them, the benchmark removed one Windows-only `Link` line from the workspace and exported `BLOOD_TOOLCHAIN=local` for all three configurations. Without those workarounds VEIN bypassed every run (see [Honest caveats](#honest-caveats)). Neither workaround is needed any more; the benchmark has not been re-run on that workspace since.
@@ -77,7 +91,7 @@ VEIN wins whenever there is something to reuse, and costs time when there is not
 vein bench
 ```
 
-`vein bench` generates a 41-file, 361-function Blood project in a temporary directory and runs VEIN and plain `blood` back to back, 6 samples per row, swapping which goes first each round. It reports warm hits, cold rows with and without a remote, a one-file edit, a `vein watch` row and the three `VEIN_FORK` policies, then checks that every hit and miss had the expected disposition and that every hit was byte-identical. Its numbers describe that small generated project, not the table above.
+`vein bench` generates a 41-file, 361-function Blood project in a temporary directory and runs VEIN and plain `blood` back to back, 6 samples per row, swapping which goes first each round. It reports warm hits, zero-cache misses into an empty store, a hit from a second worktree, remote cache hits on an empty local store (`file://` and `vein serve`), a one-file edit, a `vein watch` row and the three `VEIN_FORK` policies, then checks that every hit and miss had the expected disposition and that every hit was byte-identical. Its numbers describe that small generated project, not the table above.
 
 </details>
 
@@ -160,7 +174,7 @@ vein serve --bind 127.0.0.1:7878 --dir /srv/vein-cas
 VEIN_REMOTE_URL=http://127.0.0.1:7878 VEIN_REMOTE_WRITE=1 VEIN_REMOTE_TOKEN="$VEIN_SERVE_TOKEN" \
   vein blood build --release
 
-# 3. Any cold machine or fresh worktree replays it (read-only by default)
+# 3. A machine with an empty local store, or a fresh worktree, gets a remote cache hit (read-only by default)
 VEIN_REMOTE_URL=http://127.0.0.1:7878 VEIN_REMOTE_TOKEN="$VEIN_SERVE_TOKEN" \
   vein blood build --release        # vein: remote-hit
 ```
@@ -219,13 +233,13 @@ Every flag, environment variable, bypass reason and exit code: **[docs/CLI.md](d
 
 ## Honest caveats
 
-- **The first miss is slower than stock `blood`.** +9.8% for a cold release build, +18.8% for a 1-line incremental rebuild in the same worktree and +32.4% for a cold `blood check` in our measurements. VEIN pays off when results are reused: other worktrees, agents, CI runners, machines or repeated builds.
+- **VEIN is not a cold-compile accelerator.** A true zero-cache cold build took 52.101 s under VEIN against 47.437 s stock (+9.8% first-miss cost); a 1-line incremental rebuild in the same worktree cost +18.8% and a zero-cache `blood check` +32.4%. VEIN pays off when results are reused: other worktrees, concurrent agents, CI runners, machines sharing a Warp Remote CAS, or repeated builds.
 - **VEIN bypasses rather than guesses.** Native link inputs for the target OS (`c_sources`, `libs`, `lib_dirs`, `ld_flags`, `c_flags`, `include_dirs`, `frameworks` in `common` or the target's `Link` block), `BLOOD_*` variables that point at untraceable inputs (`BLOOD_STD_STORE`, `BLOOD_SYSROOT` and others), unknown flags, `--pgo` other than `off`, Android or non-Linux/non-Darwin `--target`s, `blood run` and `lint --fix` all run uncached. `VEIN_LOG=1` prints the reason.
 - **Two bypass bugs were found while benchmarking and are fixed in this release.** A Windows-only `windows: Link { libs: ["ntdll"] }` block made VEIN bypass on Linux, and a workspace pinned to `toolchain: "0.0.19"` rejected `vein-blood-driver` unless `BLOOD_TOOLCHAIN=local` was exported. The unmodified workspace bypassed every run (cold 48.985 s vs 45.558 s stock). See the [CHANGELOG](CHANGELOG.md).
 - **Tests are replayed only when Blood itself reused every verdict.** The first `vein blood test` after a change is a miss that is not stored; once Blood reports nothing executed, the run is stored and later runs are hits.
 - **No copy-on-write.** Replays copy verified blobs into staging and install them by atomic rename.
-- **The library bundle did not pay off on a single cold build.** `vein toolchain prime --deps` took 76.4 s, and the cold build after it took 48.9 s (vs 52.1 s for a plain VEIN cold build) and produced a different binary hash. It is optional.
-- **One benchmark workspace, one machine.** The numbers come from one 22k-LOC workspace on one Linux x86-64 VM that was not idle (1-minute load averages are in the raw CSV), and the remote numbers use a loopback server.
+- **The library bundle did not pay off on a single zero-cache build.** `vein toolchain prime --deps` took 76.4 s, and the zero-cache build after it took 48.9 s (vs 52.1 s for a plain VEIN zero-cache build) and produced a different binary hash. It is optional.
+- **One benchmark workspace, one machine.** The numbers come from one 22k-LOC workspace on one Linux x86-64 VM that was not idle (1-minute load averages are in the raw CSV), and the Warp Remote CAS numbers are remote cache hits from a loopback server, so they include no network latency.
 - **Pre-alpha upstream.** Blood is early pre-alpha and VEIN tracks it exactly: the patch and the store format target Blood 0.0.19.
 
 ---
@@ -250,7 +264,7 @@ python3 docs/media/render.py --check   # SVG charts still match docs/benchmarks/
 | **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Store layout, cache keys, the run pipeline, replay validation, singleflight, admission, sessions, remote cache and server |
 | **[docs/CLI.md](docs/CLI.md)** | Every command, flag, environment variable, bypass reason and exit code |
 | **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** | Methodology, hardware, every scenario with median/min/max/n, SHA-256 verification and the raw CSV |
-| **[CHANGELOG.md](CHANGELOG.md)** | Release history |
+| **[CHANGELOG.md](CHANGELOG.md)** | Release history, starting with `v0.1.0` |
 | **[CONTRIBUTING.md](CONTRIBUTING.md)** | Crate boundaries, the soundness rule, tests and the PR checklist |
 | **[SECURITY.md](SECURITY.md)** | Threat model and private vulnerability reporting |
 | **[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)** | Community standards (Contributor Covenant 2.1) |

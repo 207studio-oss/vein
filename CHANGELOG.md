@@ -1,8 +1,12 @@
 # Changelog
 
-All notable changes to VEIN are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). VEIN has no tagged releases yet; `vein --version` reports `0.1.0`.
+All notable changes to VEIN are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## v0.1.0 - 2026-12-24
+
+First public release. `vein --version` reports `0.1.0`.
+
+VEIN v0.1.0 is a **worktree, multi-agent and Warp Remote CAS cache-hit accelerator** for Blood 0.0.19, not a zero-cache cold-compile accelerator. On a real-world 22k-LOC workspace, cache hits replaced a 19.898 s fresh-worktree release build with a 0.022 s replay (904.5×), an 8.686 s `blood check` with 0.007 s (1,240.9×), and a 233.557 s four-agent build of one commit with 50.791 s of wall time (4.6×, one compile shared by four). A remote cache hit on an empty local store (loopback) took 0.258 s. A true zero-cache cold build still compiles everything: 47.437 s stock against 52.101 s with VEIN, a +9.8% first-miss cost. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ### Fixed
 
@@ -17,15 +21,6 @@ All notable changes to VEIN are documented here. The format follows [Keep a Chan
 
 ### Added
 
-- Regression tests for both bypass bugs: manifest scanning for each target OS, comments and strings, unparseable text, target-to-OS mapping, version-banner parsing, the version record, and end-to-end runs with the real compiler and a fake `vein-blood-driver`.
-- Documentation: a new README, `docs/ARCHITECTURE.md`, `docs/CLI.md`, `docs/BENCHMARKS.md` with the raw benchmark CSV, and SVG charts generated from it by `docs/media/render.py`.
-- `LICENSE` (MIT), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), `SECURITY.md` and this changelog.
-- GitHub Actions CI: repository hygiene, secret and private-path leak checks, Markdown link checks, SVG and chart freshness checks, shell script linting, and a Blood 0.0.19 type check, test run and release build.
-
-## 0.1.0 (untagged development line)
-
-### Added
-
 - `vein-core`: BLAKE3 digests with canonical hashing, workspace-relative paths, unit, probe, generation, session and view models, canonical binary codecs, replay validation through an abstract `InputOracle`, fork-base selection and the memory admission model.
 - `vein-sys`: atomic file writes, `flock`-based locks, host memory and pressure snapshots, a process runner with peak RSS, and owner-only private directories.
 - `vein-runtime`: the content-addressed store with garbage collection and offline verification, digest caches, per-probe singleflight, admission leases with RSS history, `.blood` session snapshots and forking, `file://` and `http(s)://` remote caches, the cache server, and the driver pipeline with bypass rules for anything it cannot trace.
@@ -33,8 +28,12 @@ All notable changes to VEIN are documented here. The format follows [Keep a Chan
 - Cold-store builds hash the toolchain while the compiler runs; `vein toolchain prime` hashes it ahead of time and `vein watch` pre-warms the store after edits.
 - Automatic discovery of `vein-blood-driver`, daemon modes (`off`, `worktree`, `shared`), a separate upload token for `vein serve`, and library bundles sealed by `vein toolchain prime --deps`.
 - `patches/vein-driver.patch` aligned to Blood 0.0.19 and `scripts/sync-driver.sh` to build and install `vein-blood-driver`.
+- Regression tests for both bypass bugs: manifest scanning for each target OS, comments and strings, unparseable text, target-to-OS mapping, version-banner parsing, the version record, and end-to-end runs with the real compiler and a fake `vein-blood-driver`.
+- Documentation: a new README, `docs/ARCHITECTURE.md`, `docs/CLI.md`, `docs/BENCHMARKS.md` with the raw benchmark CSV, and SVG charts generated from it by `docs/media/render.py`.
+- `LICENSE` (MIT), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), `SECURITY.md` and this changelog.
+- GitHub Actions CI: repository hygiene, secret and private-path leak checks, Markdown link checks, SVG and chart freshness checks, shell script linting, and a Blood 0.0.19 type check, test run and release build.
 
-### Fixed
+### Hardened during development
 
 - Test runs are stored only when Blood reports that every verdict was reused, after a test that read state outside the workspace replayed a stale pass.
 - Hardening from an internal audit of the cache path: the working directory is never searched for a compiler, every standard-library store the compiler could mount is hashed, output locks live outside the store, outputs are staged privately under their own file names, directories in and above the workspace are stamped around the compile, failed admission is an error rather than a silent bypass, and a cache hit never crosses library bundle states.
