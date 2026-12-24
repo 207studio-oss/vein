@@ -1,6 +1,7 @@
 namespace vein_runtime
 
 const FIXTURE_MANIFEST: str = "Package {\n    name: \"tiny\"\n    entry: \"tiny.main\"\n}\n"
+const FIXTURE_WORKSPACE: str = "Workspace {\n    members: [\".\"]\n}\n"
 const FIXTURE_MAIN: str = "namespace tiny\n\npub fn main() -> u8 { 0 }\n\ntest \"adds\" { assert 1u64 + 2 == 3 }\n"
 
 priv struct CheckFailed { what: str }
@@ -23,6 +24,7 @@ priv fn check_store(home: str) -> CasStore needs { std.sys.Env, std.sys.Fs } fai
 
 priv fn check_fixture(ws: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     check_write(std.path.join(ws, "package.blood"), FIXTURE_MANIFEST)?
+    check_write(std.path.join(ws, "workspace.blood"), FIXTURE_WORKSPACE)?
     check_write(std.path.join(ws, "src/main.blood"), FIXTURE_MAIN)?
 }
 

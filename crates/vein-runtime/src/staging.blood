@@ -1,0 +1,299 @@
+namespace vein_runtime
+
+priv fn sibling_path(dest: str, prefix: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let parent: str = std.path.parent(dest) ?? "."
+    let dir: str = if parent.is_empty() { "." } else { parent }
+    vein_sys.unique_staging_path(dir, prefix)
+}
+
+priv fn entry_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        Option.Some(std.sys.Fs.lstat(path)?.kind)
+    } catch {
+        std.sys.IoError { kind, path: at } => if kind is .NotFound { Option.None } else { fail std.sys.io(kind, at) },
+    }
+}
+
+priv fn keep_backup(dest: str) -> str needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let .Some(found) = entry_kind(dest)? else { return "" }
+    if found is .Dir { return "" }
+    let backup = sibling_path(dest, "vein-bak")
+    if found is .Symlink {
+        std.sys.Fs.symlink(std.sys.Fs.read_link(dest)?, backup)?
+    } else {
+        try {
+            std.os.link(dest, backup)?
+        } catch {
+            std.os.Errno { .. } => {
+                errdefer remove_quiet(backup)
+                let _ = std.sys.Fs.copy_file_with(dest, backup, std.sys.CopyOptions { overwrite: .FailIfExists })?
+            },
+        }
+    }
+    backup
+}
+
+priv fn restore_destination(dest: str, backup: str) needs { std.sys.Fs } {
+    if backup.is_empty() {
+        remove_quiet(dest)
+    } else {
+        let _: Result<(), std.sys.IoError> = try std.sys.Fs.rename(backup, dest)
+    }
+}
+
+priv fn commit_outputs(staged: Vec<(str, str)>) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    let backups: Vec<str> = []
+    let replaced: u64 = 0
+    let failed = ""
+    for pair in staged {
+        try {
+            backups.push(keep_backup(pair.1)?)
+            std.sys.Fs.rename(pair.0, pair.1)?
+            replaced += 1
+        } catch {
+            std.sys.IoError { kind, .. } => failed = "${pair.1}: ${std.sys.IoKind.message(kind)}",
+        }
+        if !failed.is_empty() { break }
+    }
+    if failed.is_empty() {
+        for backup in backups {
+            if !backup.is_empty() { remove_quiet(backup) }
+        }
+        return .None
+    }
+    loop (left: u64 = backups.len()) {
+        if left == 0 { break }
+        let at = left - 1
+        if at < replaced {
+            restore_destination(staged[at].1, backups[at])
+        } else if !backups[at].is_empty() {
+            remove_quiet(backups[at])
+        }
+        continue(at)
+    }
+    for pair in staged {
+        remove_quiet(pair.0)
+    }
+    .Some(failed)
+}
+
+struct StagedOutput {
+    at: str
+    dest: str
+    shown: str
+}
+
+struct Staging {
+    root: str
+    outputs: Vec<StagedOutput>
+    args: Vec<str>
+    refusal: str
+    defaulted: bool = false
+}
+
+priv fn unstaged(args: [str], refusal: str) -> Staging {
+    let outputs: Vec<StagedOutput> = []
+    Staging { root: "", outputs, args: [a.clone() for a in args], refusal: refusal.clone() }
+}
+
+priv fn discard_staging(root: str) needs { std.sys.Fs } {
+    if !root.is_empty() { remove_tree_quiet(root) }
+}
+
+priv fn file_name_of(shown: str) -> Option<str> {
+    let parts = shown.split("/")
+    let last: str = parts[parts.len() - 1].clone()
+    if last.is_empty() || last == "." || last == ".." { .None } else { .Some(last.clone()) }
+}
+
+priv fn library_suffix(target: str) -> Option<str> needs { std.sys.Env, std.os.Libc } {
+    let named: str = if target == "host" { std.sys.Env.var("BLOOD_NATIVE_TARGET") ?? "" } else { target.clone() }
+    let wanted: str = named.trim().clone()
+    if wanted.is_empty() {
+        return match std.os.target() {
+            .MacOs => .Some(".dylib"),
+            .Linux => .Some(".so"),
+            .Windows | .Wasm => .None,
+        }
+    }
+    if wanted.contains("android") { return .None }
+    if wanted.contains("darwin") || wanted.contains("macos") { return .Some(".dylib") }
+    if wanted.contains("linux") { return .Some(".so") }
+    .None
+}
+
+priv fn exact_default_name(entry: str, emit: vein_core.EmitKind, target: str) -> Option<str> needs { std.sys.Env, std.os.Libc } {
+    let names = default_output_names(entry, emit)?
+    let suffix: str = if emit == .Dylib || emit == .Cdylib { library_suffix(target)? } else { "" }
+    for name in names {
+        if name.ends_with(suffix) { return .Some(name.clone()) }
+    }
+    .None
+}
+
+priv fn staged_args(args: [str], outputs: Vec<StagedOutput>, redirected: bool) -> Vec<str> {
+    let rewritten: Vec<str> = []
+    loop (at: u64 = 0) {
+        if at >= args.len() { break }
+        let (flag, inline) = split_flag(args[at])
+        if !flag.starts_with("-") || !takes_value(.Build, flag) {
+            rewritten.push(args[at].clone())
+            continue(at + 1)
+        }
+        let replacement: Option<str> = if flag == "-o" {
+            .Some(outputs[0].at.clone())
+        } else if flag == "--emit-header" && outputs.len() > 1 {
+            .Some(outputs[1].at.clone())
+        } else {
+            .None
+        }
+        if inline.is_some() {
+            let kept: str = match replacement {
+                .Some(path) => "$flag=$path",
+                .None => args[at].clone(),
+            }
+            rewritten.push(kept)
+            continue(at + 1)
+        }
+        rewritten.push(args[at].clone())
+        if at + 1 >= args.len() { break }
+        rewritten.push(replacement ?? args[at + 1].clone())
+        continue(at + 2)
+    }
+    if !redirected {
+        rewritten.push("-o")
+        rewritten.push(outputs[0].at.clone())
+    }
+    rewritten
+}
+
+priv fn fresh_staging(root: str, shown: Vec<str>, dests: Vec<str>) -> Vec<StagedOutput> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    vein_sys.ensure_private_dir(parent_of(root))?
+    remove_tree_quiet(root)
+    if path_exists(root) { fail std.sys.io(.Exists, root) }
+    vein_sys.ensure_private_dir(root)?
+    let outputs: Vec<StagedOutput> = []
+    for i in 0..shown.len() {
+        let dir = std.path.join(root, "$i")
+        vein_sys.ensure_private_dir(dir)?
+        let .Some(name) = file_name_of(shown[i]) else { fail std.sys.io(.Invalid, shown[i]) }
+        outputs.push(StagedOutput { at: std.path.join(dir, name), dest: dests[i].clone(), shown: shown[i].clone() })
+    }
+    outputs
+}
+
+priv fn replace_bytes(text: [u8], needle: str, replacement: str) -> Vec<u8> {
+    let wanted = std.bytes.of_str(needle)
+    let put = std.bytes.of_str(replacement)
+    let found: Vec<u8> = []
+    let n = wanted.len()
+    loop (at: u64 = 0) {
+        if at >= text.len() { break }
+        let matched = n > 0 && at + n <= text.len() && loop (i: u64 = 0) {
+            if i == n { break true }
+            if text[at + i] != wanted[i] { break false }
+            continue(i + 1)
+        }
+        if matched {
+            for byte in put {
+                found.push(byte)
+            }
+            continue(at + n)
+        }
+        found.push(text[at])
+        continue(at + 1)
+    }
+    found
+}
+
+priv fn shown_dir(shown: str) -> str {
+    let parts = shown.split("/")
+    let name: str = parts[parts.len() - 1].clone()
+    shown[0..shown.len() - name.len()].clone()
+}
+
+priv fn as_unstaged(text: [u8], staging: Staging) -> Vec<u8> {
+    let current: Vec<u8> = [b for b in text]
+    for output in staging.outputs {
+        current = replace_bytes(current.view_of(), output.at, output.shown)
+    }
+    for output in staging.outputs {
+        let dir = parent_of(output.at)
+        let prefix = shown_dir(output.shown)
+        current = replace_bytes(current.view_of(), "$dir/", prefix)
+        let bare: str = if prefix.is_empty() {
+            "."
+        } else if prefix == "/" {
+            "/"
+        } else {
+            prefix[0..prefix.len() - 1].clone()
+        }
+        current = replace_bytes(current.view_of(), dir, bare)
+    }
+    current
+}
+
+priv fn reported_entry(stdout: [u8]) -> Option<str> {
+    let text = try {
+        std.text.from_utf8_slice(stdout)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    for line in text.split("\n") {
+        if !line.starts_with("ok: built ") { continue }
+        let parts = line.split(" -> ")
+        if parts.len() == 2 { return .Some(parts[0][10..parts[0].len()].clone()) }
+    }
+    .None
+}
+
+priv fn missing_artifact(staging: Staging) -> Option<str> needs { std.sys.Fs } {
+    for output in staging.outputs {
+        let present = try {
+            match entry_kind(output.at)? {
+                .Some(kind) => kind is .File,
+                .None => false,
+            }
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !present { return .Some(output.dest.clone()) }
+    }
+    .None
+}
+
+priv fn holds_staging_path(staging: Staging, stdout: [u8], stderr: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if staging.root.is_empty() { return false }
+    let needles = checkout_needles(staging.root)
+    for needle in needles {
+        let bytes = std.bytes.of_str(needle)
+        if contains_bytes(stdout, bytes.view_of()) || contains_bytes(stderr, bytes.view_of()) { return true }
+    }
+    for output in staging.outputs {
+        let (_, _, found) = scan_file(output.at, needles.view_of())?
+        if found { return true }
+    }
+    false
+}
+
+priv fn install_outputs(staging: Staging) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    let siblings: Vec<(str, str)> = []
+    for output in staging.outputs {
+        let failed: str = try {
+            std.sys.Fs.make_dir_all(parent_of(output.dest))?
+            let sibling = sibling_path(output.dest, "vein-out")
+            siblings.push((sibling.clone(), output.dest.clone()))
+            let _ = std.sys.Fs.copy_file_with(std.sys.Fs.resolve(output.at)?, sibling, std.sys.CopyOptions { overwrite: .FailIfExists })?
+            ""
+        } catch {
+            std.sys.IoError { kind, .. } => "${output.dest}: ${std.sys.IoKind.message(kind)}",
+        }
+        if !failed.is_empty() {
+            for pair in siblings {
+                remove_quiet(pair.0)
+            }
+            return .Some(failed)
+        }
+    }
+    commit_outputs(siblings)
+}

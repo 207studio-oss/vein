@@ -1,0 +1,392 @@
+namespace vein_runtime
+
+const SCRIPTED_COMPILER: str = "#!/bin/sh\ntools=$$(cd \"$$(dirname \"$$0\")\" && pwd)\necho \"$$*\" >> \"$$tools/argv\"\nif [ -d .blood ]; then echo yes >> \"$$tools/saw-blood\"; else echo no >> \"$$tools/saw-blood\"; fi\nout=\nheader=\nprev=\nfor a in \"$$@\"; do\n  case \"$$prev\" in -o) out=\"$$a\" ;; --emit-header) header=\"$$a\" ;; esac\n  case \"$$a\" in -o=*) out=\"$${a#-o=}\" ;; --emit-header=*) header=\"$${a#--emit-header=}\" ;; esac\n  prev=\"$$a\"\ndone\nif [ -f \"$$tools/during\" ]; then . \"$$tools/during\"; fi\nif [ \"$$1\" != build ]; then echo 'ok: check'; exit 0; fi\n[ -n \"$$out\" ] || out=tiny\nmkdir -p \"$$(dirname \"$$out\")\"\necho built > \"$$out\"\nchmod +x \"$$out\"\nif [ -n \"$$header\" ]; then echo header > \"$$header\"; fi\nif [ -f \"$$tools/after\" ]; then . \"$$tools/after\"; fi\necho \"ok: built tiny.main -> $$out\"\necho \"note: linked in $$(dirname \"$$out\")\" >&2\n"
+
+priv struct Bench {
+    store: CasStore
+    ws: str
+    tools: str
+    compiler: str
+}
+
+priv fn check_bench(base: str, ordinary: bool) -> Bench needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, StoreError } {
+    let root = std.sys.Fs.resolve(base)?
+    let store = check_store(std.path.join(root, "home"))?
+    if ordinary { check_take_ordinary_path(store)? }
+    let ws = std.path.join(root, "ws")
+    check_fixture(ws)?
+    let tools = std.path.join(root, "tools")
+    let compiler = check_tool(tools, "fake-blood", SCRIPTED_COMPILER)?
+    check_write(std.path.join(tools, "blood-dev"), "tool one")?
+    Bench { store: store.duplicate(), ws: ws.clone(), tools: tools.clone(), compiler }
+}
+
+priv fn check_stage_patch(compiler: str) -> std.sys.EnvPatch fails { std.Malformed } {
+    check_quiet_patch(compiler)?.set("VEIN_DAEMON", "0")?.unset("VEIN_LIB_BUNDLE").unset("VEIN_LIB_BUNDLE_ROOT").unset("BLOOD_NATIVE_TARGET")
+}
+
+priv fn check_in(on: Bench, command: str) -> str needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        let patch = check_stage_patch(on.compiler)?
+        provide { std.sys.Env.Overlay(patch) } { check_fake(on.store.root(), on.ws, on.compiler, command, "60000") }
+    } catch {
+        std.Malformed { .. } => "bad environment",
+    }
+}
+
+priv fn check_direct(on: Bench, args: [str], cwd: str) -> (Vec<u8>, Vec<u8>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { vein_sys.ProcessError } {
+    let command = vein_sys.CommandSpec.new(on.compiler)
+    for arg in args {
+        command.arg(arg)
+    }
+    command.cwd = cwd.clone()
+    let out = vein_sys.run_command(command)?
+    (out.stdout.clone(), out.stderr.clone())
+}
+
+priv fn check_argv(tools: str) -> Vec<str> needs { std.sys.Fs } {
+    try {
+        let lines: Vec<str> = [line.clone() for line in check_read(std.path.join(tools, "argv"))?.trim().split("\n")]
+        lines
+    } catch {
+        std.sys.IoError { .. } => [],
+        std.Malformed { .. } => [],
+    }
+}
+
+priv fn check_staged_target(line: str) -> str {
+    let words = line.split(" ")
+    for i in 0..words.len() {
+        if words[i] == "-o" && i + 1 < words.len() { return words[i + 1].clone() }
+        if words[i].starts_with("-o=") { return words[i][3..words[i].len()].clone() }
+    }
+    ""
+}
+
+priv fn check_names(dir: str) -> str needs { std.sys.Fs } {
+    if !path_exists(dir) { return "" }
+    try {
+        let found: Vec<str> = [entry.name.clone() for entry in std.sys.Fs.list(dir)?]
+        found.sort()
+        std.text.join(found, " ")
+    } catch {
+        std.sys.IoError { kind, .. } => "cannot list $dir: ${std.sys.IoKind.message(kind)}",
+    }
+}
+
+priv fn check_generation_count(store: CasStore) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    store.usage()?.generations.count
+}
+
+priv fn check_disturbed_run(command: str, passing: str, artifact: str, ordinary: bool) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, CheckFailed } {
+    let t = std.test.TempDir.with_prefix("vein-passing")?
+    defer std.test.TempDir.close_quiet(move t)
+    let on = check_bench(t.path(), ordinary)?
+    std.sys.Fs.make_dir_all(std.path.join(on.ws, "assets"))?
+    std.sys.Fs.make_dir_all(std.path.join(on.ws, "out"))?
+    check_write(std.path.join(on.tools, "during"), ": > '$passing'; rm '$passing'\n")?
+    let result = check_in(on, command)
+    let said: str = if command == "check" { "ok: check" } else { "ok: built tiny.main -> " }
+    let what = "$command $passing ordinary=$ordinary"
+    check_that(result.starts_with("miss exit=0 out=$said") && result.ends_with("note=inputs changed while the compiler ran"), "$what: $result")?
+    check_that(check_generation_count(on.store)? == 0, "$what was stored")?
+    if !artifact.is_empty() { check_that(check_read(std.path.join(on.ws, artifact))? == "built\n", "$what: no artifact")? }
+    std.sys.Fs.remove(std.path.join(on.tools, "during"))?
+    let calm = check_in(on, command)
+    check_that(calm.starts_with("miss exit=0") && calm.ends_with("note="), "$what undisturbed: $calm")?
+    check_that(check_in(on, command).starts_with("hit exit=0"), "$what: not replayable once calm")?
+}
+
+test "vein_runtime a file that passes through the workspace root during the compile stores nothing" {
+    provide { std.os.Libc, std.sys.Host } {
+        for ordinary in [false, true] {
+            check_disturbed_run("build -o out/app", "blood-lint.json", "out/app", ordinary)?
+            check_disturbed_run("build", "blood-lint.json", "tiny", ordinary)?
+            check_disturbed_run("check", "blood-lint.json", "", ordinary)?
+        }
+    }
+}
+
+test "vein_runtime a file that passes through a directory without sources or the output directory stores nothing" {
+    provide { std.os.Libc, std.sys.Host } {
+        for ordinary in [false, true] {
+            check_disturbed_run("check", "assets/passing.blood", "", ordinary)?
+            check_disturbed_run("build -o out/app", "out/passing", "out/app", ordinary)?
+        }
+    }
+}
+
+test "vein_runtime directory stamps reach above the root only when it has no workspace.blood" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-above")?
+        defer std.test.TempDir.close_quiet(move t)
+        let above = std.sys.Fs.resolve(t.path())?
+        let root = std.path.join(above, "ws")
+        check_write(std.path.join(root, "package.blood"), FIXTURE_MANIFEST)?
+        let rules = WalkRules { names: [".git", ".blood", ".swarm-logs"], hidden: [], untraced: [] }
+        let passing = std.path.join(above, "workspace.blood")
+        let before = directory_stamps(root, rules)?
+        check_write(passing, "Workspace {}\n")?
+        std.sys.Fs.remove(passing)?
+        let after = directory_stamps(root, rules)?
+        check_that(before.above.len() > 1 && before.above[0] != after.above[0], "a transient file above went unseen")?
+        check_that(before.within == after.within, "the root itself did not change")?
+
+        check_write(std.path.join(root, "workspace.blood"), FIXTURE_WORKSPACE)?
+        std.sys.Fs.make_dir_all(std.path.join(root, ".hidden"))?
+        let owned = directory_stamps(root, rules)?
+        check_that(owned.above.is_empty(), "stamped above a workspace root")?
+        check_write(std.path.join(root, ".hidden/x"), "x")?
+        check_that(directory_stamps(root, rules)?.within == owned.within, "a dot-directory is stamped")?
+    }
+}
+
+priv fn check_member_workspace(ws: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    check_write(std.path.join(ws, "workspace.blood"), "Workspace {\n    members: [\"m\"]\n}\n")?
+    check_write(std.path.join(ws, "m/package.blood"), FIXTURE_MANIFEST)?
+    check_write(std.path.join(ws, "m/src/main.blood"), FIXTURE_MAIN)?
+}
+
+test "vein_runtime a fresh worktree without .blood is stored at once, from the root and from a member" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-fresh")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        for command in ["check", "build"] {
+            let ws = std.path.join(t.path(), command)
+            check_fixture(ws)?
+            check_write(std.path.join(ws, "src/main.blood"), FIXTURE_MAIN.replace("{ 0 }", "{ ${command.len()} }"))?
+            let first = check_run(store, ws, command)?
+            check_that(first.disposition == .Miss && first.exit_code == 0 && first.note == "", "$command: ${first.note}")?
+            check_that(check_run(store, ws, command)?.disposition == .Hit, "$command does not hit")?
+        }
+        let ws = std.path.join(t.path(), "members")
+        check_member_workspace(ws)?
+        let member = std.path.join(ws, "m")
+        let patch = check_toolchain(t.path())?.set("VEIN_FORK", "0")?
+        provide { std.sys.Env.Overlay(patch) } {
+            let args: Vec<str> = ["check"]
+            let first = run_blood(args.view_of(), member, store.duplicate())?
+            check_that(first.disposition == .Miss && first.exit_code == 0 && first.note == "", "member: ${first.note}")?
+            check_that(run_blood(args.view_of(), member, store.duplicate())?.disposition == .Hit, "member does not hit")?
+        }
+
+        let on = check_bench(std.path.join(t.path(), "fake"), false)?
+        check_that(check_in(on, "check").starts_with("miss exit=0"), "scripted")?
+        check_that(check_read(std.path.join(on.tools, "saw-blood"))? == "yes\n", ".blood was not there when the compiler started")?
+    }
+}
+
+priv fn check_reads_unstaged(on: Bench, command: str, installed: str, leaf: str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, std.Malformed, DriverError, vein_sys.ProcessError, CheckFailed } {
+    let args = command.split(" ")
+    let patch = check_stage_patch(on.compiler)?
+    provide { std.sys.Env.Overlay(patch) } {
+        let outcome = run_blood(args.view_of(), on.ws, on.store.duplicate())?
+        let target = check_staged_target(check_argv(on.tools)[check_argv(on.tools).len() - 1])
+        check_that(outcome.disposition == .Miss && outcome.exit_code == 0 && outcome.note == "", "$command: ${outcome.note}")?
+        check_that(target.starts_with("/") && below(on.ws, target).is_none() && leaf_of(target) == leaf, "$command compiled into $target")?
+        check_that(!path_exists(target) && check_names(on.store.path("staging")).is_empty(), "$command left staging behind")?
+        let path = std.path.join(on.ws, installed)
+        check_that(check_read(path)? == "built\n" && vein_sys.is_executable_file(path)?, "$command: artifact or mode")?
+        std.sys.Fs.remove(path)?
+        let (stdout, stderr) = check_direct(on, args.view_of(), on.ws)?
+        check_that(outcome.stdout == stdout, "$command stdout: ${check_text(outcome.stdout.clone())} / ${check_text(stdout.clone())}")?
+        check_that(outcome.stderr == stderr, "$command stderr: ${check_text(outcome.stderr.clone())} / ${check_text(stderr.clone())}")?
+        std.sys.Fs.remove(path)?
+        check_that(run_blood(args.view_of(), on.ws, on.store.duplicate())?.disposition == .Hit, "$command does not replay")?
+        check_that(check_read(path)? == "built\n", "$command: replayed artifact")?
+    }
+}
+
+test "vein_runtime a build compiles outside the workspace and reads like an unstaged one" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-staged")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_bench(t.path(), false)?
+        check_reads_unstaged(on, "build", "tiny", "tiny")?
+        check_reads_unstaged(on, "build -o out/relative", "out/relative", "relative")?
+        check_reads_unstaged(on, "build -o ./dotted", "dotted", "dotted")?
+        check_reads_unstaged(on, "build -o=out/joined", "out/joined", "joined")?
+        check_reads_unstaged(on, "build -o ${on.ws}/deep/er/absolute", "deep/er/absolute", "absolute")?
+        check_reads_unstaged(on, "build -o lib/main --emit-header include/tiny.h", "lib/main", "main")?
+        check_that(check_read(std.path.join(on.ws, "include/tiny.h"))? == "header\n", "the header was installed")?
+    }
+}
+
+test "vein_runtime a failed compile keeps the old output and leaves no staging directory" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-staged-red")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_bench(t.path(), false)?
+        let out = std.path.join(on.ws, "tiny")
+        check_write(out, "the last good build")?
+        check_write(std.path.join(on.tools, "after"), "echo half > \"$$out\"; echo 'error: broken' >&2; exit 7\n")?
+        let result = check_in(on, "build")
+        check_that(result.starts_with("miss exit=7") && result.contains("error: broken"), result)?
+        let target = check_staged_target(check_argv(on.tools)[0])
+        check_that(target.starts_with(on.store.path("staging/")), "the compiler was pointed at $target")?
+        check_that(check_read(out)? == "the last good build", "the old output was touched")?
+        check_that(check_names(on.store.path("staging")).is_empty(), "staging left behind")?
+    }
+}
+
+test "vein_runtime success is never reported without the output in place" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-staged-gone")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_bench(t.path(), false)?
+        let out = std.path.join(on.ws, "tiny")
+        let stale = on.store.path("staging/${digest_of_text(out).to_hex()}/0/tiny")
+        check_write(stale, "left over from a killed run")?
+        check_write(std.path.join(on.tools, "after"), "rm \"$$out\"\n")?
+        let missing = check_in(on, "build")
+        check_that(missing.starts_with("driver error: ") && missing.contains("did not write $out"), missing)?
+        check_that(!path_exists(out) && check_generation_count(on.store)? == 0, "installed or stored a stale file")?
+        check_that(check_names(on.store.path("staging")).is_empty(), "staging left behind")?
+        std.sys.Fs.remove(std.path.join(on.tools, "after"))?
+
+        check_write(std.path.join(on.ws, "blocker"), "a file")?
+        let blocked = check_in(on, "build -o blocker/app")
+        check_that(blocked.starts_with("driver error: cannot install the output ${std.path.join(on.ws, "blocker/app")}"), blocked)?
+        check_that(check_names(on.store.path("staging")).is_empty(), "staging left behind by a failed install")?
+    }
+}
+
+test "vein_runtime a failed install restores the outputs it had already replaced" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-staged-half")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_bench(t.path(), false)?
+        let out = std.path.join(on.ws, "lib")
+        check_write(out, "the last good build")?
+        check_write(std.path.join(on.ws, "tiny.h/occupied"), "x")?
+        let result = check_in(on, "build -o lib --emit-header tiny.h")
+        check_that(result.starts_with("driver error: cannot install the output ${std.path.join(on.ws, "tiny.h")}"), result)?
+        check_that(check_read(out)? == "the last good build", "the first output was not restored: ${check_read(out)?}")?
+        check_that(check_names(on.ws) == ".blood lib package.blood src tiny.h workspace.blood", "leftovers: ${check_names(on.ws)}")?
+    }
+}
+
+test "vein_runtime an output that holds its staging path is installed and not stored" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-staged-self")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_bench(t.path(), false)?
+        check_write(std.path.join(on.tools, "after"), "echo \"$$out\" >> \"$$out\"\n")?
+        let result = check_in(on, "build")
+        check_that(result.starts_with("miss exit=0") && result.ends_with("note=not stored: an output contains its staging path"), result)?
+        check_that(check_read(std.path.join(on.ws, "tiny"))?.contains(on.store.path("staging/")), "installed")?
+        check_that(check_generation_count(on.store)? == 0, "stored")?
+    }
+}
+
+test "vein_runtime a default output the compiler names differently is built without staging" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-staged-name")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_bench(t.path(), false)?
+        check_write(std.path.join(on.ws, "package.blood"), "/*\n    entry: \"old.main\"\n*/\n$FIXTURE_MANIFEST")?
+        let result = check_in(on, "build")
+        check_that(result.starts_with("miss exit=0 out=ok: built tiny.main -> tiny err="), result)?
+        check_that(result.ends_with("note=not stored: the output name cannot be determined"), result)?
+        let calls = check_argv(on.tools)
+        check_that(calls.len() == 2 && leaf_of(check_staged_target(calls[0])) == "old" && calls[1] == "build", std.text.join(calls, ";"))?
+        check_that(check_read(std.path.join(on.ws, "tiny"))? == "built\n" && !path_exists(std.path.join(on.ws, "old")), "artifact")?
+        check_that(check_names(on.store.path("staging")).is_empty(), "staging left behind")?
+    }
+}
+
+priv fn check_logging_toolchain(root: str) -> std.sys.EnvPatch needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, vein_sys.ProcessError } {
+    let patch = check_toolchain(root)?.set("VEIN_FORK", "0")?
+    let wrapper = std.path.join(root, "tools/blood")
+    let text = check_read(wrapper)?
+    check_write(wrapper, text.replace("exec '", "echo \"$$*\" >> \"$$(dirname \"$$0\")/argv\"\nexec '"))?
+    set_file_bits(wrapper, true)?
+    check_settle()
+    patch
+}
+
+priv fn check_same_as_real(store: CasStore, ws: str, root: str, command: str, name: str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, DriverError, vein_sys.ProcessError, CheckFailed } {
+    let direct = std.path.join(root, "direct/$name")
+    let real = vein_sys.CommandSpec.new(std.path.join(root, "tools/blood"))
+    for arg in "$command -o $direct".split(" ") {
+        real.arg(arg)
+    }
+    real.cwd = ws.clone()
+    let expected = vein_sys.run_command(real)?
+    check_that(expected.exit_code == 0, "direct $command: ${check_text(expected.stderr)}")?
+    let args = command.split(" ")
+    let outcome = run_blood(args.view_of(), ws, store.duplicate())?
+    check_that(outcome.disposition == .Miss && outcome.exit_code == 0 && outcome.note == "", "$command: ${outcome.note}")?
+    let calls = check_argv(std.path.join(root, "tools"))
+    check_that(calls[calls.len() - 1].contains(store.path("staging/")), "$command was not staged: ${calls[calls.len() - 1]}")?
+    let built = std.path.join(ws, name)
+    check_that(std.sys.Fs.read(built)? == std.sys.Fs.read(direct)?, "$command: bytes differ")?
+    check_that(vein_sys.is_executable_file(built)? == vein_sys.is_executable_file(direct)?, "$command: mode differs")?
+    check_that(check_text(outcome.stdout) == check_text(expected.stdout).replace(direct, name), "$command: ${check_text(outcome.stdout)}")?
+    std.sys.Fs.remove(built)?
+}
+
+test "vein_runtime the real compiler builds the same bytes and text through vein" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-real-bytes")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        let store = check_store(std.path.join(root, "home"))?
+        let ws = std.path.join(root, "ws")
+        check_fixture(ws)?
+        std.sys.Fs.make_dir_all(std.path.join(root, "direct"))?
+        let patch = check_logging_toolchain(root)?
+        provide { std.sys.Env.Overlay(patch) } {
+            check_same_as_real(store, ws, root, "build", "tiny")?
+            check_same_as_real(store, ws, root, "build --release", "tiny")?
+            let library: str = if std.os.target() is .MacOs { "libtiny.dylib" } else { "libtiny.so" }
+            check_same_as_real(store, ws, root, "build --emit dylib", library)?
+        }
+    }
+}
+
+priv fn check_mode_bits(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat(path)?.mode & 511
+}
+
+priv fn check_half_commit(base: str, existed: bool) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, std.Malformed, CheckFailed } {
+    let first = std.path.join(base, "first")
+    let second = std.path.join(base, "second")
+    check_write(std.path.join(second, "occupied"), "x")?
+    if existed {
+        check_write(first, "old")?
+        set_file_bits(first, true)?
+    }
+    let staged: Vec<(str, str)> = []
+    for dest in [first.clone(), second.clone()] {
+        let staging = std.path.join(base, ".new-${leaf_of(dest)}")
+        check_write(staging, "new")?
+        staged.push((staging, dest.clone()))
+    }
+    let failure = commit_outputs(staged) ?? ""
+    check_that(failure.starts_with("$second: "), "failure: $failure")?
+    if existed {
+        check_that(check_read(first)? == "old" && check_mode_bits(first)? == 493, "content or mode not restored")?
+        check_that(check_names(base) == "first second", "leftovers: ${check_names(base)}")?
+    } else {
+        check_that(!path_exists(first), "a new output was left behind")?
+        check_that(check_names(base) == "second", "leftovers: ${check_names(base)}")?
+    }
+    check_that(check_names(second) == "occupied", "the second destination changed")?
+}
+
+test "vein_runtime a commit that fails halfway restores replaced files and removes new ones" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-commit")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        check_half_commit(std.path.join(root, "existing"), true)?
+        check_half_commit(std.path.join(root, "absent"), false)?
+        let done = std.path.join(root, "done")
+        check_write(std.path.join(done, "out"), "old")?
+        check_write(std.path.join(done, ".new"), "new")?
+        check_that(commit_outputs([(std.path.join(done, ".new"), std.path.join(done, "out"))]) is .None, "commits")?
+        check_that(check_read(std.path.join(done, "out"))? == "new" && check_names(done) == "out", "backup left: ${check_names(done)}")?
+    }
+}

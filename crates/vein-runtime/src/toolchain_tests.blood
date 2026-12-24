@@ -27,7 +27,7 @@ priv fn check_found(exe_dir: Option<str>, overrides: Vec<(str, str)>) -> str nee
     provide { std.sys.Env.Overlay(patch) } { compiler_in(exe_dir)?.path.clone() }
 }
 
-priv fn check_discovery(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, DriverError, std.Malformed, CheckFailed } {
+priv fn check_discovery(root: str) needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, DriverError, std.Malformed, CheckFailed } {
     let ran = std.path.join(root, "ran")
     let cwd = std.path.join(root, "cwd")
     let trap = ": > '$ran'"
@@ -73,7 +73,7 @@ priv fn check_discovery(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
 }
 
 test "vein_runtime compiler discovery never looks in the working directory" {
-    provide { std.sys.Host } {
+    provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-discovery")?
         defer std.test.TempDir.close_quiet(move t)
         let root = std.sys.Fs.resolve(t.path())?

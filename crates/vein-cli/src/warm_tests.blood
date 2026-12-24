@@ -1,6 +1,6 @@
 namespace vein_cli
 
-const CHECK_WATCH_COMPILER: str = "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo 'blood 9.9.9'; exit 0; fi\ntools=$(cd \"$(dirname \"$0\")\" && pwd)\necho run >> \"$$tools/runs\"\nif grep -q BROKEN src/main.blood; then echo 'error: broken' >&2; exit 7; fi\nif [ \"$$1\" = build ]; then echo built > tiny; echo 'ok: built tiny.main -> tiny'; else echo 'ok: check'; fi\n"
+const CHECK_WATCH_COMPILER: str = "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo 'blood 9.9.9'; exit 0; fi\ntools=$(cd \"$(dirname \"$0\")\" && pwd)\necho run >> \"$$tools/runs\"\nif grep -q BROKEN src/main.blood; then echo 'error: broken' >&2; exit 7; fi\nif [ \"$$1\" = build ]; then out=tiny; while [ $# -gt 0 ]; do if [ \"$$1\" = -o ]; then out=\"$$2\"; shift; fi; shift; done; echo built > \"$$out\"; echo \"ok: built tiny.main -> $$out\"; else echo 'ok: check'; fi\n"
 
 const CHECK_SOURCE: str = "namespace tiny\n\npub fn main() -> u8 { 0 }\n"
 

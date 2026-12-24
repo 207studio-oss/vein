@@ -52,7 +52,7 @@ priv fn check_mutation(change: str) -> str {
         "transient" => "echo 'namespace tiny' > \"$$2/src/passing.blood\"; rm \"$$2/src/passing.blood\"",
         "tool" => "echo 'tool two' > \"$$1/blood-dev\"",
         "restored" => "touch -r \"$$1/share/rules\" \"$$1/stamp\"; printf 'rule two' > \"$$1/share/rules\"; touch -r \"$$1/stamp\" \"$$1/share/rules\"",
-        "relink" => "ln \"$$1/std-store/pack\" \"$$2/linked-pack\"",
+        "relink" => "ln \"$$1/std-store/pack\" \"$$2/.blood/linked-pack\"",
         "ancestor" => "echo '{\"lexicon\": true}' > \"$$3/blood-lint.json\"",
         "new-ancestor" => ": > \"$$3/package.lock\"",
         _ => "true",

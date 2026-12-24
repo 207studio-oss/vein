@@ -325,3 +325,184 @@ test "vein_runtime a push to a file remote waits for its garbage collection" {
         assert pushed == "pushed true"
     }
 }
+
+const NINTH_CLIENT: str = "import socket,sys,time\nport=int(sys.argv[1])\nidle=[socket.create_connection(('127.0.0.1',port),10) for _ in range(8)]\ntime.sleep(0.3)\nlate=socket.create_connection(('127.0.0.1',port),10)\nlate.sendall(b'GET /v1/health HTTP/1.1\\r\\nHost: x\\r\\nAuthorization: Bearer reader\\r\\n\\r\\n')\nlate.settimeout(1.5)\ntry:\n    late.recv(64)\n    sys.exit(2)\nexcept socket.timeout:\n    pass\nidle[0].close()\nlate.settimeout(20)\ngot=late.recv(64).split()\nsys.exit(0 if len(got)>1 and got[1]==b'200' else 3)\n"
+const TWO_HALVES: str = "import os,socket,sys,time\nport,name,ready,go=sys.argv[1:5]\nbody=b'arrives in two halves'\ns=socket.create_connection(('127.0.0.1',int(port)),10)\nhead='PUT /v1/blobs/'+name+' HTTP/1.1\\r\\nHost: x\\r\\nAuthorization: Bearer writer\\r\\nContent-Length: '+str(len(body))+'\\r\\n\\r\\n'\ns.sendall(head.encode()+body[:7])\ntime.sleep(0.5)\nopen(ready,'w').close()\nfor _ in range(2000):\n    if os.path.exists(go): break\n    time.sleep(0.01)\ns.sendall(body[7:])\ns.settimeout(20)\ngot=s.recv(64).split()\nopen(ready+'.status','w').write(got[1].decode() if len(got)>1 else 'closed')\n"
+
+priv struct Bounded {
+    oversized_get: u64
+    oversized_head: u64
+    small_get: u64
+    fetched: str
+    declared_put: bool
+    held: bool
+}
+
+priv fn check_fetched(config: RemoteConfig, digest: vein_core.Digest) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        if fetch(config, .Blob, digest)? is .Some(_) { "served" } else { "miss" }
+    } catch {
+        e => e.render(),
+    }
+}
+
+priv fn check_bounded_requests(port: u64, served: CasStore, small: vein_core.Digest, large: vein_core.Digest) -> Bounded needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let base = "http://127.0.0.1:$port"
+    let empty: Vec<u8> = []
+    let collecting = try {
+        Option.Some(served.lease_gc(5000)?)
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => Option<GcLease>.None,
+    }
+    let held = collecting.is_some()
+    let oversized_get = check_send(.Get, "$base/v1/blobs/${large.to_hex()}", "reader", empty.view_of())
+    let oversized_head = check_send(.Head, "$base/v1/blobs/${large.to_hex()}", "reader", empty.view_of())
+    let small_get = check_send(.Get, "$base/v1/blobs/${small.to_hex()}", "reader", empty.view_of())
+    let fetched = check_fetched(check_config(base, "reader"), large)
+    match move collecting {
+        .Some(lease) => GcLease.release(move lease),
+        .None => {}
+    }
+    let declared_put = check_head_only(port, "Content-Length: 67108865", "413")
+    Bounded { oversized_get, oversized_head, small_get, fetched, declared_put, held }
+}
+
+priv fn check_bounded_session(root: str, served: CasStore, small: vein_core.Digest, large: vein_core.Digest) -> Bounded needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
+    let roots: std.sync.Channel<str> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move roots)
+    let ports: std.sync.Channel<u64> = std.sync.Channel.new(2)
+    defer std.sync.Channel.release(move ports)
+    let _ = roots.try_send(root.clone())
+    scope {
+        let running = fork { check_serve_guarded(roots, ports) }
+        let port: u64 = try { ports.recv()? } catch { std.sync.ChannelClosed { .. } => 0 }
+        let found = check_bounded_requests(port, served, small, large)
+        std.tasks.Task.cancel(move running)
+        found
+    }
+}
+
+priv fn check_unreadable_sparse(fd: std.os.Fd) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.truncate(fd, 67_108_865)?
+        std.sys.set_file_mode(fd, 0)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+test "vein_runtime server answers an oversized blob from its size alone and reads during gc" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("vein-server-large")?
+        defer std.test.TempDir.close_quiet(move t)
+        let served = CasStore.open(std.path.join(t.path(), "served"))?
+        let small = served.put_bytes(std.bytes.of_str("small").view_of())?
+        let large = digest_of_text("never read")
+        let at = served.blob_path(large)
+        std.sys.Fs.make_dir_all(parent_of(at))?
+        let fd = std.sys.Fs.open(at, .ReadWriteCreate)?
+        let shaped = check_unreadable_sparse(fd)
+        std.sys.close_quiet(move fd)
+        check_that(shaped, "the oversized blob could not be prepared")?
+        let found = check_bounded_session(served.root(), served, small, large)
+        check_that(found.held, "the exclusive lease was not taken")?
+        check_that(found.oversized_get == 404, "GET answered ${found.oversized_get}")?
+        check_that(found.oversized_head == 404, "HEAD answered ${found.oversized_head}")?
+        check_that(found.small_get == 200, "GET during gc answered ${found.small_get}")?
+        check_that(found.fetched == "miss", "the client saw ${found.fetched}")?
+        check_that(found.declared_put, "an upload above 64 MiB was not refused on its headers")?
+    }
+}
+
+priv fn check_ninth(port: u64) -> i32 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let command = vein_sys.CommandSpec.new("/usr/bin/python3")
+    for part in ["-I", "-c", NINTH_CLIENT] {
+        command.arg(part)
+    }
+    command.arg("$port")
+    try {
+        vein_sys.run_command(command)?.exit_code
+    } catch {
+        vein_sys.ProcessError.ProgramNotFound { .. } | vein_sys.ProcessError.BadWorkingDirectory { .. } | vein_sys.ProcessError.BadEnvironment { .. } => -1,
+        vein_sys.ProcessError.Spawn { .. } | vein_sys.ProcessError.Io { .. } => -1,
+    }
+}
+
+priv fn check_queued_session(root: str) -> i32 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    let roots: std.sync.Channel<str> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move roots)
+    let ports: std.sync.Channel<u64> = std.sync.Channel.new(2)
+    defer std.sync.Channel.release(move ports)
+    let _ = roots.try_send(root.clone())
+    scope {
+        let running = fork { check_serve_guarded(roots, ports) }
+        let port: u64 = try { ports.recv()? } catch { std.sync.ChannelClosed { .. } => 0 }
+        let code = check_ninth(port)
+        std.tasks.Task.cancel(move running)
+        code
+    }
+}
+
+test "vein_runtime server makes a ninth client wait instead of dropping it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("vein-server-queue")?
+        defer std.test.TempDir.close_quiet(move t)
+        let served = CasStore.open(std.path.join(t.path(), "served"))?
+        let code = check_queued_session(served.root())
+        check_that(code == 0, "the ninth client script exited $code")?
+    }
+}
+
+priv fn check_half_client(port: u64, served: CasStore, dir: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, StoreError } {
+    let ready = std.path.join(dir, "ready")
+    let go = std.path.join(dir, "go")
+    let cmd = std.sys.command("/usr/bin/python3")
+    for part in ["-I", "-c", TWO_HALVES, "$port", digest_of_text("arrives in two halves").to_hex(), ready.clone(), go.clone()] {
+        std.sys.arg(mut cmd, part)
+    }
+    let client = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    defer check_reap(move client)
+    if !check_appears(ready, 2000) { return "the client never connected" }
+    let collecting = served.lease_gc(3000)?
+    GcLease.release(move collecting)
+    check_write(go, "")?
+    if !check_appears("$ready.status", 2000) { return "no answer" }
+    std.sys.Clock.sleep(std.time.millis(50))
+    check_read("$ready.status")?
+}
+
+priv fn check_half_sent(port: u64, served: CasStore, dir: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    try {
+        check_half_client(port, served, dir)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => "the client failed",
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => "an upload in flight blocked gc",
+    }
+}
+
+priv fn check_half_session(root: str, served: CasStore, dir: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    let roots: std.sync.Channel<str> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move roots)
+    let ports: std.sync.Channel<u64> = std.sync.Channel.new(2)
+    defer std.sync.Channel.release(move ports)
+    let _ = roots.try_send(root.clone())
+    scope {
+        let running = fork { check_serve_guarded(roots, ports) }
+        let port: u64 = try { ports.recv()? } catch { std.sync.ChannelClosed { .. } => 0 }
+        let status = check_half_sent(port, served, dir)
+        std.tasks.Task.cancel(move running)
+        status
+    }
+}
+
+test "vein_runtime server takes no store lease until an upload has arrived whole" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("vein-server-half")?
+        defer std.test.TempDir.close_quiet(move t)
+        let served = CasStore.open(std.path.join(t.path(), "served"))?
+        let status = check_half_session(served.root(), served, t.path())
+        check_that(status == "201", "the upload ended with $status")?
+        check_that(served.has_blob(digest_of_text("arrives in two halves")), "not stored")?
+    }
+}

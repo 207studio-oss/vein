@@ -43,7 +43,9 @@ pub fn prewarm_once(args: [str], cwd: str, store: CasStore) -> RunOutcome needs 
     let started = std.sys.Clock.now()
     let invocation = cacheable(args)?
     let outcome = try {
-        cached_dispatch(invocation, args, cwd, store, ExecutionSpec.resolve(Compiler.locate()?))?
+        let exec = with_bundle(ExecutionSpec.resolve(Compiler.locate()?), store.root())
+        refuse_daemon(exec)?
+        cached_dispatch(invocation, args, cwd, store, exec)?
     } catch {
         Declined { why } => fail WatchError.Refused { why: why.clone() },
         DriverError.CompilerNotFound { detail } => fail WatchError.Failed { detail: "cannot find the blood compiler: $detail" },
@@ -63,6 +65,14 @@ priv fn watched(args: [str], cwd: str, store: CasStore) -> Watched needs { std.s
         Watched { store: held, checkout: found, invocation, excluded_paths }
     } catch {
         Declined { why } => fail WatchError.Refused { why: why.clone() },
+    }
+}
+
+priv fn daemon_refusal() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    try {
+        ExecutionSpec.resolve(Compiler.locate()?).refusal()
+    } catch {
+        DriverError.CompilerNotFound { .. } | DriverError.Execution { .. } => .None,
     }
 }
 
@@ -123,6 +133,7 @@ priv fn prewarm_report(cycle: u64, args: [str], cwd: str, store: CasStore) -> Wa
 
 pub fn watch_workspace(args: [str], cwd: str, store: CasStore, poll_ms: u64, max_cycles: u64, report: WatchReport -> ()) -> WatchSummary needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { WatchError } {
     let on = watched(args, cwd, store)?
+    if daemon_refusal() is .Some(why) { fail WatchError.Failed { detail: why.clone() } }
     let tried: Set<str> = Set.new()
     let retried: Set<str> = Set.new()
     let previous = ""

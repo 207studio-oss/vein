@@ -4,7 +4,6 @@ pub struct WalkRules {
     pub names: Vec<str>
     pub hidden: Vec<str>
     pub untraced: Vec<str>
-    pub volatile_dirs: Vec<str>
     pub sources_only: bool = false
     pub workspace: bool = true
     pub relinked: bool = false
@@ -24,6 +23,11 @@ pub struct WorkspaceSnapshot {
     pub tree: vein_core.Digest
     pub files: Map<str, vein_core.Digest>
     pub marks: Vec<str>
+}
+
+pub struct DirStamps {
+    pub within: Vec<str>
+    pub above: Vec<str>
 }
 
 priv struct Walk {
@@ -110,13 +114,7 @@ priv fn walk_dir(rules: WalkRules, mut index: DigestIndex, root: str, dir: str, 
         if meta.kind is .Dir {
             let held = walk.files.len()
             walk_dir(rules, mut index, root, path, relative, wanted, mut walk)?
-            if wanted && walk.files.len() > held {
-                if rules.volatile_dirs.contains(path) {
-                    walk.marks.push("dir|$relative|${mark.mode}")
-                } else {
-                    walk.marks.push("dir|${mark_line(relative, mark)}")
-                }
-            }
+            if wanted && walk.files.len() > held { walk.marks.push("dir|$relative|${mark.mode}") }
             continue
         }
         if rules.workspace && is_manifest_name(name) { manifest_entry(path, relative, mut walk) }
@@ -192,4 +190,36 @@ priv fn stamp_tree(rules: WalkRules, dir: str, prefix: str, visit: (str, FileMar
         let reached: Option<FileMark> = if meta.kind is .Symlink { follow_mark(path)? } else { .None }
         visit(relative, reached ?? mark_of(meta))
     }
+}
+
+priv fn directory_stamp(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    mark_line(path, mark_of(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?))
+}
+
+priv fn stamp_directories(rules: WalkRules, dir: str, mut into: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    into.push(directory_stamp(dir)?)
+    let listing = std.sys.Fs.list_lossless(dir)?
+    if !listing.invalid.is_empty() { fail std.sys.io(.Invalid, dir) }
+    let names = [entry.name.clone() for entry in listing.entries if entry.kind is .Dir]
+    names.sort()
+    for name in names {
+        if name.starts_with(".") || rules.names.contains(name) { continue }
+        let path = std.path.join(dir, name)
+        if !rules.hidden.contains(path) { stamp_directories(rules, path, mut into)? }
+    }
+}
+
+pub fn directory_stamps(root: str, rules: WalkRules) -> DirStamps needs { std.sys.Fs } fails { std.sys.IoError } {
+    let within: Vec<str> = []
+    stamp_directories(rules, root, mut within)?
+    let above: Vec<str> = []
+    if !path_exists(std.path.join(root, "workspace.blood")) {
+        loop (dir: str = root.clone()) {
+            let up = parent_of(dir)
+            if up == dir || up == "." { break }
+            above.push(directory_stamp(up)?)
+            continue(up)
+        }
+    }
+    DirStamps { within, above }
 }

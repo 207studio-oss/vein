@@ -1,7 +1,7 @@
 namespace vein_runtime
 
-priv const SERVER_MAX_CONNS: u64 = 16
-priv const SERVER_BLOB_BYTES: u64 = 134_217_728
+priv const SERVER_MAX_CONNS: u64 = 8
+priv const SERVER_BLOB_BYTES: u64 = 67_108_864
 priv const SERVER_LEASE_WAIT_MS: u64 = 1000
 priv const REFRESH_AFTER_SECS: u64 = 300
 
@@ -170,7 +170,19 @@ priv fn answer(status: u16, text: str) -> Answer {
     Answer { status, body }
 }
 
+priv fn oversized_blob(store: CasStore, digest: vein_core.Digest) -> bool needs { std.sys.Fs } {
+    try {
+        match vein_sys.file_stamp(store.blob_path(digest))? {
+            .Some(stamp) => stamp.size > SERVER_BLOB_BYTES,
+            .None => false,
+        }
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
 priv fn read_object(store: CasStore, kind: RemoteKind, digest: vein_core.Digest) -> Answer needs { std.sys.Fs } {
+    if kind is .Blob && oversized_blob(store, digest) { return answer(404, "not found") }
     try {
         match kind {
             .Blob => Answer { status: 200, body: store.get_blob(digest)? },
@@ -276,7 +288,7 @@ priv fn respond(store: CasStore, req: http.WireRequest, rx: [u8]) -> Answer need
                 .Get => read_object(store, kind, digest),
                 .Head => {
                     if !(kind is .Blob) { return answer(405, "method not allowed") }
-                    if store.has_blob(digest) {
+                    if !oversized_blob(store, digest) && store.has_blob(digest) {
                         keep_past_gc(store, digest)
                         answer(200, "")
                     } else {
@@ -312,7 +324,7 @@ priv fn serve_loop(listener: std.os.Fd) needs { http.ConnHandler, std.sys.Net, s
     std.sys.Net.set_nonblocking(listener, true)?
     let raw = listener.borrow().raw_fd()
     let sockets = http.SocketTransport { listener: raw }
-    let reactor = http.Reactor.open(http.Config { max_body: SERVER_BLOB_BYTES }, raw, SERVER_MAX_CONNS)?
+    let reactor = http.Reactor.open(http.Config { max_body: SERVER_BLOB_BYTES, queue_at_cap: true }, raw, SERVER_MAX_CONNS)?
     defer reactor.close_sockets(sockets)
     let date = http.DateCache.new()
     let ms = std.sys.Clock.now() / 1_000_000

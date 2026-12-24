@@ -115,6 +115,7 @@ test "vein_runtime watch survives deleted and half-written files" {
         let t = std.test.TempDir.with_prefix("vein-watch-gone")?
         defer std.test.TempDir.close_quiet(move t)
         let on = check_sandbox(t.path())?
+        std.sys.Fs.remove(std.path.join(on.ws, "workspace.blood"))?
         let manifest = std.path.join(on.ws, "package.blood")
         let store = CasStore.open(std.path.join(t.path(), "home"))?
         let seen: Vec<str> = []

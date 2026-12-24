@@ -51,8 +51,8 @@ test "vein_runtime daemon mode follows the request and is shared only when asked
             ("vein-blood-driver", [("COLUMNS", "80")], "off"),
             ("vein-blood-driver", [("VEIN_DAEMON", "shared")], "shared"),
             ("vein-blood-driver", [("VEIN_DAEMON_SHARED", "1")], "shared"),
-            ("blood", [("VEIN_DAEMON", "shared")], "worktree"),
-            ("blood", [("VEIN_DAEMON", "on")], "worktree"),
+            ("blood", [("VEIN_DAEMON", "shared")], "off"),
+            ("blood", [("VEIN_DAEMON", "on")], "off"),
             ("vein-blood-driver", [("VEIN_DAEMON", "1")], "worktree"),
         ]
         for (name, set, expected) in cases {
@@ -152,7 +152,7 @@ test "vein_runtime probe ids follow the compiler role, the daemon mode and every
         let shared = check_probe(store, ws, driver, [("VEIN_DAEMON", "shared")])?
         check_that(off != base && shared != base && shared != off, "the effective mode is keyed")?
         check_that(check_probe(store, ws, stock, [("BLOOD_DAEMON", "1")])? != base, "the compiler role is keyed")?
-        let keyed = "LD_RUN_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH INCLUDE ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_ROOT NDK_HOME TVOS_DEPLOYMENT_TARGET WATCHOS_DEPLOYMENT_TARGET XROS_DEPLOYMENT_TARGET VEIN_LIB_BUNDLE_ROOT VEIN_DAEMON_PROFILE VEIN_EPHEMERAL"
+        let keyed = "LD_RUN_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH INCLUDE ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_ROOT NDK_HOME TVOS_DEPLOYMENT_TARGET WATCHOS_DEPLOYMENT_TARGET XROS_DEPLOYMENT_TARGET VEIN_DAEMON_PROFILE VEIN_EPHEMERAL"
         for name in keyed.split(" ") {
             let first = check_probe(store, ws, driver, [(name.clone(), "/one")])?
             let second = check_probe(store, ws, driver, [(name.clone(), "/two")])?

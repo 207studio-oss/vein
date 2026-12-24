@@ -1,0 +1,163 @@
+namespace vein_runtime
+
+pub struct BundlePriming {
+    pub path: str
+    pub elapsed_ms: u64
+    pub exit_code: i32
+    pub coalesced: bool
+    pub stdout: Vec<u8>
+    pub stderr: Vec<u8>
+}
+
+priv struct SealedPriming {
+    finished_ns: u64
+    stdout: Vec<u8>
+    stderr: Vec<u8>
+}
+
+priv const BUNDLE_SWITCH: str = "VEIN_LIB_BUNDLE"
+priv const BUNDLE_ROOT_VARIABLE: str = "VEIN_LIB_BUNDLE_ROOT"
+
+priv fn requested_bundle(store_root: str) -> Option<str> needs { std.sys.Env } {
+    let .Some(raw) = std.sys.Env.var_bytes(BUNDLE_ROOT_VARIABLE) else { return .Some(std.path.join(store_root, "lib")) }
+    if raw.view_of().is_empty() { return .Some(std.path.join(store_root, "lib")) }
+    try {
+        .Some(std.text.from_utf8_slice(raw.view_of())?.clone())
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn bundle_root(vein_driver: bool, store_root: str) -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    if !vein_driver || std.sys.Env.var(BUNDLE_SWITCH) == .Some("0") { return "" }
+    let .Some(wanted) = requested_bundle(store_root) else { return "" }
+    if !vein_sys.is_private_dir(wanted) { return "" }
+    let real = try {
+        Option.Some(std.sys.Fs.resolve(wanted)?)
+    } catch {
+        std.sys.IoError { .. } => Option<str>.None,
+    }
+    match real {
+        .Some(path) => path,
+        .None => "",
+    }
+}
+
+priv fn with_bundle(spec: ExecutionSpec, store_root: str) -> ExecutionSpec needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let found = spec_copy(spec)
+    found.lib_bundle = bundle_root(spec.vein_driver, store_root)
+    found
+}
+
+priv fn priming_work(store: CasStore, compiler: Compiler, here: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let checkout: str = try {
+        Checkout.discover(here)?.root.clone()
+    } catch {
+        Declined { .. } => here.clone(),
+    }
+    let built: str = match follow_mark(compiler.path)? {
+        .Some(mark) => mark_key(mark),
+        .None => "absent",
+    }
+    let lock = std.path.join(checkout, "package.lock")
+    let locked: str = if path_exists(lock) { hash_file(lock)?.to_hex() } else { "absent" }
+    let work = digest_of_text("${compiler.path}\n$built\n$checkout\n$locked")
+    store.path("locks/bundle-${work.to_hex()}")
+}
+
+priv fn seal_priming(path: str, stdout: [u8], stderr: [u8]) needs { std.sys.Fs, std.sys.Clock } {
+    let record = std.bytes.Bytes.new()
+    record.push_u64(std.sys.Clock.now())
+    record.push_byte('\n')
+    record.push_u64(stdout.len())
+    record.push_byte('\n')
+    record.push_bytes(stdout)
+    record.push_bytes(stderr)
+    let _: Result<(), std.sys.IoError> = try vein_sys.atomic_write(path, record.view_of())
+}
+
+priv fn number_line(bytes: [u8], from: u64) -> Option<(u64, u64)> {
+    loop (at: u64 = from) {
+        if at >= bytes.len() { return .None }
+        if bytes[at] != '\n' { continue(at + 1) }
+        return try {
+            let text = std.text.from_utf8_slice(bytes[from..at])?
+            .Some((std.num.parse_u64(text)?, at + 1))
+        } catch {
+            std.Malformed { .. } => .None,
+            std.Overflow { .. } => .None,
+        }
+    }
+}
+
+priv fn sealed_priming(path: str) -> Option<SealedPriming> needs { std.sys.Fs } {
+    try {
+        let bytes = std.sys.Fs.read(path)?
+        let (finished_ns, second) = number_line(bytes.view_of(), 0)?
+        let (length, body) = number_line(bytes.view_of(), second)?
+        if length > bytes.len() - body { return .None }
+        let stdout: Vec<u8> = [b for b in bytes.view_of()[body..body + length]]
+        let stderr: Vec<u8> = [b for b in bytes.view_of()[body + length..bytes.len()]]
+        .Some(SealedPriming { finished_ns, stdout, stderr })
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn bundle_compiler(compiler: Compiler) -> ExecutionSpec needs { std.sys.Env } fails { DriverError } {
+    let exec = ExecutionSpec.resolve(compiler)
+    refuse_daemon(exec)?
+    if !exec.vein_driver {
+        fail DriverError.Execution { detail: "priming the library bundle needs vein-blood-driver, but the compiler found is ${compiler.path}; install vein-blood-driver" }
+    }
+    exec
+}
+
+priv fn run_priming(exec: ExecutionSpec, dir: str, here: str) -> vein_sys.ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+    let args: Vec<str> = ["build", "--lib-bundle", dir.clone()]
+    let sealing = spec_copy(exec)
+    sealing.lib_bundle = dir.clone()
+    try {
+        vein_sys.run_command(compiler_command(sealing, args.view_of(), here))?
+    } catch {
+        e => fail DriverError.Execution { detail: process_detail(e) },
+    }
+}
+
+pub fn prime_deps_bundle(store: CasStore, compiler: Compiler, cwd: str) -> BundlePriming needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError, StoreError } {
+    let arrived = std.sys.Clock.now()
+    let exec = bundle_compiler(compiler)?
+    let here: str = try {
+        std.sys.Fs.resolve(cwd)?
+    } catch {
+        std.sys.IoError { kind, path } => fail DriverError.Execution { detail: "${std.sys.IoKind.message(kind)}: $path" },
+    }
+    let dir = std.path.join(store.root(), "lib")
+    let lock_path: str = try {
+        vein_sys.ensure_private_dir(dir)?
+        priming_work(store, exec.compiler, here)?
+    } catch {
+        e => fail store_io(e),
+    }
+    let record = "$lock_path.result"
+    let held = try {
+        match vein_sys.FileLock.try_acquire(lock_path)? {
+            .Some(lock) => lock,
+            .None => {
+                let lock = vein_sys.FileLock.acquire(lock_path, DEFAULT_FLIGHT_TIMEOUT_MS)?
+                if sealed_priming(record) is .Some(sealed) && sealed.finished_ns >= arrived {
+                    vein_sys.FileLock.release(move lock)
+                    return BundlePriming { path: dir.clone(), elapsed_ms: elapsed_ms(arrived), exit_code: 0, coalesced: true, stdout: sealed.stdout.clone(), stderr: sealed.stderr.clone() }
+                }
+                lock
+            }
+        }
+    } catch {
+        e => fail store_lock_error(e),
+    }
+    defer vein_sys.FileLock.release(move held)
+    remove_quiet(record)
+    let out = run_priming(exec, dir, here)?
+    if out.exit_code == 0 { seal_priming(record, out.stdout.view_of(), out.stderr.view_of()) }
+    BundlePriming { path: dir.clone(), elapsed_ms: elapsed_ms(arrived), exit_code: out.exit_code, coalesced: false, stdout: out.stdout.clone(), stderr: out.stderr.clone() }
+}

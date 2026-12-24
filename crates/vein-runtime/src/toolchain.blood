@@ -320,7 +320,7 @@ priv fn measure_file(mut index: DigestIndex, path: str, mut measure: Measure) ->
 }
 
 priv fn install_rules(relinked: bool) -> WalkRules {
-    WalkRules { names: [], hidden: [], untraced: [], volatile_dirs: [], workspace: false, relinked }
+    WalkRules { names: [], hidden: [], untraced: [], workspace: false, relinked }
 }
 
 priv fn tree_of(mut index: DigestIndex, dir: str, part: str, relinked: bool, mut measure: Measure) -> vein_core.Digest needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {

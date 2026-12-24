@@ -195,7 +195,7 @@ priv fn check_against_reference(ws: str, scratch: str, sources_only: bool) needs
     let excluded = Exclusions { names: [".git", ".blood", ".swarm-logs"], paths: [store.clone(), output.clone()], sources_only }
     let listing = Exclusions { names: [".git", ".blood", ".swarm-logs"], paths: [store.clone()] }
     let cache = DigestCache.open(std.path.join(scratch, "reference"))
-    let rules = WalkRules { names: [".git", ".blood", ".swarm-logs"], hidden: [store.clone()], untraced: [output.clone()], volatile_dirs: [], sources_only }
+    let rules = WalkRules { names: [".git", ".blood", ".swarm-logs"], hidden: [store.clone()], untraced: [output.clone()], sources_only }
     let index = DigestIndex.load(DigestCache.open(std.path.join(scratch, "packed")), "index", ws)
     let found = WorkspaceSnapshot.take(mut index, ws, rules)?
     let old = trace_inputs(cache, ws, excluded)?
@@ -231,7 +231,7 @@ test "vein_runtime digest index is written once and only when something changed"
         check_write(std.path.join(ws, "a.blood"), "namespace a\n")?
         check_write(std.path.join(ws, "b.blood"), "namespace b\n")?
         let cache = DigestCache.open(std.path.join(t.path(), "cache"))
-        let rules = WalkRules { names: [], hidden: [], untraced: [], volatile_dirs: [] }
+        let rules = WalkRules { names: [], hidden: [], untraced: [] }
         let file = index_path(cache, "index", ws)
         check_settle()
         let first = DigestIndex.load(cache, "index", ws)

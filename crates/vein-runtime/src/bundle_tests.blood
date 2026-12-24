@@ -1,0 +1,397 @@
+namespace vein_runtime
+
+const LOGGING_DRIVER: str = "#!/bin/sh\ntools=$$(cd \"$$(dirname \"$$0\")\" && pwd)\necho \"$$* root=$${VEIN_LIB_BUNDLE_ROOT-unset}\" >> \"$$tools/calls\"\nif [ \"$$2\" = --lib-bundle ]; then\n  : > \"$$tools/started\"\n  while [ -e \"$$tools/hold\" ]; do sleep 0.01; done\n  echo 'lib-bundle: sealed'\n  echo 'lib-bundle: detail' >&2\n  if [ -e \"$$tools/fail\" ]; then rm \"$$tools/fail\"; exit 3; fi\n  exit 0\nfi\necho ok\n"
+const RELEASE_LATER: str = "sleep 3; rm \"$$1\""
+
+priv struct Rig {
+    root: str
+    store: CasStore
+    ws: str
+    tools: str
+    driver: str
+}
+
+priv fn check_rig(base: str) -> Rig needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, StoreError } {
+    let root = std.sys.Fs.resolve(base)?
+    let store = check_store(std.path.join(root, "home"))?
+    let ws = std.path.join(root, "ws")
+    check_fixture(ws)?
+    let tools = std.path.join(root, "tools")
+    let driver = check_tool(tools, "vein-blood-driver", LOGGING_DRIVER)?
+    check_write(std.path.join(tools, "blood-dev"), "tool one")?
+    Rig { root: root.clone(), store: store.duplicate(), ws: ws.clone(), tools: tools.clone(), driver }
+}
+
+priv fn check_private(path: str) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    vein_sys.ensure_private_dir(path)?
+}
+
+priv fn check_bundle_patch(compiler: str, set: Vec<(str, str)>) -> std.sys.EnvPatch fails { std.Malformed } {
+    let patch = check_clean_patch([("VEIN_BLOOD_BIN", compiler.clone()), ("DEVELOPER_DIR", std.path.join(parent_of(compiler), "developer")), ("VEIN_FORK", "0")])?
+        .unset("VEIN_LIB_BUNDLE")
+        .unset("VEIN_LIB_BUNDLE_ROOT")
+        .unset("VEIN_HOME")
+    for (name, value) in set {
+        patch = patch.set(name, value)?
+    }
+    patch
+}
+
+priv fn check_keyed(on: Rig, compiler: str, set: Vec<(str, str)>) -> str needs { std.os.Libc, std.sys.Host } fails { std.Malformed, DriverError } {
+    let patch = check_bundle_patch(compiler, set)?
+    provide { std.sys.Env.Overlay(patch) } {
+        let args: Vec<str> = ["check"]
+        let outcome = run_blood(args.view_of(), on.ws, on.store.duplicate())?
+        "${outcome.disposition.name()} ${outcome.note}"
+    }
+}
+
+priv fn check_calls_of(tools: str) -> Vec<str> needs { std.sys.Fs } {
+    try {
+        let lines: Vec<str> = [line.clone() for line in check_read(std.path.join(tools, "calls"))?.trim().split("\n")]
+        lines
+    } catch {
+        std.sys.IoError { .. } => [],
+        std.Malformed { .. } => [],
+    }
+}
+
+priv fn check_last_call(tools: str) -> str needs { std.sys.Fs } {
+    let calls = check_calls_of(tools)
+    if calls.is_empty() { "no call" } else { calls[calls.len() - 1].clone() }
+}
+
+priv fn check_primed(on: Rig, cwd: str) -> BundlePriming needs { std.os.Libc, std.sys.Host } fails { std.Malformed, DriverError, StoreError } {
+    let patch = check_bundle_patch(on.driver, [])?
+    provide { std.sys.Env.Overlay(patch) } {
+        prime_deps_bundle(on.store.duplicate(), Compiler { path: on.driver.clone() }, cwd)?
+    }
+}
+
+test "vein_runtime only priming creates the library bundle root" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-prime")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_rig(t.path())?
+        let lib = on.store.path("lib")
+        check_that(check_keyed(on, on.driver, [])? == "miss ", "seeded")?
+        check_that(!path_exists(lib), "lib exists before priming")?
+
+        let primed = check_primed(on, on.ws)?
+        check_that(primed.exit_code == 0 && !primed.coalesced && primed.path == lib, "primed ${primed.path}")?
+        check_that(check_text(primed.stdout.clone()) == "lib-bundle: sealed\n" && check_text(primed.stderr.clone()) == "lib-bundle: detail\n", "captured output")?
+        check_that(std.sys.Fs.stat(lib)?.mode & 511 == 448, "lib is not 0700")?
+        check_that(check_last_call(on.tools) == "build --lib-bundle $lib root=$lib", check_last_call(on.tools))?
+
+        check_write(std.path.join(on.tools, "fail"), "")?
+        let failed = check_primed(on, on.ws)?
+        check_that(failed.exit_code == 3 && !failed.coalesced, "a failed prime gave ${failed.exit_code}")?
+
+        let other = check_store(std.path.join(on.root, "stock-home"))?
+        let stock = check_tool(std.path.join(on.root, "stock"), "blood", LOGGING_DRIVER)?
+        let patch = check_bundle_patch(stock, [])?
+        let refused: str = provide { std.sys.Env.Overlay(patch) } {
+            try {
+                let _ = prime_deps_bundle(other.duplicate(), Compiler { path: stock.clone() }, on.ws)?
+                "primed"
+            } catch {
+                DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+                StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => "store error",
+            }
+        }
+        check_that(refused.contains("needs vein-blood-driver") && refused.contains(stock), refused)?
+        check_that(!path_exists(other.path("lib")) && check_calls_of(std.path.join(on.root, "stock")).is_empty(), "a stock compiler was primed")?
+    }
+}
+
+test "vein_runtime the probe follows the resolved library bundle root and nothing else" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-bundle-key")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_rig(t.path())?
+        let lib = on.store.path("lib")
+        let elsewhere = std.path.join(on.root, "elsewhere")
+        let unsafe_root = std.path.join(on.root, "unsafe")
+        std.sys.Fs.make_dir_all(unsafe_root)?
+        check_private(elsewhere)?
+
+        check_that(check_keyed(on, on.driver, [])? == "miss ", "inactive, first")?
+        check_that(check_keyed(on, on.driver, [])? == "hit ", "inactive, again")?
+        check_private(lib)?
+        check_that(check_keyed(on, on.driver, [])? == "miss ", "activating the default root")?
+        check_that(check_keyed(on, on.driver, [])? == "hit ", "active, again")?
+        check_that(check_keyed(on, on.driver, [("VEIN_LIB_BUNDLE_ROOT", "")])? == "hit ", "an empty root means the default")?
+        check_that(check_keyed(on, on.driver, [("VEIN_LIB_BUNDLE_ROOT", lib.clone())])? == "hit ", "naming the default root")?
+        check_that(check_keyed(on, on.driver, [("VEIN_LIB_BUNDLE", "0")])? == "hit ", "disabled is the inactive key")?
+        check_that(check_last_call(on.tools) == "check root=$lib", "hits start no compiler")?
+        check_that(check_keyed(on, on.driver, [("VEIN_LIB_BUNDLE_ROOT", unsafe_root.clone())])? == "hit ", "an unsafe root is inactive, without fallback")?
+        check_that(check_keyed(on, on.driver, [("VEIN_LIB_BUNDLE_ROOT", elsewhere.clone())])? == "miss ", "another root")?
+
+        let stock = check_tool(std.path.join(on.root, "stock"), "blood", LOGGING_DRIVER)?
+        std.sys.Fs.remove_tree(lib)?
+        check_that(check_keyed(on, stock, [])? == "miss ", "stock, first")?
+        check_private(lib)?
+        check_that(check_keyed(on, stock, [("VEIN_LIB_BUNDLE_ROOT", elsewhere.clone())])? == "hit ", "stock blood never has a bundle")?
+        check_that(check_last_call(std.path.join(on.root, "stock")) == "check root=unset", check_last_call(std.path.join(on.root, "stock")))?
+    }
+}
+
+test "vein_runtime the first build of an empty store is keyed by the library bundle too" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-bundle-cold")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_rig(t.path())?
+        check_private(on.store.path("lib"))?
+        check_that(check_keyed(on, on.driver, [])? == "miss ", "bootstrap")?
+        check_that(check_keyed(on, on.driver, [("VEIN_LIB_BUNDLE", "0")])? == "miss ", "the bootstrap record was keyed as active")?
+        check_that(check_keyed(on, on.driver, [])? == "hit ", "bootstrap replays")?
+    }
+}
+
+priv fn check_machine(on: Rig, home: str, url: str, root: str, write: str) -> str needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, DriverError } {
+    let store = check_store(std.path.join(on.root, home))?
+    let patch = check_bundle_patch(on.driver, [("VEIN_REMOTE_URL", url.clone()), ("VEIN_REMOTE_WRITE", write.clone()), ("VEIN_LIB_BUNDLE_ROOT", root.clone())])?
+    provide { std.sys.Env.Overlay(patch) } {
+        let args: Vec<str> = ["check"]
+        run_blood(args.view_of(), on.ws, store)?.disposition.name()
+    }
+}
+
+test "vein_runtime a remote is only shared between equal library bundle roots" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-bundle-remote")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_rig(t.path())?
+        let url = "file://${std.path.join(on.root, "shared")}"
+        let bundles = std.path.join(on.root, "bundles")
+        check_private(bundles)?
+        check_that(check_machine(on, "one", url, bundles, "1")? == "miss", "published")?
+        check_that(check_machine(on, "two", url, bundles, "0")? == "remote-hit", "same root")?
+        check_that(check_machine(on, "three", url, std.path.join(on.root, "absent"), "0")? == "miss", "inactive must not take it")?
+    }
+}
+
+priv fn check_child_sees(on: Rig, round: u64, set: Vec<(str, str)>, expected: str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, std.Malformed, DriverError, CheckFailed } {
+    let patch = check_bundle_patch(on.driver, set)?.set("VEIN_HOME", on.store.root())?
+    check_write(std.path.join(on.ws, "src/round.blood"), "namespace tiny\n// $round\n")?
+    provide { std.sys.Env.Overlay(patch) } {
+        for command in ["build --wat", "check"] {
+            let args = command.split(" ")
+            let _ = run_blood(args.view_of(), on.ws, on.store.duplicate())?
+            check_that(check_last_call(on.tools) == "$command root=$expected", "run $command: ${check_last_call(on.tools)}")?
+        }
+        let direct: Vec<str> = ["run"]
+        let _ = run_uncached(direct.view_of(), on.ws)?
+        check_that(check_last_call(on.tools) == "run root=$expected", "uncached: ${check_last_call(on.tools)}")?
+        check_that(run_daemon_command("status")? == 0, "daemon command")?
+        check_that(check_last_call(on.tools) == "daemon status root=$expected", "daemon: ${check_last_call(on.tools)}")?
+    }
+}
+
+test "vein_runtime the compiler sees exactly the resolved library bundle root on every route" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-bundle-env")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_rig(t.path())?
+        let lib = on.store.path("lib")
+        let elsewhere = std.path.join(on.root, "elsewhere")
+        let unsafe_root = std.path.join(on.root, "unsafe")
+        std.sys.Fs.make_dir_all(unsafe_root)?
+        check_private(elsewhere)?
+
+        check_child_sees(on, 1, [], "unset")?
+        check_child_sees(on, 2, [("VEIN_LIB_BUNDLE_ROOT", unsafe_root.clone())], "unset")?
+        check_child_sees(on, 3, [("VEIN_LIB_BUNDLE_ROOT", "relative")], "unset")?
+        check_child_sees(on, 4, [("VEIN_LIB_BUNDLE_ROOT", "$elsewhere/")], elsewhere)?
+        check_private(lib)?
+        check_child_sees(on, 5, [], lib)?
+        check_child_sees(on, 6, [("VEIN_LIB_BUNDLE", "0"), ("VEIN_LIB_BUNDLE_ROOT", elsewhere.clone())], "unset")?
+    }
+}
+
+priv fn check_priming_line(on: Rig, cwd: str) -> str needs { std.os.Libc, std.sys.Host } {
+    try {
+        let primed = check_primed(on, cwd)?
+        "${primed.exit_code} ${primed.coalesced} ${check_text(primed.stdout.clone()).trim()}"
+    } catch {
+        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => "store error",
+        std.Malformed { .. } => "bad environment",
+    }
+}
+
+priv fn check_overlapping(on: Rig, first: str, second: str) -> (str, str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, std.Malformed, std.os.Errno, CheckFailed } {
+    let hold = std.path.join(on.tools, "hold")
+    let started = std.path.join(on.tools, "started")
+    let said = std.path.join(on.root, "leader-said")
+    check_write(hold, "")?
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(started)
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(said)
+    provide { std.sys.ProcSys, std.test.TrapChild } {
+        let pid = std.r#test.TrapChild.fork()?
+        if pid == 0 {
+            let _: Result<(), std.sys.IoError> = try check_write(said, check_priming_line(on, first))
+            std.sys.ProcSys._exit(0)
+        }
+        defer check_end_process(pid)
+        check_that(check_appears(started, 3000), "the first prime did not start")?
+        let release: Vec<str> = [hold.clone()]
+        let releaser = check_actor(RELEASE_LATER, release.view_of())?
+        defer check_reap(move releaser)
+        let following = check_priming_line(on, second)
+        check_that(check_appears(said, 3000), "the first prime did not finish")?
+        (check_read(said)?, following)
+    }
+}
+
+priv fn check_hold_unsealed(lock_path: str, started: str, hold: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try {
+        let lock = vein_sys.FileLock.acquire(lock_path, 30_000)?
+        defer vein_sys.FileLock.release(move lock)
+        let _: Result<(), std.sys.IoError> = try std.sys.write_text(started, "")
+        for _ in 0..3000 {
+            if !path_exists(hold) { break }
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        true
+    } catch {
+        vein_sys.LockError.Timeout { .. } | vein_sys.LockError.Io { .. } => false,
+    }
+}
+
+priv fn check_after_silent_holder(on: Rig) -> str needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, std.Malformed, std.os.Errno, CheckFailed } {
+    let hold = std.path.join(on.tools, "hold")
+    let started = std.path.join(on.tools, "started")
+    let lock_path = priming_work(on.store, Compiler { path: on.driver.clone() }, on.ws)?
+    check_that(path_exists("$lock_path.result"), "there is no earlier success record to mistake")?
+    check_write(hold, "")?
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(started)
+    provide { std.sys.ProcSys, std.test.TrapChild } {
+        let pid = std.r#test.TrapChild.fork()?
+        if pid == 0 {
+            let code: i32 = if check_hold_unsealed(lock_path, started, hold) { 0 } else { 1 }
+            std.sys.ProcSys._exit(code)
+        }
+        defer check_end_process(pid)
+        check_that(check_appears(started, 3000), "the holder did not take the lock")?
+        let release: Vec<str> = [hold.clone()]
+        let releaser = check_actor(RELEASE_LATER, release.view_of())?
+        defer check_reap(move releaser)
+        check_priming_line(on, on.ws)
+    }
+}
+
+test "vein_runtime overlapping primes of the same work start the compiler once" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-prime-flight")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_rig(t.path())?
+        let (leader, follower) = check_overlapping(on, on.ws, on.ws)?
+        check_that(leader == "0 false lib-bundle: sealed" && follower == "0 true lib-bundle: sealed", "$leader / $follower")?
+        check_that(check_calls_of(on.tools).len() == 1, "the compiler started ${check_calls_of(on.tools).len()} times")?
+        let later = check_priming_line(on, on.ws)
+        check_that(later == "0 false lib-bundle: sealed" && check_calls_of(on.tools).len() == 2, "a later prime: $later")?
+
+        check_write(std.path.join(on.tools, "fail"), "")?
+        let (failed, retried) = check_overlapping(on, on.ws, on.ws)?
+        check_that(failed.starts_with("3 false") && retried == "0 false lib-bundle: sealed", "$failed / $retried")?
+        check_that(check_calls_of(on.tools).len() == 4, "a failed leader was reused")?
+
+        let other = std.path.join(on.root, "other")
+        check_fixture(other)?
+        check_write(std.path.join(on.ws, "package.lock"), "one")?
+        check_write(std.path.join(other, "package.lock"), "two")?
+        let (mine, theirs) = check_overlapping(on, on.ws, other)?
+        check_that(mine == "0 false lib-bundle: sealed" && theirs == "0 false lib-bundle: sealed", "$mine / $theirs")?
+        check_that(check_calls_of(on.tools).len() == 6, "different work was coalesced")?
+
+        let after = check_after_silent_holder(on)?
+        check_that(after == "0 false lib-bundle: sealed" && check_calls_of(on.tools).len() == 7, "an old record was taken for the holder's: $after")?
+    }
+}
+
+priv fn check_every_entry(on: Rig, compiler: str) -> Vec<str> needs { std.os.Libc, std.sys.Host } {
+    let found: Vec<str> = []
+    for command in ["check", "build --wat"] {
+        let said: str = try {
+            let args = command.split(" ")
+            run_blood(args.view_of(), on.ws, on.store.duplicate())?.disposition.name()
+        } catch {
+            DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+        }
+        found.push(said)
+    }
+    let uncached: str = try {
+        let args: Vec<str> = ["check"]
+        run_uncached(args.view_of(), on.ws)?.disposition.name()
+    } catch {
+        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+    }
+    found.push(uncached)
+    let daemon: str = try {
+        "exit ${run_daemon_command("status")?}"
+    } catch {
+        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+    }
+    found.push(daemon)
+    let warmed: str = try {
+        let args: Vec<str> = ["check"]
+        prewarm_once(args.view_of(), on.ws, on.store.duplicate())?.disposition.name()
+    } catch {
+        WatchError.NotCacheable { why } | WatchError.Refused { why } => why.clone(),
+        WatchError.Failed { detail } => detail.clone(),
+    }
+    found.push(warmed)
+    let watched: str = try {
+        let args: Vec<str> = ["check"]
+        "watched ${watch_workspace(args.view_of(), on.ws, on.store.duplicate(), 1, 1, { _ => })?.cycles}"
+    } catch {
+        WatchError.NotCacheable { why } | WatchError.Refused { why } => why.clone(),
+        WatchError.Failed { detail } => detail.clone(),
+    }
+    found.push(watched)
+    let primed: str = try {
+        "primed ${prime_deps_bundle(on.store.duplicate(), Compiler { path: compiler.clone() }, on.ws)?.exit_code}"
+    } catch {
+        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => "store error",
+    }
+    found.push(primed)
+    found
+}
+
+test "vein_runtime a requested daemon fails closed without vein-blood-driver" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-closed")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_rig(t.path())?
+        let tools = std.path.join(on.root, "stock")
+        let stock = check_tool(tools, "blood", LOGGING_DRIVER)?
+        for asked in ["on", "1", "shared"] {
+            let patch = check_bundle_patch(stock, [("VEIN_DAEMON", asked.clone()), ("BLOOD_DAEMON", "0")])?
+            provide { std.sys.Env.Overlay(patch) } {
+                let expected = "VEIN_DAEMON=$asked asks for the resident daemon, but the compiler at $stock is not vein-blood-driver; install vein-blood-driver or unset VEIN_DAEMON"
+                check_that(ExecutionSpec.resolve(Compiler { path: stock.clone() }).refusal() == .Some(expected.clone()), "refusal for $asked")?
+                for said in check_every_entry(on, stock) {
+                    check_that(said.ends_with(expected), "$asked: $said")?
+                }
+            }
+        }
+        check_that(check_calls_of(tools).is_empty(), "a refused run started the compiler: ${std.text.join(check_calls_of(tools), ";")}")?
+        check_that(!path_exists(on.store.path("lib")), "a refused prime created the bundle root")?
+
+        let plain: Vec<Vec<(str, str)>> = [[], [("VEIN_DAEMON", "off")], [("VEIN_DAEMON", "0")], [("BLOOD_DAEMON", "1")]]
+        for set in plain {
+            let patch = check_bundle_patch(stock, set)?
+            provide { std.sys.Env.Overlay(patch) } {
+                check_that(ExecutionSpec.resolve(Compiler { path: stock.clone() }).refusal() is .None, "refused without a request")?
+                let args: Vec<str> = ["build", "--wat"]
+                check_that(run_blood(args.view_of(), on.ws, on.store.duplicate())?.exit_code == 0, "stock blood runs")?
+            }
+        }
+        let patch = check_bundle_patch(on.driver, [("VEIN_DAEMON", "on")])?
+        provide { std.sys.Env.Overlay(patch) } {
+            check_that(ExecutionSpec.resolve(Compiler { path: on.driver.clone() }).refusal() is .None, "the driver is refused")?
+        }
+    }
+}

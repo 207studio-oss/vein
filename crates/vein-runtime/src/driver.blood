@@ -101,28 +101,15 @@ priv fn roots_for(prepared: Prepared) -> RootMap {
     roots
 }
 
-priv fn parents_within(root: str, path: str, mut into: Vec<str>) {
-    loop (dir: str = parent_of(path)) {
-        if dir == root || below(root, dir).is_none() { break }
-        into.push(dir.clone())
-        continue(parent_of(dir))
-    }
-}
-
 priv fn walk_rules(store: CasStore, checkout: Checkout, kind: vein_core.UnitKind, excluded_paths: Vec<str>) -> WalkRules {
-    let here = working_dir(checkout)
     let untraced: Vec<str> = []
-    let volatile_dirs: Vec<str> = [here.clone()]
-    parents_within(checkout.root, here, mut volatile_dirs)
     for i in 1..excluded_paths.len() {
         untraced.push(excluded_paths[i].clone())
-        parents_within(checkout.root, excluded_paths[i], mut volatile_dirs)
     }
     WalkRules {
         names: [".git", ".blood", ".swarm-logs"],
         hidden: [store.root()],
         untraced,
-        volatile_dirs,
         sources_only: kind != .Test,
     }
 }
@@ -366,17 +353,6 @@ priv fn stage_outputs(store: CasStore, prepared: Prepared, outputs: Vec<vein_cor
     true
 }
 
-priv fn commit_outputs(staged: Vec<(str, str)>) -> bool needs { std.sys.Fs } {
-    for pair in staged {
-        try {
-            std.sys.Fs.rename(pair.0, pair.1)?
-        } catch {
-            std.sys.IoError { .. } => return false,
-        }
-    }
-    true
-}
-
 priv fn output_timeout_ms() -> u64 needs { std.sys.Env } {
     let text = std.sys.Env.var("VEIN_OUTPUT_LOCK_MS") ?? return DEFAULT_FLIGHT_TIMEOUT_MS
     try {
@@ -431,7 +407,7 @@ priv fn replayed_destinations(prepared: Prepared, outputs: Vec<vein_core.OutputA
     .Some(found)
 }
 
-priv fn replay_generation(job: Job, prepared: Prepared, digest: vein_core.Digest, mut locks: OutputLocks, mut index: DigestIndex, verify_live: bool) -> Looked needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+priv fn replay_generation(job: Job, prepared: Prepared, digest: vein_core.Digest, mut locks: OutputLocks, mut index: DigestIndex, verify_live: bool) -> Looked needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     let store = job.store
     let staged: Vec<(str, str)> = []
     let replayed: Looked = try {
@@ -450,7 +426,7 @@ priv fn replay_generation(job: Job, prepared: Prepared, digest: vein_core.Digest
             .Absent
         } else if verify_live && moved_since(job, prepared, mut index) {
             .Stale
-        } else if commit_outputs(staged) {
+        } else if commit_outputs(staged) is .None {
             .Found(Replayed { stdout, stderr })
         } else {
             .Absent
@@ -468,7 +444,7 @@ priv fn replay_generation(job: Job, prepared: Prepared, digest: vein_core.Digest
     replayed
 }
 
-priv fn lookup(job: Job, prepared: Prepared, mut locks: OutputLocks, mut index: DigestIndex, verify_live: bool) -> Looked needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+priv fn lookup(job: Job, prepared: Prepared, mut locks: OutputLocks, mut index: DigestIndex, verify_live: bool) -> Looked needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     for digest in job.store.probe_generations(prepared.probe) {
         match replay_generation(job, prepared, digest, mut locks, mut index, verify_live) {
             .Absent => {}
@@ -497,15 +473,18 @@ priv fn compiler_command(exec: ExecutionSpec, args: [str], cwd: str) -> vein_sys
     spec.cwd = cwd.clone()
     let (enabled, shared) = daemon_env(exec)
     apply_daemon_env(mut spec, enabled, shared)
+    apply_bundle_env(mut spec, exec.lib_bundle)
     spec
 }
 
-pub fn run_daemon_command(action: str) -> i32 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { DriverError } {
-    let exec = ExecutionSpec.resolve(Compiler.locate()?)
+pub fn run_daemon_command(action: str) -> i32 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { DriverError } {
+    let exec = with_bundle(ExecutionSpec.resolve(Compiler.locate()?), default_store_root())
+    refuse_daemon(exec)?
     let spec = vein_sys.CommandSpec.new(exec.compiler.path)
     spec.arg("daemon")
     spec.arg(action)
     apply_daemon_env(mut spec, "1", exec.vein_driver && shared_requested().is_some())
+    apply_bundle_env(mut spec, exec.lib_bundle)
     let out = try {
         vein_sys.run_command(spec)?
     } catch {
@@ -596,45 +575,13 @@ priv fn checkout_needles(root: str) -> Vec<str> {
     needles
 }
 
-priv fn built_output(stdout: [u8]) -> Option<str> {
-    let text = try {
-        std.text.from_utf8_slice(stdout)?
-    } catch {
-        std.Malformed { .. } => return .None,
-    }
-    for line in text.split("\n") {
-        if !line.starts_with("ok: built ") { continue }
-        let parts = line.split(" -> ")
-        if parts.len() == 2 { return .Some(parts[1].clone()) }
-    }
-    .None
-}
-
-priv fn produced_paths(prepared: Prepared, stdout: [u8]) -> Vec<str> fails { Declined } {
-    let paths: Vec<str> = []
-    if prepared.invocation.kind != .Build { return paths }
-    let here = working_dir(prepared.checkout)
-    let main: str = match prepared.invocation.output {
-        .Some(value) => value.clone(),
-        .None => {
-            let .Some(reported) = built_output(stdout) else { fail Declined { why: "cannot tell what the build wrote" } }
-            reported.clone()
-        }
-    }
-    paths.push(output_path(prepared.checkout.root, here, main)?)
-    if prepared.invocation.header is .Some(header) {
-        paths.push(output_path(prepared.checkout.root, here, header)?)
-    }
-    paths
-}
-
-priv fn capture_outputs(store: CasStore, prepared: Prepared, stdout: [u8], needles: [str], mut outputs: Vec<vein_core.OutputArtifact>) -> bool needs { std.sys.Fs, std.sys.Clock } fails { Declined, StoreError, std.sys.IoError } {
+priv fn capture_outputs(store: CasStore, prepared: Prepared, staging: Staging, needles: [str], mut outputs: Vec<vein_core.OutputArtifact>) -> bool needs { std.sys.Fs, std.sys.Clock } fails { Declined, StoreError, std.sys.IoError } {
     let tainted = false
     let roots = roots_for(prepared)
-    for path in produced_paths(prepared, stdout)? {
-        let executable = vein_sys.is_executable_file(path)?
-        let put = store.put_file_and_scan(path, needles)?
-        let .Some(at) = roots.relativize(path) else { fail Declined { why: "output is outside the workspace" } }
+    for output in staging.outputs {
+        let executable = vein_sys.is_executable_file(output.at)?
+        let put = store.put_file_and_scan(output.at, needles)?
+        let .Some(at) = roots.relativize(output.dest) else { fail Declined { why: "output is outside the workspace" } }
         outputs.push(vein_core.OutputArtifact { path: at.clone(), blob: put.digest, size: put.size, executable })
         if put.tainted { tainted = true }
     }
@@ -651,6 +598,121 @@ priv fn record_peak(job: Job, prepared: Prepared, measured: Option<u64>) needs {
     }
 }
 
+struct Baseline {
+    stamps: DirStamps
+    fault: str
+}
+
+priv fn stamp_rules(job: Job, prepared: Prepared) -> WalkRules {
+    walk_rules(job.store, job.checkout, prepared.invocation.kind, prepared.excluded_paths)
+}
+
+priv fn compile_baseline(job: Job, prepared: Prepared) -> Baseline needs { std.sys.Fs } {
+    for dir in [job.checkout.root.clone(), working_dir(job.checkout)] {
+        let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(std.path.join(dir, ".blood"))
+    }
+    try {
+        Baseline { stamps: directory_stamps(job.checkout.root, stamp_rules(job, prepared))?, fault: "" }
+    } catch {
+        std.sys.IoError { kind, path } => {
+            let within: Vec<str> = []
+            let above: Vec<str> = []
+            Baseline { stamps: DirStamps { within, above }, fault: "not stored: ${std.sys.IoKind.message(kind)}: $path" }
+        }
+    }
+}
+
+priv fn directory_disturbance(job: Job, prepared: Prepared, baseline: Baseline) -> Option<str> needs { std.sys.Fs } {
+    if !baseline.fault.is_empty() { return .Some(baseline.fault.clone()) }
+    try {
+        let found = directory_stamps(job.checkout.root, stamp_rules(job, prepared))?
+        if found.within != baseline.stamps.within {
+            .Some("inputs changed while the compiler ran")
+        } else if found.above != baseline.stamps.above {
+            .Some("a file above the workspace changed while the compiler ran")
+        } else {
+            .None
+        }
+    } catch {
+        std.sys.IoError { kind, path } => .Some("not stored: ${std.sys.IoKind.message(kind)}: $path"),
+    }
+}
+
+priv fn compile_disturbance(job: Job, prepared: Prepared, staging: Staging, baseline: Baseline, mut index: DigestIndex) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    match disturbance(job, prepared, mut index) {
+        .Some(why) => .Some(why.clone()),
+        .None => if staging.refusal.is_empty() { directory_disturbance(job, prepared, baseline) } else { .None },
+    }
+}
+
+priv fn plan_staging(job: Job, prepared: Prepared, locks: OutputLocks) -> Staging needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    if prepared.invocation.kind != .Build { return unstaged(job.args.view_of(), "") }
+    let unknown = "not stored: the output name cannot be determined"
+    let here = working_dir(prepared.checkout)
+    let main: str = match prepared.invocation.output {
+        .Some(value) => value.clone(),
+        .None => {
+            let .Some(name) = default_name_for(prepared, prepared.invocation.entry) else { return unstaged(job.args.view_of(), unknown) }
+            name.clone()
+        }
+    }
+    let shown: Vec<str> = [main.clone()]
+    if prepared.invocation.header is .Some(header) { shown.push(header.clone()) }
+    let dests: Vec<str> = []
+    for value in shown {
+        if file_name_of(value).is_none() { return unstaged(job.args.view_of(), unknown) }
+        let joined: str = if value.starts_with("/") { value.clone() } else { std.path.join(here, value) }
+        let dest = std.path.normalize(joined)
+        if !locks.covers(dest) { return unstaged(job.args.view_of(), "not stored: the output was not locked during the compile") }
+        dests.push(dest.clone())
+    }
+    let root = job.store.path("staging/${digest_of_text(dests[0]).to_hex()}")
+    try {
+        let outputs = fresh_staging(root, shown, dests)?
+        let args = staged_args(job.args.view_of(), outputs, prepared.invocation.output.is_some())
+        Staging { root: root.clone(), outputs: move outputs, args, refusal: "", defaulted: prepared.invocation.output.is_none() }
+    } catch {
+        std.sys.IoError { kind, path } => {
+            discard_staging(root)
+            unstaged(job.args.view_of(), "not stored: cannot prepare the staging directory: ${std.sys.IoKind.message(kind)}: $path")
+        }
+    }
+}
+
+priv fn default_name_for(prepared: Prepared, named: str) -> Option<str> needs { std.sys.Env, std.os.Libc } {
+    let here = working_dir(prepared.checkout)
+    let entry: str = if named.is_empty() {
+        declared_entry(prepared.evidence.snapshot.manifests, prepared.checkout.root, here)?.clone()
+    } else {
+        named.clone()
+    }
+    exact_default_name(entry, prepared.invocation.emit, prepared.invocation.target)
+}
+
+priv fn settle_compile(job: Job, prepared: Prepared, mut staging: Staging, mut out: vein_sys.ProcessOutput, mut timings: Timings) needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+    if staging.root.is_empty() { return }
+    if out.exit_code == 0 && staging.defaulted && reported_entry(out.stdout.view_of()) is .Some(entry) && default_name_for(prepared, entry) != file_name_of(staging.outputs[0].at) {
+        staging = unstaged(job.args.view_of(), "not stored: the output name cannot be determined")
+        let admitted = admit(job.store, prepared)?
+        let Admitted { guard, waited: _ } = move admitted
+        let running = start_compile(compiler_command(job.exec, job.args.view_of(), job.cwd), .Some(move guard))?
+        out = finish_compile(move running, mut timings)?
+        return
+    }
+    out.stdout = as_unstaged(out.stdout.view_of(), staging)
+    out.stderr = as_unstaged(out.stderr.view_of(), staging)
+    if out.exit_code == 0 && missing_artifact(staging) is .Some(dest) {
+        fail DriverError.Execution { detail: "the compiler reported success but did not write $dest" }
+    }
+}
+
+priv fn install_staged(staging: Staging, exit_code: i32) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+    if exit_code != 0 { return }
+    if install_outputs(staging) is .Some(failure) {
+        fail DriverError.Execution { detail: "cannot install the output $failure" }
+    }
+}
+
 priv fn disturbance(job: Job, prepared: Prepared, mut index: DigestIndex) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     try {
         evidence_changed(job, prepared, mut index)?
@@ -660,15 +722,17 @@ priv fn disturbance(job: Job, prepared: Prepared, mut index: DigestIndex) -> Opt
     }
 }
 
-priv fn publish(job: Job, prepared: Prepared, out: vein_sys.ProcessOutput, locks: OutputLocks, disturbed: Option<str>) -> vein_core.Digest needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Declined, StoreError, std.sys.IoError, PathError } {
+priv fn publish(job: Job, prepared: Prepared, staging: Staging, out: vein_sys.ProcessOutput, locks: OutputLocks, disturbed: Option<str>) -> vein_core.Digest needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Declined, StoreError, std.sys.IoError, PathError } {
     let store = job.store
     if disturbed is .Some(why) { fail Declined { why: why.clone() } }
-    for path in produced_paths(prepared, out.stdout.view_of())? {
-        if !locks.covers(path) { fail Declined { why: "not stored: the output was not locked during the compile" } }
+    if !staging.refusal.is_empty() { fail Declined { why: staging.refusal.clone() } }
+    for output in staging.outputs {
+        if !locks.covers(output.dest) { fail Declined { why: "not stored: the output was not locked during the compile" } }
     }
+    if holds_staging_path(staging, out.stdout.view_of(), out.stderr.view_of())? { fail Declined { why: "not stored: an output contains its staging path" } }
     let needles = checkout_needles(prepared.checkout.root)
     let outputs: Vec<vein_core.OutputArtifact> = []
-    let tainted = capture_outputs(store, prepared, out.stdout.view_of(), needles.view_of(), mut outputs)?
+    let tainted = capture_outputs(store, prepared, staging, needles.view_of(), mut outputs)?
     for needle in needles {
         let bytes = std.bytes.of_str(needle)
         if contains_bytes(out.stdout.view_of(), bytes.view_of()) || contains_bytes(out.stderr.view_of(), bytes.view_of()) {
@@ -702,14 +766,14 @@ struct Recorded {
 
 priv fn unrecorded(note: str) -> Recorded { Recorded { digest: .None, note: note.clone() } }
 
-priv fn record_miss(job: Job, prepared: Prepared, out: vein_sys.ProcessOutput, locks: OutputLocks, locked: bool, disturbed: Option<str>) -> Recorded needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+priv fn record_miss(job: Job, prepared: Prepared, staging: Staging, out: vein_sys.ProcessOutput, locks: OutputLocks, locked: bool, disturbed: Option<str>) -> Recorded needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     if out.exit_code != 0 { return unrecorded("failure is not cached") }
     if prepared.invocation.kind == .Test && !vouches_every_verdict(job.args.view_of(), out.stdout.view_of()) {
         return unrecorded("not every test verdict was reused, so the run is not replayable")
     }
     if !locked { return unrecorded("not stored: the output could not be locked before the compile") }
     try {
-        Recorded { digest: .Some(publish(job, prepared, out, locks, disturbed)?), note: "" }
+        Recorded { digest: .Some(publish(job, prepared, staging, out, locks, disturbed)?), note: "" }
     } catch {
         Declined { why } => unrecorded(why),
         StoreError.Io { detail } => unrecorded("not stored: $detail"),
@@ -909,16 +973,22 @@ priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locke
             }
         }
     }
-    let running = start_compile(compiler_command(job.exec, job.args.view_of(), job.cwd), .Some(move guard))?
+    let staging = plan_staging(job, prepared, locks)
+    let staging_root: str = staging.root.clone()
+    defer discard_staging(staging_root)
+    let baseline = compile_baseline(job, prepared)
+    let running = start_compile(compiler_command(job.exec, staging.args.view_of(), job.cwd), .Some(move guard))?
     let out = finish_compile(move running, mut timings)?
+    settle_compile(job, prepared, mut staging, mut out, mut timings)?
     let publishing = std.sys.Clock.now()
-    let disturbed: Option<str> = if out.exit_code == 0 { disturbance(job, prepared, mut index) } else { .None }
+    let disturbed: Option<str> = if out.exit_code == 0 { compile_disturbance(job, prepared, staging, baseline, mut index) } else { .None }
     let undisturbed = disturbed is .None
-    let recorded = record_miss(job, prepared, out, locks, locked, disturbed)
-    if recorded.digest is .Some(digest) { push_remote(store, prepared, mut remote, digest) }
-    let note: str = if remote.note.is_empty() { recorded.note.clone() } else { "${recorded.note} remote: ${remote.note}" }
+    let recorded = record_miss(job, prepared, staging, out, locks, locked, disturbed)
     record_peak(job, prepared, out.max_rss_bytes)
     index.save()
+    install_staged(staging, out.exit_code)?
+    if recorded.digest is .Some(digest) { push_remote(store, prepared, mut remote, digest) }
+    let note: str = if remote.note.is_empty() { recorded.note.clone() } else { "${recorded.note} remote: ${remote.note}" }
     timings.publish_ms = elapsed_ms(publishing)
     let snapshotting = std.sys.Clock.now()
     if out.exit_code == 0 && undisturbed && snapshot_due(policy, out.duration_ms) { snapshot_quietly(store, prepared, prepared.evidence.snapshot.sources) }
@@ -963,7 +1033,7 @@ priv fn followed(flight: Option<Flight>) -> bool {
     }
 }
 
-priv fn settled_lookup(job: Job, mut prepared: Prepared, mut locks: OutputLocks, mut index: DigestIndex, mut timings: Timings) -> Option<Replayed> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Declined, DriverError } {
+priv fn settled_lookup(job: Job, mut prepared: Prepared, mut locks: OutputLocks, mut index: DigestIndex, mut timings: Timings) -> Option<Replayed> needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Declined, DriverError } {
     loop {
         let searching = std.sys.Clock.now()
         let looked = lookup(job, prepared, mut locks, mut index, false)
@@ -977,7 +1047,7 @@ priv fn settled_lookup(job: Job, mut prepared: Prepared, mut locks: OutputLocks,
     }
 }
 
-priv fn serve_pulled(job: Job, mut prepared: Prepared, mut locks: OutputLocks, mut index: DigestIndex, mut timings: Timings, pull: Prepared -> bool) -> Option<Replayed> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { Declined, DriverError } {
+priv fn serve_pulled(job: Job, mut prepared: Prepared, mut locks: OutputLocks, mut index: DigestIndex, mut timings: Timings, pull: Prepared -> bool) -> Option<Replayed> needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { Declined, DriverError } {
     if !pull(prepared) { return .None }
     if moved_since(job, prepared, mut index) {
         prepared = prepare(job, prepared.invocation, mut index, mut timings)?
@@ -1148,8 +1218,12 @@ priv fn bootstrap(job: Job, invocation: Invocation, mut index: DigestIndex) -> B
         return .Ordinary(false)
     }
     let timings = Timings { admit_ms: elapsed_ms(admitting), inputs_ms }
-    let running = start_compile(compiler_command(job.exec, job.args.view_of(), job.cwd), move lease)?
-    .Ran(overlap_miss(job, mut prepared, move cold, move running, locks, locked, mut index, mut timings)?)
+    let staging = plan_staging(job, prepared, locks)
+    let staging_root: str = staging.root.clone()
+    defer discard_staging(staging_root)
+    let baseline = compile_baseline(job, prepared)
+    let running = start_compile(compiler_command(job.exec, staging.args.view_of(), job.cwd), move lease)?
+    .Ran(overlap_miss(job, mut prepared, move cold, move running, mut staging, baseline, locks, locked, mut index, mut timings)?)
 }
 
 struct Hashed {
@@ -1166,7 +1240,7 @@ priv fn hash_beside(job: Job, mut watch: ChildWatch) -> Hashed needs { std.os.Li
     }
 }
 
-priv fn overlap_miss(job: Job, mut prepared: Prepared, move cold: Cold, move running: Compiling, locks: OutputLocks, locked: bool, mut index: DigestIndex, mut timings: Timings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+priv fn overlap_miss(job: Job, mut prepared: Prepared, move cold: Cold, move running: Compiling, mut staging: Staging, baseline: Baseline, locks: OutputLocks, locked: bool, mut index: DigestIndex, mut timings: Timings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
     let started_ns = running.command.started_ns()
     let watch = ChildWatch { pid: running.command.pid() }
     let hashing_ns = std.sys.Clock.now()
@@ -1186,6 +1260,7 @@ priv fn overlap_miss(job: Job, mut prepared: Prepared, move cold: Cold, move run
     let shared_ns: u64 = if shared_until > hashing_ns { shared_until - hashing_ns } else { 0 }
     timings.overlap_ms = shared_ns / 1_000_000
     timings.toolchain_ms = stamped_ms + (hashed_ns - hashing_ns - shared_ns) / 1_000_000
+    settle_compile(job, prepared, mut staging, mut out, mut timings)?
     let publishing = std.sys.Clock.now()
     let identified = !prepared.evidence.toolchain.marks.is_empty()
     let disturbed: Option<str> = if !identified || out.exit_code != 0 {
@@ -1193,11 +1268,12 @@ priv fn overlap_miss(job: Job, mut prepared: Prepared, move cold: Cold, move run
     } else if cold_marks(job) != .Some(stamps) {
         .Some("the toolchain changed while the compiler ran")
     } else {
-        disturbance(job, prepared, mut index)
+        compile_disturbance(job, prepared, staging, baseline, mut index)
     }
     let undisturbed = disturbed is .None
-    let recorded = if !identified { unrecorded(fault) } else { record_miss(job, prepared, out, locks, locked, disturbed) }
+    let recorded = if !identified { unrecorded(fault) } else { record_miss(job, prepared, staging, out, locks, locked, disturbed) }
     if identified { record_peak(job, prepared, out.max_rss_bytes) }
+    install_staged(staging, out.exit_code)?
     timings.publish_ms = elapsed_ms(publishing)
     let snapshotting = std.sys.Clock.now()
     if identified && out.exit_code == 0 && undisturbed && snapshot_due(fork_policy(), out.duration_ms) { snapshot_quietly(job.store, prepared, prepared.evidence.snapshot.sources) }
@@ -1329,13 +1405,16 @@ priv fn report_timed(mut outcome: RunOutcome, started: u64) needs { std.sys.Env,
     if std.sys.Env.var("VEIN_LOG") == .Some("1") { std.sys.Stdio.eprintln(log_line(outcome)) }
 }
 
-pub fn run_uncached(args: [str], cwd: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
-    bypass(ExecutionSpec.resolve(Compiler.locate()?), args, cwd, "uncached on request")?
+pub fn run_uncached(args: [str], cwd: str) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+    let exec = with_bundle(ExecutionSpec.resolve(Compiler.locate()?), default_store_root())
+    refuse_daemon(exec)?
+    bypass(exec, args, cwd, "uncached on request")?
 }
 
 pub fn run_blood(args: [str], cwd: str, store: CasStore) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { DriverError } {
     let started = std.sys.Clock.now()
-    let exec = ExecutionSpec.resolve(Compiler.locate()?)
+    let exec = with_bundle(ExecutionSpec.resolve(Compiler.locate()?), store.root())
+    refuse_daemon(exec)?
     let outcome = dispatch(args, cwd, store, exec)?
     report_timed(mut outcome, started)
     outcome
