@@ -36,7 +36,7 @@ priv fn check_warm_fixture(root: str) -> WarmFixture needs { std.sys.Fs } fails 
     WarmFixture { dir: dir.clone(), ws: ws.clone(), home: std.path.join(dir, "home"), patch }
 }
 
-priv fn check_prime(on: WarmFixture, home: str) -> Report needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+priv fn check_prime(on: WarmFixture, home: str) -> Report needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     provide { std.sys.Env.Overlay(on.patch.clone()) } { prime_report(home) }
 }
 

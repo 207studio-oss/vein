@@ -1,0 +1,83 @@
+namespace vein_runtime
+
+priv fn anchored(dir: str, path: str) -> str {
+    if path.starts_with("/") { path.clone() } else { std.path.join(dir, path) }
+}
+
+priv layer WorkingDirFs(move dir: str): std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Fs.stat(anchored(dir, path))? }
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(anchored(dir, path.to_str_lossy())))?
+    }
+    fn exists(path: str) -> bool fails { std.sys.IoError } { std.sys.Fs.exists(anchored(dir, path))? }
+    fn resolve(path: str) -> str fails { std.sys.IoError } { std.sys.Fs.resolve(anchored(dir, path))? }
+    ..
+}
+
+priv fn check_program(path: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    check_write(path, "#!/bin/sh\n$body\n")?
+    set_file_bits(path, true)?
+}
+
+priv fn check_found(exe_dir: Option<str>, overrides: Vec<(str, str)>) -> str needs { std.sys.Env, std.sys.Fs } fails { DriverError, std.Malformed } {
+    let patch = std.sys.EnvPatch.new()
+    for (name, value) in overrides {
+        patch = patch.set(name, value)?
+    }
+    provide { std.sys.Env.Overlay(patch) } { compiler_in(exe_dir)?.path.clone() }
+}
+
+priv fn check_discovery(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, DriverError, std.Malformed, CheckFailed } {
+    let ran = std.path.join(root, "ran")
+    let cwd = std.path.join(root, "cwd")
+    let trap = ": > '$ran'"
+    for planted in ["vein-blood-driver", ".local/bin/vein-blood-driver", "relative/.local/bin/vein-blood-driver", "blood", "named-compiler"] {
+        check_program(std.path.join(cwd, planted), trap)?
+    }
+    let path_blood = std.path.join(root, "path/blood")
+    check_program(path_blood, "exit 0")?
+    let beside = std.path.join(root, "exe/vein-blood-driver")
+    let exe: Option<str> = .Some(std.path.join(root, "exe"))
+    let named = std.path.join(root, "chosen/blood")
+    check_program(named, "exit 0")?
+    let search = ":.:${std.path.join(root, "path")}"
+    provide { WorkingDirFs(cwd.clone()) } {
+        for home in ["", ".", "relative"] {
+            let base: Vec<(str, str)> = [("HOME", home.clone()), ("PATH", search.clone())]
+            for dir in [Option<str>.None, exe.clone(), .Some("."), .Some("")] {
+                check_that(check_found(dir, base)? == path_blood, "no driver anywhere it may look: home=$home")?
+            }
+            let patch = std.sys.EnvPatch.new().set("HOME", home)?.set("PATH", search)?
+            provide { std.sys.Env.Overlay(patch) } {
+                check_that(Compiler.locate()?.path == path_blood, "located from PATH: home=$home")?
+                let args: Vec<str> = ["check"]
+                check_that(run_uncached(args.view_of(), root)?.exit_code == 0, "ran the PATH compiler")?
+                let unnamed: Option<str> = try check_found(.None, [("VEIN_BLOOD_BIN", "named-compiler")])
+                check_that(unnamed is .None, "a bare name is not looked up in the working directory")?
+            }
+        }
+        check_program(beside, "exit 0")?
+        let base: Vec<(str, str)> = [("HOME", ""), ("PATH", search.clone())]
+        check_that(check_found(exe, base)? == beside, "the driver beside the executable")?
+        let disabled: Vec<(str, str)> = [("PATH", search.clone()), ("VEIN_DRIVER", "0")]
+        check_that(check_found(exe, disabled)? == path_blood, "VEIN_DRIVER=0")?
+        let overridden: Vec<(str, str)> = [("PATH", search.clone()), ("VEIN_BLOOD_BIN", named.clone())]
+        check_that(check_found(exe, overridden)? == named, "VEIN_BLOOD_BIN wins")?
+        let local = std.path.join(root, "home/.local/bin/vein-blood-driver")
+        check_program(local, "exit 0")?
+        let installed: Vec<(str, str)> = [("PATH", search.clone()), ("HOME", std.path.join(root, "home"))]
+        check_that(check_found(.None, installed.clone())? == local, "the driver under an absolute HOME")?
+        check_that(check_found(exe, installed)? == beside, "beside the executable comes first")?
+    }
+    check_that(!path_exists(ran), "a program in the working directory ran")?
+}
+
+test "vein_runtime compiler discovery never looks in the working directory" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-discovery")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        let patch = std.sys.EnvPatch.new().set("VEIN_DRIVER", "1")?.set("VEIN_BLOOD_BIN", "")?
+        provide { std.sys.Env.Overlay(patch) } { check_discovery(root)? }
+    }
+}

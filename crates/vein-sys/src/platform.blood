@@ -47,3 +47,16 @@ pub fn host_triple() -> str needs { std.os.Libc, std.sys.Env } {
     let profile = host_profile()
     target_triple_for(profile.os, profile.arch)
 }
+
+pub fn current_exe_dir() -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    try {
+        let stated = std.sys.Process.self_path()?
+        if !std.path.is_abs(stated) {
+            return .None
+        }
+        Option.Some(std.path.parent(std.sys.Fs.resolve(stated)?)?.clone())
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.NotFound => .None,
+    }
+}

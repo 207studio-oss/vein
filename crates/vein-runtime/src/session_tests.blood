@@ -34,7 +34,7 @@ test "vein_runtime session snapshot skips a store being written and hydrate neve
         let donor = std.path.join(t.path(), "donor")
         let fresh = std.path.join(t.path(), "fresh")
         let unit = check_unit("unit")
-        let sources: [vein_core.SourceFile; 1] = [check_source("src/a.blood", "v1")]
+        let sources: [vein_core.SourceFile; 3] = [check_source("src/a.blood", "v1"), check_source("src/b.blood", "v1"), check_source("src/c.blood", "v1")]
         assert store.snapshot_session(donor, unit, sources)? == .Absent
         check_fake_store(donor)?
         assert check_writer_blocked(store, donor, sources)? == .Busy
@@ -87,5 +87,18 @@ test "vein_runtime session history keeps the latest three per unit" {
         assert kept.len() == 3
         assert kept[0].files()[0].digest == digest_of_text("v4")
         assert kept[2].files()[0].digest == digest_of_text("v2")
+    }
+}
+
+test "vein_runtime a blob that fails verification is reported and left for readers" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-verify-blob")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let digest = store.put_bytes(std.bytes.of_str("shared by others").view_of())?
+        check_flip(store.blob_path(digest), 0)?
+        let held: Vec<Captured> = [Captured { digest, at_ns: 0 }]
+        assert !verify_settled(store, held)
+        assert check_exists(store.blob_path(digest))
     }
 }

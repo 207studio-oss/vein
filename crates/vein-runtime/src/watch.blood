@@ -43,7 +43,7 @@ pub fn prewarm_once(args: [str], cwd: str, store: CasStore) -> RunOutcome needs 
     let started = std.sys.Clock.now()
     let invocation = cacheable(args)?
     let outcome = try {
-        cached_dispatch(invocation, args, cwd, store, Compiler.locate()?)?
+        cached_dispatch(invocation, args, cwd, store, ExecutionSpec.resolve(Compiler.locate()?))?
     } catch {
         Declined { why } => fail WatchError.Refused { why: why.clone() },
         DriverError.CompilerNotFound { detail } => fail WatchError.Failed { detail: "cannot find the blood compiler: $detail" },
@@ -57,9 +57,9 @@ priv fn watched(args: [str], cwd: str, store: CasStore) -> Watched needs { std.s
     let invocation = cacheable(args)?
     try {
         let checkout = open_checkout(cwd)?
-        let job = Job { store: store.duplicate(), compiler: Compiler { path: "" }, args: [], cwd: cwd.clone(), checkout }
+        let job = Job { store: store.duplicate(), exec: idle_execution(), args: [], cwd: cwd.clone(), checkout }
         let excluded_paths = exclusion_paths(job, invocation)?
-        let Job { store: held, compiler: _, args: _, cwd: _, checkout: found } = move job
+        let Job { store: held, exec: _, args: _, cwd: _, checkout: found } = move job
         Watched { store: held, checkout: found, invocation, excluded_paths }
     } catch {
         Declined { why } => fail WatchError.Refused { why: why.clone() },
@@ -77,7 +77,7 @@ priv fn ancestor_stamps(root: str, mut marks: Vec<str>) needs { std.sys.Fs } fai
         for name in ANCESTOR_FILES.split(" ") {
             let path = std.path.join(up, name)
             if !path_exists(path) { continue }
-            if follow_mark(path)? is .Some(mark) { marks.push(mark_line(path, mark, true)) }
+            if follow_mark(path)? is .Some(mark) { marks.push(mark_line(path, mark)) }
         }
         continue(up)
     }
@@ -86,7 +86,7 @@ priv fn ancestor_stamps(root: str, mut marks: Vec<str>) needs { std.sys.Fs } fai
 priv fn source_stamps(on: Watched) -> str needs { std.sys.Fs } {
     let marks: Vec<str> = []
     try {
-        stamp_tree(watch_rules(on), on.checkout.root, "") { rel, mark => marks.push(mark_line(rel, mark, true)) }?
+        stamp_tree(watch_rules(on), on.checkout.root, "") { rel, mark => marks.push(mark_line(rel, mark)) }?
         ancestor_stamps(on.checkout.root, mut marks)?
         std.text.join(marks, "\n")
     } catch {

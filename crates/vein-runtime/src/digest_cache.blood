@@ -6,7 +6,6 @@ pub const DEFAULT_RACY_WINDOW_NS: i64 = 100_000_000
 pub struct DigestCache {
     priv dir: str
     priv window_ns: i64
-    priv trust_ctime: bool = true
 }
 
 pub fn DigestCache.open(dir: str) -> DigestCache {
@@ -15,10 +14,6 @@ pub fn DigestCache.open(dir: str) -> DigestCache {
 
 pub fn DigestCache.with_window(dir: str, window_ns: i64) -> DigestCache {
     DigestCache { dir: dir.clone(), window_ns }
-}
-
-pub fn DigestCache.for_immutable_installs(cache: DigestCache) -> DigestCache {
-    DigestCache { dir: cache.dir.clone(), window_ns: cache.window_ns, trust_ctime: false }
 }
 
 priv fn settle_ms(cache: DigestCache) -> i64 { cache.window_ns / 1_000_000 + 1 }
@@ -31,9 +26,9 @@ priv fn stamp_key(stamp: vein_sys.FileStamp) -> str {
     "${content_stamp_key(stamp)} ${stamp.ctime_secs} ${stamp.ctime_nanos}"
 }
 
-priv fn stamp_is_settled(stamp: vein_sys.FileStamp, now_ns: i64, window_ns: i64, trust_ctime: bool) -> bool {
+priv fn stamp_is_settled(stamp: vein_sys.FileStamp, now_ns: i64, window_ns: i64) -> bool {
     let modified = stamp.mtime_secs * 1_000_000_000 + stamp.mtime_nanos.to_i64()
-    let changed = if trust_ctime { stamp.ctime_secs * 1_000_000_000 + stamp.ctime_nanos.to_i64() } else { modified }
+    let changed = stamp.ctime_secs * 1_000_000_000 + stamp.ctime_nanos.to_i64()
     let newest = if modified > changed { modified } else { changed }
     now_ns - newest >= window_ns
 }
@@ -78,13 +73,12 @@ priv fn store_record(record: str, key: str, digest: vein_core.Digest, path: str)
 pub fn DigestCache.digest(cache: DigestCache, path: str) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let .Some(before) = vein_sys.file_stamp(path)? else { return .None }
     let record = record_path(cache, path)
-    let key = if cache.trust_ctime { stamp_key(before) } else { content_stamp_key(before) }
+    let key = stamp_key(before)
     if cached_digest(record, key, path) is .Some(known) { return .Some(known) }
     let started_ns = std.sys.Clock.wall().ns
     let digest = hash_file(path)?
     let .Some(after) = vein_sys.file_stamp(path)? else { return .None }
-    let steady = if cache.trust_ctime { after == before } else { content_stamp_key(after) == content_stamp_key(before) }
-    if steady && stamp_is_settled(before, started_ns, cache.window_ns, cache.trust_ctime) {
+    if after == before && stamp_is_settled(before, started_ns, cache.window_ns) {
         store_record(record, key, digest, path)
     }
     .Some(digest)

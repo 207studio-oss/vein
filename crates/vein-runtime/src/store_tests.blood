@@ -135,6 +135,7 @@ test "vein_runtime gc keeps what a view reaches, evicts the oldest and dry run c
                 body.push_byte('a' + i.to_u8())
             }
             let blob = store.put_bytes(body.view_of())?
+            check_age(store.blob_path(blob), 1000 + i.to_i64())?
             let generation = store.put_generation(check_generation("unit $i", blob, 1000))?
             check_age("${store.root()}/generations/${generation.to_hex()}", 1000 + i.to_i64())?
             blobs.push(blob)
@@ -185,7 +186,7 @@ test "vein_runtime gc spares an unreferenced blob until the upload grace period 
     }
 }
 
-test "vein_runtime gc sweeps a young blob released by evicting its record" {
+test "vein_runtime gc keeps a young blob through cap pressure even when its record is evicted" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-store-released")?
         defer std.test.TempDir.close_quiet(move t)
@@ -194,8 +195,125 @@ test "vein_runtime gc sweeps a young blob released by evicting its record" {
         let blob = store.put_bytes(body.view_of())?
         let _ = store.put_generation(check_generation("unit", blob, body.len()))?
         let swept = store.gc(1, false)?
-        assert swept.removed_records.len() == 1 && swept.removed_blobs.len() == 1
+        assert swept.removed_records.len() == 1 && swept.removed_blobs.len() == 0
+        assert check_exists(store.blob_path(blob))
+        assert swept.bytes_after == store.usage()?.blobs.bytes
+        check_age(store.blob_path(blob), 1000)?
+        let later = store.gc(1, false)?
+        assert later.removed_blobs.len() == 1 && later.bytes_after == 0
         assert !check_exists(store.blob_path(blob))
+    }
+}
+
+priv fn check_permissions(path: str, mode: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { vein_sys.ProcessError, CheckFailed } {
+    check_mode(path, mode)?
+}
+
+test "vein_runtime gc reports only what it really removed" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-stuck")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let body = std.bytes.of_str("cannot be removed")
+        let blob = store.put_bytes(body.view_of())?
+        check_age(store.blob_path(blob), 1000)?
+        let dir = parent_of(store.blob_path(blob))
+        check_permissions(dir, "500")?
+        let swept: Option<(u64, u64)> = try {
+            let report = store.gc(1_000_000, false)?
+            (report.removed_blobs.len(), report.bytes_after)
+        }
+        check_permissions(dir, "700")?
+        assert swept == .Some((0, body.len()))
+        assert check_exists(store.blob_path(blob))
+    }
+}
+
+test "vein_runtime gc deletes nothing when a record cannot be read" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-unreadable")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let body = std.bytes.of_str("still referenced")
+        let blob = store.put_bytes(body.view_of())?
+        let orphan = store.put_bytes(std.bytes.of_str("old orphan").view_of())?
+        check_age(store.blob_path(blob), 1000)?
+        check_age(store.blob_path(orphan), 1000)?
+        let generation = store.put_generation(check_generation("unit", blob, body.len()))?
+        let record = store.path("generations/${generation.to_hex()}")
+        check_permissions(record, "000")?
+        let outcome = try {
+            let _ = store.gc(1_000_000, false)?
+            "swept"
+        } catch {
+            StoreError.Io { .. } => "aborted",
+            other => other.render(),
+        }
+        check_permissions(record, "600")?
+        assert outcome == "aborted"
+        assert check_exists(record)
+        assert check_exists(store.blob_path(blob))
+        assert check_exists(store.blob_path(orphan))
+        check_write(record, "not a generation")?
+        let swept = store.gc(1_000_000, false)?
+        assert swept.removed_records.contains(record)
+    }
+}
+
+test "vein_runtime gc keeps a corrupt record that a view pins" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-pinned")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let body = std.bytes.of_str("pinned artifact")
+        let blob = store.put_bytes(body.view_of())?
+        let generation = store.put_generation(check_generation("unit", blob, body.len()))?
+        let pinned: Vec<vein_core.Digest> = [generation]
+        let entries: Vec<vein_core.OutputArtifact> = []
+        store.save_view(vein_core.View.new("release", pinned, entries)?)?
+        let record = store.path("generations/${generation.to_hex()}")
+        check_write(record, "not a generation")?
+        let swept = store.gc(1_000_000, false)?
+        assert !swept.removed_records.contains(record)
+        assert check_exists(record)
+    }
+}
+
+priv fn check_shared_wait(store: CasStore, started: u64) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    if check_shared_again(store) { (std.sys.Clock.now() - started) / 1_000_000 } else { 600_000 }
+}
+
+priv fn check_gc_waits(store: CasStore) -> str needs { std.sys.Fs, std.sys.Clock } {
+    check_exclusive_for(store, 9000)
+}
+
+priv fn check_exclusive_for(store: CasStore, timeout_ms: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let exclusive = store.lease_gc(timeout_ms)?
+        GcLease.release(move exclusive)
+        "granted"
+    } catch {
+        StoreError.Lock { .. } => "blocked",
+        other => other.render(),
+    }
+}
+
+test "vein_runtime a new build proceeds while gc waits for a running one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("vein-store-fair")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let running = store.lease_build()?
+        let (waited, collected): (u64, str) = scope {
+            let collector = fork { check_gc_waits(store.duplicate()) }
+            std.sys.Clock.sleep(std.time.millis(300))
+            let started = std.sys.Clock.now()
+            let waited: u64 = check_shared_wait(store, started)
+            StoreLease.release(move running)
+            (waited, std.tasks.Task.join_ok(move collector))
+        }
+        assert waited < 5000
+        assert collected == "granted"
     }
 }
 

@@ -28,3 +28,37 @@ test "vein_sys platform reports the live host in agreement with uname" {
         assert host_triple() == target_triple_for(profile.os, profile.arch)
     }
 }
+
+const CHECK_EXE_PROBE: str = "VEIN_SYS_EXE_PROBE"
+
+priv fn check_exe_dir_from(program: str, cwd: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError, std.Malformed } {
+    let spec = CommandSpec.new(program)
+    spec.args = std.os.args()
+    spec.cwd = cwd.clone()
+    spec.env(CHECK_EXE_PROBE, "1")
+    let out = run_command(spec)?
+    assert out.exit_code == 0
+    std.text.from_utf8_slice(out.stdout.view_of())?.clone()
+}
+
+test "vein_sys current_exe_dir is the real directory of the executable whatever the cwd or launch path" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var(CHECK_EXE_PROBE) is .Some(_) {
+            std.sys.Stdio.write_out(std.bytes.of_str("<${current_exe_dir() ?? "none"}>").view_of())?
+        } else {
+            let exe = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
+            let dir = current_exe_dir() ?? ""
+            assert std.path.is_abs(dir)
+            assert std.sys.Fs.exists(dir)?
+            assert dir == std.path.parent(exe)?
+            assert std.sys.Fs.resolve(dir)? == dir
+
+            let t = std.test.TempDir.with_prefix("vein-sys-exe")?
+            defer std.test.TempDir.close_quiet(move t)
+            let link = std.path.join(t.path(), "linked")
+            std.sys.Fs.symlink(exe, link)?
+            assert check_exe_dir_from(exe, t.path())?.contains("<$dir>")
+            assert check_exe_dir_from(link, t.path())?.contains("<$dir>")
+        }
+    }
+}

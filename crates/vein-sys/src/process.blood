@@ -77,8 +77,7 @@ pub fn pid_alive(pid: u32) -> bool needs { std.sys.Process } {
 }
 
 pub fn find_program(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { ProcessError } {
-    let search = std.sys.Env.var("PATH") ?? ""
-    locate(name, search, "")?
+    locate(name, inherited_search_path(), "")?
 }
 
 priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { ProcessError } {
@@ -134,24 +133,41 @@ priv fn overridden(spec: CommandSpec, name: str) -> bool {
     false
 }
 
-priv fn env_text(bytes: [u8], name: [u8]) -> str fails { ProcessError } {
+priv fn decoded(bytes: [u8]) -> Option<str> {
     try {
-        std.text.from_utf8_slice(bytes)?
+        Option.Some(std.text.from_utf8_slice(bytes)?)
     } catch {
-        std.Malformed { .. } => fail ProcessError.BadEnvironment { name: std.text.from_utf8_slice(name) ?? "<non-utf8 name>" },
+        std.Malformed { .. } => .None,
     }
 }
 
+pub fn dropped_environment() -> Vec<std.bytes.Bytes> needs { std.sys.Env } {
+    let names: Vec<std.bytes.Bytes> = []
+    for entry in std.sys.Env.vars_bytes() {
+        if decoded(entry.key.view_of()) is .None || decoded(entry.value.view_of()) is .None {
+            names.push(entry.key.clone())
+        }
+    }
+    names
+}
+
+priv fn is_profiler_channel(name: str) -> bool {
+    name == "BLOOD_PROFILE_STATS_FD" || name == "BLOOD_PROFILE_ALLOC_SITES" || name == "BLOOD_PROFILE_STATS_PPID"
+}
+
 priv fn child_environment(spec: CommandSpec) -> Option<Vec<str>> needs { std.sys.Env } fails { ProcessError } {
-    if spec.env_set.is_empty() && spec.env_remove.is_empty() {
+    let unchanged = spec.env_set.is_empty() && spec.env_remove.is_empty()
+    if unchanged && dropped_environment().is_empty() {
         return .None
     }
     let entries: Vec<str> = []
     for entry in std.sys.Env.vars_bytes() {
-        let name = env_text(entry.key.view_of(), entry.key.view_of())?
-        if !overridden(spec, name) {
-            let value = env_text(entry.value.view_of(), entry.key.view_of())?
-            entries.push("$name=$value")
+        if decoded(entry.key.view_of()) is .Some(name) {
+            if decoded(entry.value.view_of()) is .Some(value) {
+                if !overridden(spec, name) && !(unchanged && is_profiler_channel(name)) {
+                    entries.push("$name=$value")
+                }
+            }
         }
     }
     for i in 0..spec.env_set.len() {
@@ -165,6 +181,28 @@ priv fn child_environment(spec: CommandSpec) -> Option<Vec<str>> needs { std.sys
         }
     }
     Option.Some(entries)
+}
+
+priv fn inherited_search_path() -> str needs { std.sys.Env } {
+    let found = ""
+    if std.sys.Env.var_bytes("PATH") is .Some(raw) {
+        let bytes = raw.view_of()
+        let start: u64 = 0
+        let kept: u64 = 0
+        for end in 0..=bytes.len() {
+            if end == bytes.len() || bytes[end] == ':' {
+                if decoded(bytes[start..end]) is .Some(dir) {
+                    if kept > 0 {
+                        found.push(":")
+                    }
+                    found.push(dir)
+                    kept += 1
+                }
+                start = end + 1
+            }
+        }
+    }
+    found
 }
 
 priv fn search_path(spec: CommandSpec) -> str needs { std.sys.Env } {
@@ -182,7 +220,7 @@ priv fn search_path(spec: CommandSpec) -> str needs { std.sys.Env } {
             return "/usr/bin:/bin"
         }
     }
-    std.sys.Env.var("PATH") ?? ""
+    inherited_search_path()
 }
 
 priv fn io_failure(e: std.sys.IoError) -> ProcessError {
@@ -295,7 +333,12 @@ pub fn RunningCommand.finish(move cmd: RunningCommand) -> ProcessOutput needs { 
     let (status, usage) = try {
         std.perf.wait4_rusage(pid.to_i32())?
     } catch {
-        std.os.Errno { code } => fail ProcessError.Io { detail: "wait4 failed with errno $code" },
+        std.os.Errno { code } => {
+            if code != std.os.ECHILD {
+                kill_and_reap(pid)
+            }
+            fail ProcessError.Io { detail: "wait4 failed with errno $code" }
+        },
     }
     let duration_ms = (std.sys.Clock.now() - started_ns) / NS_PER_MS
     let exit_code = exit_code_of(status)?

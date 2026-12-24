@@ -19,6 +19,11 @@ priv fn check_appears(path: str, limit: u64) -> bool needs { std.sys.Fs, std.sys
     false
 }
 
+priv fn check_lock_file(key: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { CheckFailed } {
+    let .Some(dir) = output_lock_dir() else { fail CheckFailed { what: "no output lock directory" } }
+    output_lock_path(dir, key)
+}
+
 priv fn check_fake(home: str, ws: str, compiler: str, command: str, lock_ms: str) -> str needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     try {
         let store = CasStore.open(home)?
@@ -46,6 +51,8 @@ priv fn check_mutation(change: str) -> str {
         "revert" => "cp \"$$2/src/main.blood\" \"$$1/kept\"; echo 'namespace tiny' > \"$$2/src/main.blood\"; cp \"$$1/kept\" \"$$2/src/main.blood\"",
         "transient" => "echo 'namespace tiny' > \"$$2/src/passing.blood\"; rm \"$$2/src/passing.blood\"",
         "tool" => "echo 'tool two' > \"$$1/blood-dev\"",
+        "restored" => "touch -r \"$$1/share/rules\" \"$$1/stamp\"; printf 'rule two' > \"$$1/share/rules\"; touch -r \"$$1/stamp\" \"$$1/share/rules\"",
+        "relink" => "ln \"$$1/std-store/pack\" \"$$2/linked-pack\"",
         "ancestor" => "echo '{\"lexicon\": true}' > \"$$3/blood-lint.json\"",
         "new-ancestor" => ": > \"$$3/package.lock\"",
         _ => "true",
@@ -92,7 +99,10 @@ priv fn check_change_on_path(change: str, expected: str, ordinary: bool) needs {
     check_write(std.path.join(ws, "src/extra.blood"), "namespace tiny\n")?
     check_write(std.path.join(outer, "blood-lint.json"), "{}")?
     let compiler = check_compiler(tools)?
+    check_write(std.path.join(tools, "std-store/pack"), "library")?
+    check_write(std.path.join(tools, "share/rules"), "rule one")?
     check_write(std.path.join(tools, "hold"), "")?
+    if change == "restored" { check_settle() }
     let script = "$WAIT_FOR_COMPILER${check_mutation(change)}\nrm \"$$1/hold\""
     let result: str = {
         let actor = check_actor(script, [tools.clone(), ws.clone(), outer.clone()])?
@@ -112,6 +122,18 @@ priv fn check_change_on_path(change: str, expected: str, ordinary: bool) needs {
 test "vein_runtime miss stores an undisturbed compile and replays it at once" {
     provide { std.os.Libc, std.sys.Host } {
         check_change_during_compile("none", "")?
+    }
+}
+
+test "vein_runtime miss stores nothing when a tool is rewritten with its old mtime during the compile" {
+    provide { std.os.Libc, std.sys.Host } {
+        check_change_during_compile("restored", "the toolchain changed while the compiler ran")?
+    }
+}
+
+test "vein_runtime miss stores a compile that hard links its std-store" {
+    provide { std.os.Libc, std.sys.Host } {
+        check_change_during_compile("relink", "")?
     }
 }
 
@@ -218,7 +240,7 @@ priv fn check_output_lock_held(ordinary: bool) needs { std.os.Libc, std.sys.Host
     let hold = std.path.join(tools, "hold")
     check_write(hold, "")?
     let out = std.path.join(std.sys.Fs.resolve(ws)?, "out")
-    let lock = output_lock_path(store, output_keys([out.clone()])[0])
+    let lock = check_lock_file(output_keys([out.clone()])[0])?
     let seen = std.path.join(t.path(), "seen")
     let first: str = {
         let other = check_intruder([lock.clone(), std.path.join(tools, "started-dev"), hold.clone(), out.clone(), seen.clone()])?
@@ -254,7 +276,7 @@ test "vein_runtime output lock wait refreshes the snapshot before a hit or a com
         check_that(check_fake(home, ws, compiler, "build", "60000").starts_with("miss exit=0"), "seeded")?
         let key = output_keys([std.path.join(std.sys.Fs.resolve(ws)?, "tiny")])[0].clone()
         let waited: str = {
-            let other = check_holder(output_lock_path(store, key), std.path.join(t.path(), "ready"), "1.0", std.path.join(ws, "src/main.blood"))?
+            let other = check_holder(check_lock_file(key)?, std.path.join(t.path(), "ready"), "1.0", std.path.join(ws, "src/main.blood"))?
             defer check_reap(move other)
             check_fake(home, ws, compiler, "build", "60000")
         }
@@ -264,29 +286,178 @@ test "vein_runtime output lock wait refreshes the snapshot before a hit or a com
     }
 }
 
-test "vein_runtime output lock timeout still builds but stores nothing" {
-    provide { std.os.Libc, std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("vein-output-timeout")?
-        defer std.test.TempDir.close_quiet(move t)
-        let home = std.path.join(t.path(), "home")
-        let store = check_store(home)?
-        let ws = std.path.join(t.path(), "ws")
-        check_fixture(ws)?
-        let compiler = check_compiler(std.path.join(t.path(), "tools"))?
-        let real = std.sys.Fs.resolve(ws)?
-        let linked = std.path.join(t.path(), "linked")
-        std.sys.Fs.symlink(real, linked)?
-        let keys = output_keys([std.path.join(real, "tiny")])
-        check_that(output_keys([std.path.join(linked, "tiny")]) == keys, "a symlinked parent shares the lock")?
-        {
-            let other = check_holder(output_lock_path(store, keys[0]), std.path.join(t.path(), "ready"), "60", "")?
-            defer check_reap(move other)
-            let result = check_fake(home, ws, compiler, "build", "50")
-            check_that(result.starts_with("miss exit=0 out=ok: built tiny.main -> tiny err=note from dev note=not stored: the output could not be locked"), result)?
-            check_that(store.usage()?.generations.count == 0, "nothing stored")?
+priv fn check_held_output(ordinary: bool) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, CheckFailed } {
+    let t = std.test.TempDir.with_prefix("vein-output-timeout")?
+    defer std.test.TempDir.close_quiet(move t)
+    let home = std.path.join(t.path(), "home")
+    let store = check_store(home)?
+    if ordinary { check_take_ordinary_path(store)? }
+    let other_home = std.path.join(t.path(), "other-home")
+    let _ = check_store(other_home)?
+    let ws = std.path.join(t.path(), "ws")
+    check_fixture(ws)?
+    let tools = std.path.join(t.path(), "tools")
+    let compiler = check_compiler(tools)?
+    let real = std.sys.Fs.resolve(ws)?
+    let linked = std.path.join(t.path(), "linked")
+    std.sys.Fs.symlink(real, linked)?
+    let out = std.path.join(real, "tiny")
+    let keys = output_keys([out.clone()])
+    check_that(output_keys([std.path.join(linked, "tiny")]) == keys, "a symlinked parent shares the lock")?
+    check_write(out, "the holder's bytes")?
+    let started = std.path.join(tools, "started-dev")
+    {
+        let other = check_holder(check_lock_file(keys[0])?, std.path.join(t.path(), "ready"), "60", "")?
+        defer check_reap(move other)
+        let cached = check_fake(home, ws, compiler, "build", "50")
+        check_that(cached.starts_with("driver error: ") && cached.contains("another build holds the output $out"), cached)?
+        let commands = [
+            "build -o tiny",
+            "build -o=tiny --made-up-flag",
+            "build tiny.main --made-up-flag",
+            "build --emit-header tiny --made-up-flag",
+            "build --emit-header=tiny -o other --made-up-flag",
+        ]
+        for command in commands {
+            let refused = check_fake(other_home, ws, compiler, command, "50")
+            check_that(refused.starts_with("driver error: ") && refused.contains("another build holds the output"), "$command: $refused")?
         }
-        check_that(check_fake(home, ws, compiler, "build", "50").starts_with("miss exit=0"), "builds once free")?
-        check_that(store.usage()?.generations.count == 1, "stored once free")?
+        let outside = check_fake(other_home, t.path(), compiler, "build -o $out", "50")
+        check_that(outside.starts_with("driver error: "), "outside a package: $outside")?
+        check_that(!path_exists(started), "a refused build started the compiler")?
+        check_that(check_read(out)? == "the holder's bytes", "a refused build wrote the output")?
+    }
+    check_that(check_fake(home, ws, compiler, "build", "50").starts_with("miss exit=0"), "builds once free")?
+    check_that(check_read(out)? == "built with dev\n", "the freed build wrote it")?
+}
+
+test "vein_runtime output lock timeout does not start the compiler" {
+    provide { std.os.Libc, std.sys.Host } {
+        for ordinary in [false, true] {
+            check_held_output(ordinary)?
+        }
+    }
+}
+
+test "vein_runtime output lock is retried when its file is replaced underneath it" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-lock-file")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "lock")
+        let replaced = claim_output(path, { =>
+            let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(path)
+            let _: Result<(), std.sys.IoError> = try check_write(path, "")
+        })?
+        match move replaced {
+            .Some(fd) => {
+                std.sys.close_quiet(move fd)
+                check_that(false, "a lock on a removed file was accepted")?
+            }
+            .None => {}
+        }
+        let out = std.path.join(std.sys.Fs.resolve(t.path())?, "out")
+        let locks = OutputLocks.none()
+        defer OutputLocks.release(move locks)
+        check_that(locks.ensure([out.clone()], 1000) == .Ready, "locked")?
+        check_that(locks.covers(out), "covered while the file is there")?
+        std.sys.Fs.remove(check_lock_file(output_keys([out.clone()])[0])?)?
+        check_that(!locks.covers(out), "a removed lock file no longer covers")?
+    }
+}
+
+priv fn check_mode(path: str, mode: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { vein_sys.ProcessError, CheckFailed } {
+    let command = vein_sys.CommandSpec.new("/bin/chmod")
+    command.arg(mode)
+    command.arg(path)
+    check_that(vein_sys.run_command(command)?.exit_code == 0, "chmod $mode $path")?
+}
+
+test "vein_runtime output lock directory must be private and our own" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-lock-dir")?
+        defer std.test.TempDir.close_quiet(move t)
+        let owner = std.os.current_euid() ?? 0
+        let base = std.path.join(t.path(), "base")
+        std.sys.Fs.make_dir_all(base)?
+        let .Some(dir) = output_lock_dir_in(base, owner) else {
+            check_that(false, "a fresh directory is accepted")?
+            return
+        }
+        check_that(std.sys.Fs.stat(dir)?.mode & 63 == 0, "private")?
+        check_that(output_lock_dir_in(base, owner) == .Some(dir.clone()), "reused")?
+        let root = std.path.join(base, "vein-$owner")
+        for mode in ["770", "707"] {
+            check_mode(root, mode)?
+            check_that(output_lock_dir_in(base, owner) is .None, "writable by others: $mode")?
+        }
+        check_mode(root, "700")?
+        std.sys.Fs.rename(root, std.path.join(base, "moved"))?
+        std.sys.Fs.symlink(std.path.join(base, "moved"), root)?
+        check_that(output_lock_dir_in(base, owner) is .None, "a symlink")?
+        check_that(owner == 0 || !private_dir("/Library"), "owned by someone else")?
+    }
+}
+
+const BUILDING_COMPILER: str = "#!/bin/sh\ntools=$(cd \"$(dirname \"$0\")\" && pwd)\nmkdir -p .blood/store-main/k2\necho head > .blood/store-main/k2/HEAD\nif [ -e \"$$tools/during\" ]; then . \"$$tools/during\"; fi\necho ok\n"
+
+priv fn check_snapshots(command: str, during: str, ephemeral: str, ordinary: bool) -> (u64, str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, DriverError, vein_sys.ProcessError, CheckFailed } {
+    let t = std.test.TempDir.with_prefix("vein-snapshot-policy")?
+    defer std.test.TempDir.close_quiet(move t)
+    let store = check_store(std.path.join(t.path(), "home"))?
+    if ordinary { check_take_ordinary_path(store)? }
+    let ws = std.path.join(t.path(), "ws")
+    check_fixture(ws)?
+    let tools = std.path.join(t.path(), "compiler")
+    let compiler = std.path.join(tools, "fake-blood")
+    check_write(compiler, BUILDING_COMPILER)?
+    set_file_bits(compiler, true)?
+    check_write(std.path.join(tools, "blood-dev"), "tool one")?
+    if !during.is_empty() { check_write(std.path.join(tools, "during"), during)? }
+    let patch = std.sys.EnvPatch.new().set("VEIN_EPHEMERAL", ephemeral)?
+    let note: str = provide { std.sys.Env.Overlay(patch) } {
+        check_run_automatic(store, ws, command, compiler, "1")?.note.clone()
+    }
+    (store.usage()?.sessions.count, note)
+}
+
+test "vein_runtime no snapshot after a disturbed compile or in an ephemeral run" {
+    provide { std.os.Libc, std.sys.Host } {
+        for ordinary in [false, true] {
+            let calm = check_snapshots("check", "", "", ordinary)?
+            check_that(calm.0 == 1, "an undisturbed compile snapshots: ${calm.1}")?
+            let edited = check_snapshots("check", "echo '// touched' >> src/main.blood\n", "", ordinary)?
+            check_that(edited.0 == 0 && edited.1 == "inputs changed while the compiler ran", "edited: ${edited.1}")?
+            let swapped = check_snapshots("check", "echo 'tool two' > \"$$tools/blood-dev\"\n", "", ordinary)?
+            check_that(swapped.0 == 0 && swapped.1 == "the toolchain changed while the compiler ran", "swapped: ${swapped.1}")?
+            let unvouched = check_snapshots("test", "", "", ordinary)?
+            check_that(unvouched.0 == 1 && unvouched.1.contains("not every test verdict"), "unvouched: ${unvouched.1}")?
+            let disturbed = check_snapshots("test", "echo '// touched' >> src/main.blood\n", "", ordinary)?
+            check_that(disturbed.0 == 0, "a disturbed test run: ${disturbed.1}")?
+            check_that(check_snapshots("check", "", "1", ordinary)?.0 == 0, "ephemeral")?
+            check_that(check_snapshots("check", "", "0", ordinary)?.0 == 1, "VEIN_EPHEMERAL=0")?
+        }
+    }
+}
+
+test "vein_runtime an ephemeral run is not hydrated" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-ephemeral")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let compiler = std.path.join(t.path(), "fake-blood")
+        check_write(compiler, FAKE_COMPILER)?
+        set_file_bits(compiler, true)?
+        let base = std.path.join(t.path(), "base")
+        check_project(base, "base")?
+        check_that(check_run_automatic(store, base, "check", compiler, "1")?.disposition == .Miss, "seeded")?
+        let next = std.path.join(t.path(), "next")
+        check_project(next, "next")?
+        let patch = std.sys.EnvPatch.new().set("VEIN_EPHEMERAL", "1")?
+        provide { std.sys.Env.Overlay(patch) } {
+            let outcome = check_run_automatic(store, next, "check", compiler, "1")?
+            check_that(outcome.disposition == .Miss && !outcome.forked, "hydrated an ephemeral run")?
+        }
+        check_that(!has_live_store(next) || store.usage()?.sessions.count == 1, "no second session")?
     }
 }
 

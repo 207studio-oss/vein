@@ -1,0 +1,153 @@
+namespace vein_runtime
+
+priv const UNFORWARDED_DAEMON_ENV: str = "CCC_OVERRIDE_OPTIONS AGENT COLUMNS"
+
+@derive(Copy, Eq, Show)
+pub enum DaemonMode { Off, Worktree, Shared }
+
+pub fn DaemonMode.name(mode: DaemonMode) -> str {
+    match mode {
+        .Off => "off",
+        .Worktree => "worktree",
+        .Shared => "shared",
+    }
+}
+
+pub struct ExecutionSpec {
+    pub compiler: Compiler
+    pub vein_driver: bool
+    pub mode: DaemonMode
+    pub reason: str
+}
+
+priv struct Chosen {
+    mode: DaemonMode
+    reason: str
+}
+
+priv fn chosen(mode: DaemonMode, reason: str) -> Chosen { Chosen { mode, reason: reason.clone() } }
+
+priv fn unforwarded_env() -> Option<str> needs { std.sys.Env } {
+    for name in UNFORWARDED_DAEMON_ENV.split(" ") {
+        if std.sys.Env.var_bytes(name).is_some() { return .Some(name.clone()) }
+    }
+    .None
+}
+
+priv fn shared_requested() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("VEIN_DAEMON") == .Some("shared") { return .Some("VEIN_DAEMON=shared") }
+    if std.sys.Env.var("VEIN_DAEMON_SHARED") == .Some("1") { return .Some("VEIN_DAEMON_SHARED=1") }
+    .None
+}
+
+priv fn choose_mode(vein_driver: bool) -> Chosen needs { std.sys.Env } {
+    let requested = std.sys.Env.var("BLOOD_DAEMON") ?? ""
+    if !requested.is_empty() && requested != "1" { return chosen(.Off, "BLOOD_DAEMON=$requested") }
+    let vein: str = std.sys.Env.var("VEIN_DAEMON") ?? ""
+    if vein == "0" || vein == "off" { return chosen(.Off, "VEIN_DAEMON=$vein") }
+    if unforwarded_env() is .Some(name) { return chosen(.Off, "$name is set and a resident daemon would not see it") }
+    if shared_requested() is .Some(why) {
+        if vein_driver { return chosen(.Shared, why) }
+        return chosen(.Worktree, "$why, but stock blood has no shared daemon")
+    }
+    if vein == "1" || vein == "on" { return chosen(.Worktree, "VEIN_DAEMON=$vein") }
+    if vein_driver { return chosen(.Worktree, "vein-blood-driver default") }
+    if requested == "1" { return chosen(.Worktree, "BLOOD_DAEMON=1") }
+    chosen(.Off, "stock blood default")
+}
+
+pub fn ExecutionSpec.resolve(compiler: Compiler) -> ExecutionSpec needs { std.sys.Env } {
+    let vein_driver = compiler.is_vein_driver()
+    let picked = choose_mode(vein_driver)
+    ExecutionSpec { compiler: Compiler { path: compiler.path.clone() }, vein_driver, mode: picked.mode, reason: picked.reason.clone() }
+}
+
+pub fn ExecutionSpec.describe(spec: ExecutionSpec) -> str {
+    "daemon: ${spec.mode.name()} (${spec.reason})"
+}
+
+priv fn idle_execution() -> ExecutionSpec {
+    ExecutionSpec { compiler: Compiler { path: "" }, vein_driver: false, mode: .Off, reason: "" }
+}
+
+priv fn spec_copy(spec: ExecutionSpec) -> ExecutionSpec {
+    ExecutionSpec { compiler: Compiler { path: spec.compiler.path.clone() }, vein_driver: spec.vein_driver, mode: spec.mode, reason: spec.reason.clone() }
+}
+
+priv fn identity_tokens(spec: ExecutionSpec, mut tokens: Vec<vein_core.ArgToken>) {
+    tokens.push(.Literal("compiler-role=${compiler_role(spec)}"))
+    tokens.push(.Literal("daemon=${spec.mode.name()}"))
+}
+
+priv fn compiler_role(spec: ExecutionSpec) -> str {
+    if spec.vein_driver { "vein-driver" } else { "blood" }
+}
+
+priv fn truthy_env(name: str) -> bool needs { std.sys.Env } {
+    let value: str = (std.sys.Env.var(name) ?? "").trim().clone()
+    !value.is_empty() && value != "0" && lowered(value) != "false"
+}
+
+priv fn has_argument(args: [str], wanted: str) -> bool {
+    for arg in args {
+        if arg == wanted { return true }
+    }
+    false
+}
+
+priv fn compiles_in_process(args: [str]) -> bool {
+    for i in 0..args.len() {
+        let arg = args[i]
+        let value: str = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        if arg == "--frozen" || arg == "--emit-ir" || arg == "--emit=ir" || arg.starts_with("--pgo=use=") { return true }
+        if (arg == "--emit" && value == "ir") || (arg == "--pgo" && value.starts_with("use=")) { return true }
+    }
+    false
+}
+
+priv fn daemon_may_compile(spec: ExecutionSpec, kind: vein_core.UnitKind, args: [str]) -> bool needs { std.sys.Env } {
+    if spec.mode == .Off || !(kind == .Check || kind == .Build) || compiles_in_process(args) { return false }
+    if (std.sys.Env.var("BLOOD_DAEMON_IDLE_MS") ?? "").trim() == "0" { return false }
+    if spec.mode == .Shared { return true }
+    if truthy_env("CI") || truthy_env("GITHUB_ACTIONS") { return false }
+    kind == .Check || has_argument(args, "--dev")
+}
+
+priv fn daemon_env(spec: ExecutionSpec) -> (str, bool) {
+    (if spec.mode == .Off { "0" } else { "1" }, spec.mode == .Shared)
+}
+
+priv fn apply_daemon_env(mut command: vein_sys.CommandSpec, enabled: str, shared: bool) {
+    command.env("BLOOD_DAEMON", enabled)
+    if shared {
+        command.env("VEIN_DAEMON_SHARED", "1")
+    } else {
+        command.unset_env("VEIN_DAEMON_SHARED")
+    }
+}
+
+priv fn inherited_environment(spec: ExecutionSpec) -> Vec<str> needs { std.sys.Env } {
+    let (enabled, shared) = daemon_env(spec)
+    let entries: Vec<str> = []
+    for entry in std.sys.Env.vars_bytes() {
+        let name = try {
+            std.text.from_utf8_slice(entry.key.view_of())?
+        } catch {
+            std.Malformed { .. } => continue,
+        }
+        let value = try {
+            std.text.from_utf8_slice(entry.value.view_of())?
+        } catch {
+            std.Malformed { .. } => continue,
+        }
+        if name == "BLOOD_DAEMON" || name == "VEIN_DAEMON_SHARED" || is_profiler_channel(name) { continue }
+        entries.push("$name=$value")
+    }
+    entries.push("BLOOD_DAEMON=$enabled")
+    if shared { entries.push("VEIN_DAEMON_SHARED=1") }
+    entries
+}
+
+priv fn is_profiler_channel(name: str) -> bool {
+    name == "BLOOD_PROFILE_STATS_FD" || name == "BLOOD_PROFILE_ALLOC_SITES" || name == "BLOOD_PROFILE_STATS_PPID"
+}

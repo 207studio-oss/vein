@@ -78,8 +78,13 @@ priv fn read_lease(path: str) -> Option<vein_core.Lease> needs { std.sys.Fs } {
     }
 }
 
-priv fn scan_leases(dir: str) -> Vec<vein_core.Lease> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, vein_sys.LockError } {
-    let live: Vec<vein_core.Lease> = []
+priv struct Scanned {
+    live: Vec<vein_core.Lease>
+    unreadable: u64 = 0
+}
+
+priv fn scan_leases(dir: str) -> Scanned needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, vein_sys.LockError } {
+    let found = Scanned { live: [] }
     for entry in std.sys.Fs.list(dir)? {
         if !entry.name.ends_with(".lock") { continue }
         let lock_path = std.path.join(dir, entry.name)
@@ -91,11 +96,14 @@ priv fn scan_leases(dir: str) -> Vec<vein_core.Lease> needs { std.sys.Fs, std.sy
                 vein_sys.FileLock.release(move orphan)
             }
             .None => {
-                if read_lease(data_path) is .Some(lease) { live.push(lease) }
+                match read_lease(data_path) {
+                    .Some(lease) => found.live.push(lease),
+                    .None => found.unreadable += 1,
+                }
             }
         }
     }
-    live
+    found
 }
 
 priv fn coordination_path(dir: str) -> str { "$dir/coordination" }
@@ -104,7 +112,8 @@ pub fn LeaseTable.live(table: LeaseTable) -> Vec<vein_core.Lease> needs { std.sy
     try {
         let held = vein_sys.FileLock.acquire(coordination_path(table.dir), COORDINATION_TIMEOUT_MS)?
         defer vein_sys.FileLock.release(move held)
-        scan_leases(table.dir)?
+        let found = scan_leases(table.dir)?
+        [lease.clone() for lease in found.live]
     } catch {
         vein_sys.LockError.Timeout { path, .. } => fail StoreError.Lock { detail: "timed out on $path" },
         vein_sys.LockError.Io { path, detail } => fail StoreError.Lock { detail: "$path: $detail" },
@@ -127,8 +136,9 @@ priv fn create_lease(stem: str, lease: vein_core.Lease) -> LeaseGuard needs { st
 priv fn try_admit(dir: str, budget: vein_core.Budget, request: vein_core.AdmissionRequest) -> Option<(LeaseGuard, bool)> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, vein_sys.LockError } {
     let held = vein_sys.FileLock.acquire(coordination_path(dir), COORDINATION_TIMEOUT_MS)?
     defer vein_sys.FileLock.release(move held)
-    let live = scan_leases(dir)?
-    let oversized = match vein_core.evaluate_admission(budget, live.view_of(), request) {
+    let found = scan_leases(dir)?
+    if found.unreadable > 0 { return .None }
+    let oversized = match vein_core.evaluate_admission(budget, found.live.view_of(), request) {
         .Admit => false,
         .AdmitOversizedSolo => true,
         .Wait(_) => return .None,
@@ -154,8 +164,9 @@ priv fn fresh_stem(dir: str) -> str needs { std.sys.Fs, std.sys.Clock } {
 priv fn claim_solo(dir: str, request: vein_core.AdmissionRequest) -> Option<LeaseGuard> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, vein_sys.LockError } {
     let held = vein_sys.FileLock.acquire(coordination_path(dir), COORDINATION_TIMEOUT_MS)?
     defer vein_sys.FileLock.release(move held)
-    let live = scan_leases(dir)?
-    match vein_core.admit_solo(live.view_of()) {
+    let found = scan_leases(dir)?
+    if found.unreadable > 0 { return .None }
+    match vein_core.admit_solo(found.live.view_of()) {
         .AdmittedSizeUnclassified => .Some(create_lease(fresh_stem(dir), lease_of(request))?),
         .Contended => .None,
     }

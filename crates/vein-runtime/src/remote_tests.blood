@@ -5,6 +5,7 @@ priv fn check_accepts(url: str) -> str {
         .Ok(_) => "accepted",
         .Err(error) => match error {
             .InsecureToken => "insecure",
+            .InsecureHttp => "insecure http",
             .BadUrl { .. } => "bad url",
             .BadToken => "bad token",
             .Unavailable { .. } | .Rejected { .. } => "transfer",

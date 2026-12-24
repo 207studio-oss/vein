@@ -40,13 +40,12 @@ priv fn follow_mark(path: str) -> Option<FileMark> needs { std.sys.Fs } fails { 
     }
 }
 
-priv fn mark_key(mark: FileMark, trust_ctime: bool) -> str {
-    let content = "${mark.size} ${mark.modified_ns} ${mark.ino} ${mark.dev}"
-    if trust_ctime { "$content ${mark.changed_ns}" } else { content }
+priv fn mark_key(mark: FileMark) -> str {
+    "${mark.size} ${mark.modified_ns} ${mark.ino} ${mark.dev} ${mark.changed_ns}"
 }
 
-priv fn mark_is_settled(mark: FileMark, now_ns: i64, window_ns: i64, trust_ctime: bool) -> bool {
-    let newest = if trust_ctime && mark.changed_ns > mark.modified_ns { mark.changed_ns } else { mark.modified_ns }
+priv fn mark_is_settled(mark: FileMark, now_ns: i64, window_ns: i64) -> bool {
+    let newest = if mark.changed_ns > mark.modified_ns { mark.changed_ns } else { mark.modified_ns }
     now_ns - newest >= window_ns
 }
 
@@ -162,15 +161,15 @@ priv fn known_digest(index: DigestIndex, path: str, key: str) -> Option<vein_cor
     if entry.key == key { .Some(entry.digest) } else { .None }
 }
 
-priv fn index_digest(mut index: DigestIndex, path: str, before: FileMark, trust_ctime: bool) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let key = mark_key(before, trust_ctime)
+priv fn index_digest(mut index: DigestIndex, path: str, before: FileMark) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let key = mark_key(before)
     let _ = index.touched.insert(path.clone())
     if known_digest(index, path, key) is .Some(known) { return .Some(known) }
     let started_ns = std.sys.Clock.wall().ns
     let digest = hash_file(path)?
     index.hashed += 1
     let .Some(after) = follow_mark(path)? else { return .None }
-    if mark_key(after, trust_ctime) == key && mark_is_settled(before, started_ns, index.window_ns, trust_ctime) {
+    if mark_key(after) == key && mark_is_settled(before, started_ns, index.window_ns) {
         record_entry(mut index, path, key, digest)
     } else {
         index.unsettled += 1

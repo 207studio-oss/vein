@@ -1,6 +1,8 @@
 namespace vein_runtime
 
-priv const SERVER_MAX_CONNS: u64 = 64
+priv const SERVER_MAX_CONNS: u64 = 16
+priv const SERVER_BLOB_BYTES: u64 = 134_217_728
+priv const SERVER_LEASE_WAIT_MS: u64 = 1000
 priv const REFRESH_AFTER_SECS: u64 = 300
 
 pub enum ServerError {
@@ -23,6 +25,7 @@ pub linear struct VeinServer {
     priv listener: std.os.Fd
     priv store: CasStore
     priv token: str
+    priv write_token: str
 }
 
 priv fn parse_listen_host(host: str) -> Option<u32> {
@@ -44,6 +47,10 @@ priv fn parse_listen_host(host: str) -> Option<u32> {
 }
 
 pub fn VeinServer.bind(store: CasStore, host: str, port: u16, token: str) -> VeinServer needs { std.sys.Net } fails { ServerError } {
+    VeinServer.bind_with_write_token(store, host, port, token, "")?
+}
+
+pub fn VeinServer.bind_with_write_token(store: CasStore, host: str, port: u16, token: str, write_token: str) -> VeinServer needs { std.sys.Net } fails { ServerError } {
     let .Some(address) = parse_listen_host(host) else { fail ServerError.BadAddress { detail: "expected localhost or an IPv4 address, got $host" } }
     if address >> 24 != 127 && token.is_empty() { fail ServerError.Unauthenticated { address: host.clone() } }
     let listener = try {
@@ -51,11 +58,11 @@ pub fn VeinServer.bind(store: CasStore, host: str, port: u16, token: str) -> Vei
     } catch {
         std.sys.IoError { kind, .. } => fail ServerError.Listen { detail: std.sys.IoKind.message(kind) },
     }
-    VeinServer { listener, store: store.duplicate(), token: token.clone() }
+    VeinServer { listener, store: store.duplicate(), token: token.clone(), write_token: write_token.clone() }
 }
 
 pub fn VeinServer.close(move server: VeinServer) needs { std.sys.Fs } {
-    let VeinServer { listener, store: _, token: _ } = move server
+    let VeinServer { listener, store: _, token: _, write_token: _ } = move server
     std.sys.close_quiet(move listener)
 }
 
@@ -125,14 +132,29 @@ priv fn reply_text(mut tx: std.bytes.Bytes, status: u16, text: str, date: [u8], 
     reply(mut tx, status, "text/plain", std.bytes.of_str(text).view_of(), date, close)
 }
 
-priv fn refusal(token: str, rx: [u8], head: http.RequestHead) -> Option<(u16, str)> {
-    if !authorised_header(header_value(rx, head, "Authorization"), token) { return .Some((401, "unauthorized")) }
+priv fn server_cap(kind: RemoteKind) -> u64 {
+    match kind {
+        .Blob => SERVER_BLOB_BYTES,
+        .Generation | .Probe => kind_cap(kind),
+    }
+}
+
+priv fn admitted_header(token: str, write_token: str, header: Option<str>, writing: bool) -> bool {
+    if write_token.is_empty() { return authorised_header(header, token) }
+    if writing { return authorised_header(header, write_token) }
+    authorised_header(header, token) || authorised_header(header, write_token)
+}
+
+priv fn refusal(token: str, write_token: str, rx: [u8], head: http.RequestHead) -> Option<(u16, str)> {
+    let presented = header_value(rx, head, "Authorization")
+    if !admitted_header(token, write_token, presented, head.method == .Put) { return .Some((401, "unauthorized")) }
     match route_of(http.path(rx, head)) {
         .Health => .None,
         .BadName => .Some((400, "object names are 64 lowercase hex characters")),
         .Unknown => .Some((404, "no such route")),
         .Object { kind, .. } => {
-            if head.content_length > kind_cap(kind) { return .Some((413, "object is too large")) }
+            if head.chunked { return .Some((411, "a content length is required")) }
+            if head.content_length > server_cap(kind) { return .Some((413, "object is too large")) }
             .None
         }
     }
@@ -195,6 +217,15 @@ priv fn commit_generation(store: CasStore, digest: vein_core.Digest, body: [u8])
     answer(201, "stored")
 }
 
+priv fn names_probe(store: CasStore, digest: vein_core.Digest, probe: vein_core.ProbeId) -> bool needs { std.sys.Fs } fails { StoreError } {
+    try {
+        store.load_generation(digest)?.probe == probe
+    } catch {
+        StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } => false,
+        e => fail e,
+    }
+}
+
 priv fn commit_object(store: CasStore, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
     match kind {
         .Blob => {
@@ -210,7 +241,12 @@ priv fn commit_object(store: CasStore, kind: RemoteKind, digest: vein_core.Diges
             } catch {
                 e => return answer(400, "undecodable probe index: ${e.render()}"),
             }
-            store.record_probes(vein_core.ProbeId { digest }, oldest_first(index).view_of())?
+            let probe = vein_core.ProbeId { digest }
+            let listed = oldest_first(index)
+            for entry in listed {
+                if !names_probe(store, entry, probe)? { return answer(409, "probe index names a generation that is not stored for this probe") }
+            }
+            store.record_probes(probe, listed.view_of())?
             answer(201, "merged")
         }
     }
@@ -218,11 +254,12 @@ priv fn commit_object(store: CasStore, kind: RemoteKind, digest: vein_core.Diges
 
 priv fn write_object(store: CasStore, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     try {
-        let lease = store.lease_build()?
+        let lease = store.lease_build_within(SERVER_LEASE_WAIT_MS)?
         defer StoreLease.release(move lease)
         commit_object(store, kind, digest, body)?
     } catch {
-        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => answer(500, "store error"),
+        StoreError.Lock { .. } => answer(503, "the store is busy, retry"),
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } => answer(500, "store error"),
     }
 }
 
@@ -234,7 +271,7 @@ priv fn respond(store: CasStore, req: http.WireRequest, rx: [u8]) -> Answer need
         .Object { kind, digest } => {
             let start = req.body.off.to_u64()
             let length = req.body.len.to_u64()
-            if length > kind_cap(kind) { return answer(413, "object is too large") }
+            if length > server_cap(kind) { return answer(413, "object is too large") }
             match req.head.method {
                 .Get => read_object(store, kind, digest),
                 .Head => {
@@ -253,9 +290,9 @@ priv fn respond(store: CasStore, req: http.WireRequest, rx: [u8]) -> Answer need
     }
 }
 
-priv layer VeinHandler(move store: CasStore, move token: str): http.ConnHandler needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv layer VeinHandler(move store: CasStore, move token: str, move write_token: str): http.ConnHandler needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     fn check_head(head: http.RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool {
-        match refusal(token, rx, head) {
+        match refusal(token, write_token, rx, head) {
             .None => true,
             .Some((status, why)) => {
                 reply_text(mut tx, status, why, date, true)
@@ -275,7 +312,7 @@ priv fn serve_loop(listener: std.os.Fd) needs { http.ConnHandler, std.sys.Net, s
     std.sys.Net.set_nonblocking(listener, true)?
     let raw = listener.borrow().raw_fd()
     let sockets = http.SocketTransport { listener: raw }
-    let reactor = http.Reactor.open(http.Config { max_body: MAX_BLOB_BYTES }, raw, SERVER_MAX_CONNS)?
+    let reactor = http.Reactor.open(http.Config { max_body: SERVER_BLOB_BYTES }, raw, SERVER_MAX_CONNS)?
     defer reactor.close_sockets(sockets)
     let date = http.DateCache.new()
     let ms = std.sys.Clock.now() / 1_000_000
@@ -290,7 +327,8 @@ priv fn serve_loop(listener: std.os.Fd) needs { http.ConnHandler, std.sys.Net, s
 pub fn VeinServer.run(server: VeinServer) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { ServerError } {
     let store = server.store.duplicate()
     let token: str = server.token.clone()
-    provide { VeinHandler(store, token) } {
+    let write_token: str = server.write_token.clone()
+    provide { VeinHandler(store, token, write_token) } {
         try {
             serve_loop(server.listener)?
         } catch {

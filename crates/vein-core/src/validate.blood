@@ -72,6 +72,102 @@ pub fn validate(move g: Generation) -> ValidatedGeneration needs { InputOracle }
     ValidatedGeneration { inner: g }
 }
 
+pub struct ReplayContract {
+    pub unit: UnitId,
+    pub probe: ProbeId,
+    pub kind: UnitKind,
+    pub workspace_tree: Digest,
+    pub outputs: Vec<Vec<RPath>>,
+}
+
+pub enum ContractError {
+    UnitMismatch,
+    ProbeMismatch,
+    FailedExit(i32),
+    MissingWorkspaceTree,
+    StaleWorkspaceTree(RPath),
+    NoOutputSlots,
+    EmptyOutputSlot,
+    DuplicateOutput(RPath),
+    UnexpectedOutput(RPath),
+    MissingOutput(RPath),
+    ConflictingOutput(RPath),
+    OutputWithoutBuild(RPath),
+    SlotsWithoutBuild,
+}
+
+pub fn ContractError.render(e: ContractError) -> str {
+    match e {
+        .UnitMismatch => "generation belongs to a different unit",
+        .ProbeMismatch => "generation belongs to a different probe",
+        .FailedExit(code) => "generation records a failed exit: $code",
+        .MissingWorkspaceTree => "generation has no workspace tree read",
+        .StaleWorkspaceTree(p) => "workspace tree changed: ${p.render()}",
+        .NoOutputSlots => "build contract names no outputs",
+        .EmptyOutputSlot => "build contract has an output slot without a path",
+        .DuplicateOutput(p) => "generation lists an output twice: ${p.render()}",
+        .UnexpectedOutput(p) => "generation has an unplanned output: ${p.render()}",
+        .MissingOutput(p) => "generation is missing an output: ${p.render()}",
+        .ConflictingOutput(p) => "generation fills one output slot twice: ${p.render()}",
+        .OutputWithoutBuild(p) => "non-build generation has an output: ${p.render()}",
+        .SlotsWithoutBuild => "non-build contract names output slots",
+    }
+}
+
+priv fn check_workspace_tree(expected: Digest, reads: Vec<Read>) fails { ContractError } {
+    let found = false
+    for read in reads {
+        if read is .Tree { path, digest } {
+            if path.root() == .Ws && path.rel().is_empty() {
+                if digest != expected { fail ContractError.StaleWorkspaceTree(path.clone()) }
+                found = true
+            }
+        }
+    }
+    if !found { fail ContractError.MissingWorkspaceTree }
+}
+
+priv fn check_build_outputs(slots: Vec<Vec<RPath>>, outputs: Vec<OutputArtifact>) fails { ContractError } {
+    if slots.is_empty() { fail ContractError.NoOutputSlots }
+    let planned: Set<RPath> = Set.new()
+    for slot in slots {
+        if slot.is_empty() { fail ContractError.EmptyOutputSlot }
+        for path in slot {
+            planned.insert(path.clone())
+        }
+    }
+    let produced: Set<RPath> = Set.new()
+    for output in outputs {
+        if produced.contains(output.path.clone()) { fail ContractError.DuplicateOutput(output.path.clone()) }
+        if !planned.contains(output.path.clone()) { fail ContractError.UnexpectedOutput(output.path.clone()) }
+        produced.insert(output.path.clone())
+    }
+    for slot in slots {
+        let filled: Option<RPath> = .None
+        for path in slot {
+            if !produced.contains(path.clone()) { continue }
+            if filled is .Some(first) {
+                if first != path { fail ContractError.ConflictingOutput(path.clone()) }
+            }
+            filled = .Some(path.clone())
+        }
+        if filled is .None { fail ContractError.MissingOutput(slot[0].clone()) }
+    }
+}
+
+pub fn ReplayContract.admit(c: ReplayContract, g: Generation) fails { ContractError } {
+    if g.unit != c.unit { fail ContractError.UnitMismatch }
+    if g.probe != c.probe { fail ContractError.ProbeMismatch }
+    if g.exit_code != 0 { fail ContractError.FailedExit(g.exit_code) }
+    check_workspace_tree(c.workspace_tree, g.reads)?
+    if c.kind == .Build {
+        check_build_outputs(c.outputs, g.outputs)?
+    } else {
+        if !g.outputs.is_empty() { fail ContractError.OutputWithoutBuild(g.outputs[0].path.clone()) }
+        if !c.outputs.is_empty() { fail ContractError.SlotsWithoutBuild }
+    }
+}
+
 pub struct SessionForkCandidate {
     pub id: SessionId,
     pub unit: UnitId,
@@ -86,11 +182,23 @@ pub fn SessionForkCandidate.from_session(s: Session) -> SessionForkCandidate {
     SessionForkCandidate { id: s.id(), unit: s.unit(), files }
 }
 
-priv fn count_matches(current: Set<SourceFile>, files: Vec<SourceFile>) -> u64 {
-    let seen: Set<SourceFile> = Set.new()
+pub const MIN_FORK_SOURCE_MATCHES: u64 = 2
+
+priv fn is_project_metadata(path: RPath) -> bool {
+    let rel = path.rel()
+    let start: u64 = 0
+    for i in 0..rel.len() {
+        if rel.byte(i) == '/' || rel.byte(i) == '\\' { start = i + 1 }
+    }
+    let leaf = rel[start..rel.len()]
+    leaf == "package.blood" || leaf == "workspace.blood" || leaf == "package.lock"
+}
+
+priv fn count_source_matches(current: Set<SourceFile>, files: Vec<SourceFile>) -> u64 {
+    let seen: Set<RPath> = Set.new()
     for file in files {
-        if current.contains(file.clone()) {
-            seen.insert(file.clone())
+        if current.contains(file.clone()) && !is_project_metadata(file.path) {
+            seen.insert(file.path.clone())
         }
     }
     seen.len()
@@ -109,8 +217,8 @@ pub fn select_fork_base(
     let best_matches: u64 = 0
     for candidate in candidates {
         if candidate.unit != unit { continue }
-        let matches = count_matches(current, candidate.files)
-        if matches == 0 { continue }
+        let matches = count_source_matches(current, candidate.files)
+        if matches < MIN_FORK_SOURCE_MATCHES { continue }
         let wins = match best {
             .None => true,
             .Some(id) => matches > best_matches || (matches == best_matches && candidate.id < id),

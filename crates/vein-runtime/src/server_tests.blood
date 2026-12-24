@@ -140,3 +140,188 @@ test "vein_runtime server keeps a re-offered blob past the next gc and names its
         assert why.contains("--token") && why.contains("VEIN_SERVE_TOKEN") && !why.contains("VEIN_REMOTE_TOKEN")
     }
 }
+
+const HEADERS_ONLY: str = "import socket,sys\ns=socket.create_connection(('127.0.0.1',int(sys.argv[1])),10)\nhead='PUT /v1/blobs/'+sys.argv[2]+' HTTP/1.1\\r\\nHost: x\\r\\nAuthorization: Bearer writer\\r\\n'+sys.argv[3]+'\\r\\n\\r\\n'\ns.sendall(head.encode())\nsys.exit(0 if s.recv(64).split()[1].decode()==sys.argv[4] else 1)\n"
+
+priv fn check_send(method: http.Method, url: str, token: str, body: [u8]) -> u64 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        let request = http.ClientRequest.new(method, url)
+        if !body.is_empty() { request = request.with_bytes_body([b for b in body]) }
+        exchange(authorised(move request, token)?)?.status.to_u64()
+    } catch {
+        e => {
+            let _ = dbg(e.render())
+            0
+        }
+    }
+}
+
+priv fn check_head_only(port: u64, header: str, expected: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let command = vein_sys.CommandSpec.new("/usr/bin/python3")
+    for part in ["-I", "-c", HEADERS_ONLY] {
+        command.arg(part)
+    }
+    command.arg("$port")
+    command.arg(digest_of_text("huge").to_hex())
+    command.arg(header)
+    command.arg(expected)
+    try {
+        vein_sys.run_command(command)?.exit_code == 0
+    } catch {
+        vein_sys.ProcessError.ProgramNotFound { .. } => false,
+        vein_sys.ProcessError.BadWorkingDirectory { .. } => false,
+        vein_sys.ProcessError.BadEnvironment { .. } => false,
+        vein_sys.ProcessError.Spawn { .. } => false,
+        vein_sys.ProcessError.Io { .. } => false,
+    }
+}
+
+priv fn check_serve_guarded(roots: std.sync.Channel<str>, ports: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    try {
+        let store = CasStore.open(roots.recv()?)?
+        let server = VeinServer.bind_with_write_token(store, "127.0.0.1", 0, "reader", "writer")?
+        defer VeinServer.close(move server)
+        let _ = ports.try_send(server.port()?.to_u64())
+        server.run()?
+    } catch {
+        ServerError.BadAddress { .. } | ServerError.Unauthenticated { .. } | ServerError.Listen { .. } | ServerError.Serve { .. } => { let _ = ports.try_send(0) }
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => { let _ = ports.try_send(0) }
+        std.sync.ChannelClosed { .. } => { let _ = ports.try_send(0) }
+    }
+}
+
+priv fn check_index_body(digests: Vec<vein_core.Digest>) -> Vec<u8> {
+    let index = vein_core.ProbeIndex.new()
+    for digest in digests {
+        index.record(digest)
+    }
+    vein_core.encode_probe_index(index)
+}
+
+priv struct Guarded {
+    roles: Vec<u64>
+    indexes: Vec<u64>
+    sizes: Vec<u64>
+    early: Vec<bool>
+    busy: u64
+    busy_ms: u64
+    after: u64
+}
+
+priv fn check_guarded_requests(port: u64, served: CasStore) -> Guarded needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { StoreError } {
+    let base = "http://127.0.0.1:$port"
+    let content = std.bytes.of_str("hello")
+    let blob = digest_of_text("hello")
+    let at = "$base/v1/blobs/${blob.to_hex()}"
+    let empty: Vec<u8> = []
+    let roles: Vec<u64> = [
+        check_send(.Put, at, "reader", content.view_of()),
+        check_send(.Put, at, "", content.view_of()),
+        check_send(.Put, at, "writer", content.view_of()),
+        check_send(.Get, at, "reader", empty.view_of()),
+        check_send(.Get, at, "writer", empty.view_of()),
+        check_send(.Get, at, "", empty.view_of()),
+    ]
+    let generation = check_generation("unit", blob, 5)
+    let digest = generation.digest()
+    let own = "$base/v1/probes/${generation.probe.digest.to_hex()}"
+    let foreign = "$base/v1/probes/${digest_of_text("another probe").to_hex()}"
+    let indexes: Vec<u64> = [
+        check_send(.Put, own, "writer", check_index_body([digest]).view_of()),
+        check_send(.Put, "$base/v1/generations/${digest.to_hex()}", "writer", vein_core.encode_generation(generation).view_of()),
+        check_send(.Put, own, "writer", check_index_body([digest]).view_of()),
+        check_send(.Put, foreign, "writer", check_index_body([digest]).view_of()),
+        check_send(.Put, own, "writer", check_index_body([digest, digest_of_text("unknown")]).view_of()),
+        check_send(.Get, foreign, "reader", empty.view_of()),
+    ]
+    let big: Vec<u8> = ['x' for _ in 0..MAX_INDEX_BYTES + 1]
+    let sizes: Vec<u64> = [check_send(.Put, foreign, "writer", big.view_of())]
+    let early: Vec<bool> = [
+        check_head_only(port, "Content-Length: ${SERVER_BLOB_BYTES + 1}", "413"),
+        check_head_only(port, "Transfer-Encoding: chunked", "411"),
+    ]
+    let collecting = served.lease_gc(5000)?
+    let started = std.sys.Clock.now()
+    let busy = check_send(.Put, at, "writer", content.view_of())
+    let busy_ms = (std.sys.Clock.now() - started) / 1_000_000
+    GcLease.release(move collecting)
+    let after = check_send(.Put, at, "writer", content.view_of())
+    Guarded { roles, indexes, sizes, early, busy, busy_ms, after }
+}
+
+test "vein_runtime server checks probe entries, sizes and the write token and does not stall on gc" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("vein-server-guard")?
+        defer std.test.TempDir.close_quiet(move t)
+        let served = CasStore.open(std.path.join(t.path(), "served"))?
+        let roots: std.sync.Channel<str> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move roots)
+        let ports: std.sync.Channel<u64> = std.sync.Channel.new(2)
+        defer std.sync.Channel.release(move ports)
+        let _ = roots.try_send(served.root())
+        let found: Guarded = scope {
+            let running = fork { check_serve_guarded(roots, ports) }
+            let port: u64 = try { ports.recv()? } catch { std.sync.ChannelClosed { .. } => 0 }
+            let outcome = try check_guarded_requests(port, served)
+            std.tasks.Task.cancel(move running)
+            outcome?
+        }
+        assert found.roles == [401, 401, 201, 200, 200, 401]
+        assert found.indexes == [409, 201, 201, 409, 409, 404]
+        assert found.sizes == [413]
+        assert found.early == [true, true]
+        assert found.busy == 503
+        assert found.busy_ms < 10_000
+        assert found.after == 201
+    }
+}
+
+priv fn check_token_rules(url: str, token: str, set: Vec<str>) -> str needs { std.sys.Env } fails { std.Malformed } {
+    let patch = std.sys.EnvPatch.new().set("VEIN_REMOTE_URL", url)?.set("VEIN_REMOTE_TOKEN", token)?
+    for name in ["VEIN_REMOTE_ALLOW_INSECURE_TOKEN", "VEIN_REMOTE_ALLOW_INSECURE_HTTP"] {
+        patch = if set.contains(name) { patch.set(name, "1")? } else { patch.unset(name) }
+    }
+    provide { std.sys.Env.Overlay(patch) } {
+        try {
+            let _ = RemoteConfig.from_env()?
+            "accepted"
+        } catch {
+            e => e.render(),
+        }
+    }
+}
+
+test "vein_runtime a plaintext remote off loopback needs an explicit override" {
+    let http_name = "VEIN_REMOTE_ALLOW_INSECURE_HTTP"
+    let token_name = "VEIN_REMOTE_ALLOW_INSECURE_TOKEN"
+    provide { std.sys.Host } {
+        let far = "http://cache.example.com"
+        assert check_token_rules(far, "", [])?.contains(http_name)
+        assert check_token_rules(far, "", [http_name.clone()])? == "accepted"
+        assert check_token_rules(far, "", [token_name.clone()])? == "accepted"
+        assert check_token_rules(far, "secret", [])?.contains(token_name)
+        assert check_token_rules(far, "secret", [http_name.clone()])?.contains(token_name)
+        assert check_token_rules(far, "secret", [token_name.clone()])? == "accepted"
+        assert check_token_rules("http://127.0.0.1:9", "", [])? == "accepted"
+        assert check_token_rules("https://cache.example.com", "", [])? == "accepted"
+    }
+}
+
+test "vein_runtime a push to a file remote waits for its garbage collection" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-push-lease")?
+        defer std.test.TempDir.close_quiet(move t)
+        let origin = CasStore.open(std.path.join(t.path(), "origin"))?
+        let shared = std.path.join(t.path(), "shared")
+        let target = CasStore.open(shared)?
+        let digest = check_publish(origin, "unit")?
+        let released = std.path.join(t.path(), "released")
+        let pushed: str = {
+            let collecting = check_holder(target.path("locks/gc.lock"), std.path.join(t.path(), "ready"), "1.5", released)?
+            defer check_reap(move collecting)
+            let found = check_push(origin, check_config("file://$shared", ""), "unit", digest)
+            "$found ${path_exists(released)}"
+        }
+        assert pushed == "pushed true"
+    }
+}

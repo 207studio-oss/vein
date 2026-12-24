@@ -50,8 +50,8 @@ priv fn ancestor_inputs(mut index: DigestIndex, root: str, mut into: Vec<vein_co
                 let input = "@ancestor/$depth/$name"
                 let value: Option<vein_core.Digest> = match follow_mark(path)? {
                     .Some(mark) => {
-                        let digest = index_digest(mut index, path, mark, true)?
-                        marks.push("$input|${mark_line(path, mark, true)}|${(digest ?? digest_of_text("")).to_hex()}")
+                        let digest = index_digest(mut index, path, mark)?
+                        marks.push("$input|${mark_line(path, mark)}|${(digest ?? digest_of_text("")).to_hex()}")
                         digest
                     }
                     .None => {

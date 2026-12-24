@@ -1,0 +1,191 @@
+namespace vein_runtime
+
+const ENV_PROBE_COMPILER: str = "#!/bin/sh\necho \"$${BLOOD_DAEMON-unset} $${VEIN_DAEMON_SHARED-unset} $$*\" >> \"$$(dirname \"$$0\")/env.log\"\necho ok\n"
+
+const DAEMON_VARIABLES: str = "BLOOD_DAEMON VEIN_DAEMON VEIN_DAEMON_SHARED BLOOD_DAEMON_IDLE_MS CCC_OVERRIDE_OPTIONS AGENT COLUMNS CI GITHUB_ACTIONS VEIN_DRIVER"
+
+priv fn check_clean_patch(set: Vec<(str, str)>) -> std.sys.EnvPatch fails { std.Malformed } {
+    let patch = std.sys.EnvPatch.new()
+    for name in DAEMON_VARIABLES.split(" ") {
+        patch = patch.unset(name)
+    }
+    for (name, value) in set {
+        patch = patch.set(name, value)?
+    }
+    patch
+}
+
+priv fn check_env_compiler(tools: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let compiler = std.path.join(tools, name)
+    check_program_text(compiler, ENV_PROBE_COMPILER)?
+    check_write(std.path.join(tools, "blood-dev"), "tool one")?
+    std.sys.Fs.make_dir_all(std.path.join(tools, "developer"))?
+    compiler
+}
+
+priv fn check_program_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    check_write(path, text)?
+    set_file_bits(path, true)?
+}
+
+priv fn check_mode_of(name: str, set: Vec<(str, str)>) -> str needs { std.sys.Env } fails { std.Malformed } {
+    let patch = check_clean_patch(set)?
+    provide { std.sys.Env.Overlay(patch) } {
+        ExecutionSpec.resolve(Compiler { path: "/opt/$name" }).mode.name()
+    }
+}
+
+test "vein_runtime daemon mode follows the request and is shared only when asked" {
+    provide { std.sys.Host } {
+        let cases: Vec<(str, Vec<(str, str)>, str)> = [
+            ("vein-blood-driver", [], "worktree"),
+            ("blood", [], "off"),
+            ("blood", [("BLOOD_DAEMON", "1")], "worktree"),
+            ("vein-blood-driver", [("BLOOD_DAEMON", "0")], "off"),
+            ("vein-blood-driver", [("BLOOD_DAEMON", "false"), ("VEIN_DAEMON", "shared")], "off"),
+            ("vein-blood-driver", [("BLOOD_DAEMON", "")], "worktree"),
+            ("vein-blood-driver", [("VEIN_DAEMON", "0")], "off"),
+            ("vein-blood-driver", [("VEIN_DAEMON", "off"), ("VEIN_DAEMON_SHARED", "1")], "off"),
+            ("vein-blood-driver", [("CCC_OVERRIDE_OPTIONS", "#")], "off"),
+            ("vein-blood-driver", [("AGENT", "1"), ("VEIN_DAEMON", "shared")], "off"),
+            ("vein-blood-driver", [("COLUMNS", "80")], "off"),
+            ("vein-blood-driver", [("VEIN_DAEMON", "shared")], "shared"),
+            ("vein-blood-driver", [("VEIN_DAEMON_SHARED", "1")], "shared"),
+            ("blood", [("VEIN_DAEMON", "shared")], "worktree"),
+            ("blood", [("VEIN_DAEMON", "on")], "worktree"),
+            ("vein-blood-driver", [("VEIN_DAEMON", "1")], "worktree"),
+        ]
+        for (name, set, expected) in cases {
+            let described: str = std.text.join(["$n=$v" for (n, v) in set], " ")
+            let found = check_mode_of(name, set.clone())?
+            check_that(found == expected, "$name $described gave $found, expected $expected")?
+        }
+        let patch = check_clean_patch([("VEIN_DAEMON", "0")])?
+        provide { std.sys.Env.Overlay(patch) } {
+            let line = ExecutionSpec.resolve(Compiler { path: "/opt/blood" }).describe()
+            check_that(line == "daemon: off (VEIN_DAEMON=0)", line)?
+        }
+    }
+}
+
+priv fn check_seen(tools: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let log = std.path.join(tools, "env.log")
+    let text = check_read(log)?
+    std.sys.Fs.remove(log)?
+    let lines: Vec<str> = [line.clone() for line in text.trim().split("\n")]
+    lines
+}
+
+priv fn check_child_environment(name: str, set: Vec<(str, str)>, expected: str, managed: str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, std.Malformed, StoreError, DriverError, CheckFailed } {
+    let t = std.test.TempDir.with_prefix("vein-child-env")?
+    defer std.test.TempDir.close_quiet(move t)
+    let ws = std.path.join(t.path(), "ws")
+    check_fixture(ws)?
+    let tools = std.path.join(t.path(), "tools")
+    let compiler = check_env_compiler(tools, name)?
+    let store = check_store(std.path.join(t.path(), "home"))?
+    let patch = check_clean_patch(set.clone())?.set("VEIN_BLOOD_BIN", compiler)?.set("VEIN_FORK", "0")?.set("DEVELOPER_DIR", std.path.join(tools, "developer"))?
+    let described: str = std.text.join(["$n=$v" for (n, v) in set], " ")
+    provide { std.sys.Env.Overlay(patch) } {
+        for command in ["check", "check --made-up-flag"] {
+            let args = command.split(" ")
+            let outcome = run_blood(args.view_of(), ws, store.duplicate())?
+            check_that(outcome.exit_code == 0, "$command ran")?
+            let seen = check_seen(tools)?
+            check_that(seen == ["$expected $command"], "$name $described $command gave ${std.text.join(seen, ";")}")?
+        }
+        let direct: Vec<str> = ["check"]
+        check_that(run_uncached(direct.view_of(), ws)?.exit_code == 0, "uncached ran")?
+        let seen = check_seen(tools)?
+        check_that(seen == ["$expected check"], "$name $described uncached gave ${std.text.join(seen, ";")}")?
+        check_that(run_daemon_command("status")? == 0, "daemon command ran")?
+        let asked = check_seen(tools)?
+        check_that(asked == ["$managed daemon status"], "$name $described daemon command gave ${std.text.join(asked, ";")}")?
+    }
+}
+
+test "vein_runtime the compiler gets the same daemon environment whether or not a run is cached" {
+    provide { std.os.Libc, std.sys.Host } {
+        check_child_environment("vein-blood-driver", [("BLOOD_DAEMON", "0")], "0 unset", "1 unset")?
+        check_child_environment("vein-blood-driver", [], "1 unset", "1 unset")?
+        check_child_environment("vein-blood-driver", [("VEIN_DAEMON", "shared")], "1 1", "1 1")?
+        check_child_environment("vein-blood-driver", [("VEIN_DAEMON", "0"), ("VEIN_DAEMON_SHARED", "1")], "0 unset", "1 1")?
+        check_child_environment("blood", [], "0 unset", "1 unset")?
+        check_child_environment("blood", [("VEIN_DAEMON_SHARED", "1")], "1 unset", "1 unset")?
+    }
+}
+
+priv fn check_probe(store: CasStore, ws: str, compiler: str, set: Vec<(str, str)>) -> vein_core.ProbeId needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, StoreError, Declined, CheckFailed } {
+    let patch = check_clean_patch(set)?.set("DEVELOPER_DIR", std.path.join(ws, "no-developer"))?
+    provide { std.sys.Env.Overlay(patch) } {
+        let args: Vec<str> = ["build"]
+        let exec = ExecutionSpec.resolve(Compiler { path: compiler.clone() })
+        let job = Job { store: store.duplicate(), exec, args, cwd: ws.clone(), checkout: Checkout.discover(ws)? }
+        let found = match classify(job.args.view_of()) {
+            .Cacheable(invocation) => invocation,
+            .Bypass(why) => fail Declined { why: why.clone() },
+        }
+        let index = DigestIndex.load(job.store.digest_cache(), "index", job.checkout.root)
+        let timings = Timings {}
+        prepare(job, found, mut index, mut timings)?.probe
+    }
+}
+
+test "vein_runtime probe ids follow the compiler role, the daemon mode and every keyed variable" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-probe-env")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        let store = check_store(std.path.join(root, "home"))?
+        let ws = std.path.join(root, "ws")
+        check_fixture(ws)?
+        let driver = check_env_compiler(std.path.join(root, "tools"), "vein-blood-driver")?
+        let moved = check_env_compiler(std.path.join(root, "moved"), "vein-blood-driver")?
+        let stock = check_env_compiler(std.path.join(root, "tools"), "blood")?
+        let base = check_probe(store, ws, driver, [])?
+        check_that(check_probe(store, ws, driver, [])? == base, "stable")?
+        check_that(check_probe(store, ws, moved, [])? == base, "the compiler path is not keyed")?
+        for same in [("VEIN_DAEMON", "1"), ("BLOOD_DAEMON", "1")] {
+            check_that(check_probe(store, ws, driver, [(same.0.clone(), same.1.clone())])? == base, "the raw ${same.0} is not keyed")?
+        }
+        let off = check_probe(store, ws, driver, [("VEIN_DAEMON", "0")])?
+        let shared = check_probe(store, ws, driver, [("VEIN_DAEMON", "shared")])?
+        check_that(off != base && shared != base && shared != off, "the effective mode is keyed")?
+        check_that(check_probe(store, ws, stock, [("BLOOD_DAEMON", "1")])? != base, "the compiler role is keyed")?
+        let keyed = "LD_RUN_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH INCLUDE ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_ROOT NDK_HOME TVOS_DEPLOYMENT_TARGET WATCHOS_DEPLOYMENT_TARGET XROS_DEPLOYMENT_TARGET VEIN_LIB_BUNDLE_ROOT VEIN_DAEMON_PROFILE VEIN_EPHEMERAL"
+        for name in keyed.split(" ") {
+            let first = check_probe(store, ws, driver, [(name.clone(), "/one")])?
+            let second = check_probe(store, ws, driver, [(name.clone(), "/two")])?
+            check_that(first != base && second != first, "$name is not keyed")?
+        }
+    }
+}
+
+test "vein_runtime android targets are not cached" {
+    for command in ["build --target aarch64-linux-android", "build --target=x86_64-linux-android -o app"] {
+        let args = command.split(" ")
+        assert classify(args.view_of()) is .Bypass(_)
+    }
+    let linux: Vec<str> = ["build", "--target", "x86_64-unknown-linux-gnu"]
+    assert classify(linux.view_of()) is .Cacheable(_)
+}
+
+test "vein_runtime host tools without Xcode include the linkers and newest clang on PATH" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-tools")?
+        defer std.test.TempDir.close_quiet(move t)
+        let bin = std.path.join(std.sys.Fs.resolve(t.path())?, "bin")
+        for name in ["mold", "ld.mold", "ld.lld", "ld.lld-19", "clang-17", "clang-19", "clang-tidy-20"] {
+            check_program_text(std.path.join(bin, name), "#!/bin/sh\n")?
+        }
+        let patch = std.sys.EnvPatch.new().set("PATH", bin)?
+        provide { std.sys.Env.Overlay(patch) } {
+            let found = host_tool_paths_for(std.path.join(t.path(), "no-developer"))
+            for name in ["mold", "ld.mold", "ld.lld", "ld.lld-19", "clang-19"] {
+                assert found.contains(std.path.join(bin, name))
+            }
+            assert !found.contains(std.path.join(bin, "clang-17"))
+            assert !found.contains(std.path.join(bin, "clang-tidy-20"))
+        }
+    }
+}

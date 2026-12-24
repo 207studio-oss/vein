@@ -11,6 +11,7 @@ priv const PULL_CANDIDATES: u64 = 4
 pub enum RemoteError {
     BadUrl { detail: str }
     InsecureToken
+    InsecureHttp
     BadToken
     Unavailable { detail: str }
     Rejected { detail: str }
@@ -20,6 +21,7 @@ pub fn RemoteError.render(e: RemoteError) -> str {
     match e {
         .BadUrl { detail } => "bad remote URL: $detail",
         .InsecureToken => "refusing to send VEIN_REMOTE_TOKEN over plaintext http to a non-loopback host (set VEIN_REMOTE_ALLOW_INSECURE_TOKEN=1 to override)",
+        .InsecureHttp => "refusing a plaintext http remote on a non-loopback host, where cached outputs can be replaced in transit (set VEIN_REMOTE_ALLOW_INSECURE_HTTP=1 to override)",
         .BadToken => "VEIN_REMOTE_TOKEN cannot be sent as a header",
         .Unavailable { detail } => "remote unavailable: $detail",
         .Rejected { detail } => "remote refused: $detail",
@@ -86,6 +88,10 @@ pub fn is_loopback_url(url: str) -> bool {
 }
 
 pub fn RemoteConfig.parse(url: str, token: str, write: bool, allow_insecure_token: bool) -> RemoteConfig fails { RemoteError } {
+    parse_remote(url, token, write, allow_insecure_token, allow_insecure_token)?
+}
+
+priv fn parse_remote(url: str, token: str, write: bool, allow_insecure_token: bool, allow_insecure_http: bool) -> RemoteConfig fails { RemoteError } {
     let trimmed: str = if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() }
     if trimmed.starts_with("file://") {
         let path: str = trimmed[7..trimmed.len()].clone()
@@ -101,7 +107,10 @@ pub fn RemoteConfig.parse(url: str, token: str, write: bool, allow_insecure_toke
     for i in 0..token.len() {
         if token.byte(i) <= 32 || token.byte(i) >= 127 { fail RemoteError.BadToken }
     }
-    if plain && !token.is_empty() && !allow_insecure_token && !is_loopback_url(trimmed) { fail RemoteError.InsecureToken }
+    if plain && !is_loopback_url(trimmed) {
+        if !token.is_empty() && !allow_insecure_token { fail RemoteError.InsecureToken }
+        if !allow_insecure_http { fail RemoteError.InsecureHttp }
+    }
     RemoteConfig { backend: .Http(trimmed.clone()), token: token.clone(), write }
 }
 
@@ -110,8 +119,9 @@ pub fn RemoteConfig.from_env() -> Option<RemoteConfig> needs { std.sys.Env } fai
     if url.is_empty() { return .None }
     let token: str = std.sys.Env.var("VEIN_REMOTE_TOKEN") ?? ""
     let write = std.sys.Env.var("VEIN_REMOTE_WRITE") == .Some("1")
-    let allow = std.sys.Env.var("VEIN_REMOTE_ALLOW_INSECURE_TOKEN") == .Some("1")
-    .Some(RemoteConfig.parse(url, token, write, allow)?)
+    let allow_token = std.sys.Env.var("VEIN_REMOTE_ALLOW_INSECURE_TOKEN") == .Some("1")
+    let allow_http = allow_token || std.sys.Env.var("VEIN_REMOTE_ALLOW_INSECURE_HTTP") == .Some("1")
+    .Some(parse_remote(url, token, write, allow_token, allow_http)?)
 }
 
 @derive(Copy, Eq)
@@ -260,6 +270,7 @@ priv fn upload(config: RemoteConfig, kind: RemoteKind, digest: vein_core.Digest,
     match config.backend {
         .Directory(path) => directory_upload(path, kind, digest, body)?,
         .Http(base) => {
+            if kind == .Blob && body.len() > SERVER_BLOB_BYTES { fail RemoteError.Rejected { detail: "object exceeds the remote size limit" } }
             let reply = call(config, base, .Put, kind, digest.to_hex(), body)?
             if reply.status != 200 && reply.status != 201 && reply.status != 204 {
                 fail RemoteError.Rejected { detail: "PUT answered ${reply.status}" }
@@ -351,12 +362,18 @@ pub fn CasStore.pull(store: CasStore, config: RemoteConfig, probe: vein_core.Pro
         RemoteError.BadUrl { detail } => fail RemoteError.BadUrl { detail: detail.clone() },
         RemoteError.Rejected { detail } => fail RemoteError.Rejected { detail: detail.clone() },
         RemoteError.InsecureToken => fail RemoteError.InsecureToken,
+        RemoteError.InsecureHttp => fail RemoteError.InsecureHttp,
         RemoteError.BadToken => fail RemoteError.BadToken,
     }
 }
 
 priv fn push_generation(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, digest: vein_core.Digest) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError, StoreError } {
     let generation = store.load_generation(digest)?
+    let lease: Option<StoreLease> = match config.backend {
+        .Directory(path) => Option.Some(directory_store(path)?.lease_build()?),
+        .Http(_) => Option<StoreLease>.None,
+    }
+    defer release_lease(move lease)
     for blob in generation.required_blobs() {
         if !holds_blob(config, blob)? {
             upload(config, .Blob, blob, store.get_blob(blob)?.view_of())?
@@ -383,6 +400,7 @@ pub fn CasStore.push(store: CasStore, config: RemoteConfig, probe: vein_core.Pro
         RemoteError.BadUrl { detail } => fail RemoteError.BadUrl { detail: detail.clone() },
         RemoteError.Rejected { detail } => fail RemoteError.Rejected { detail: detail.clone() },
         RemoteError.InsecureToken => fail RemoteError.InsecureToken,
+        RemoteError.InsecureHttp => fail RemoteError.InsecureHttp,
         RemoteError.BadToken => fail RemoteError.BadToken,
     }
 }

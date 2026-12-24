@@ -179,3 +179,28 @@ test "vein_runtime budget keeps headroom under a quarter of a small host" {
     assert budget.pressure == .Critical
     assert budget.effective_limit() == 2_000_000_000
 }
+
+test "vein_runtime a held lease with an unreadable record blocks admission until it is gone" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-unreadable-lease")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let table = LeaseTable.open(store)
+        check_write(store.path("leases/broken.lease"), "half a record")?
+        {
+            let other = check_holder(store.path("leases/broken.lock"), std.path.join(t.path(), "ready"), "60", "")?
+            defer check_reap(move other)
+            match table.try_admit_solo(check_request("solo", 100))? {
+                .Acquired(guard, _) => {
+                    LeaseGuard.release(move guard)
+                    std.test.assert_msg(false, "admitted solo beside an unknown compiler")
+                }
+                .Contended => {}
+            }
+            let next = check_admit(table, "next", 100, 300)
+            std.test.assert_msg(next.contains("timed out"), next)
+        }
+        let after = check_admit(table, "after", 100, 5000)
+        std.test.assert_msg(after == "admitted", after)
+    }
+}

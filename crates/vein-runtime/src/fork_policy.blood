@@ -5,7 +5,13 @@ priv const FORK_SNAPSHOT_THRESHOLD_MS: u64 = 1500
 @derive(Copy, Eq, Show)
 priv enum ForkPolicy { Never, Always, Automatic }
 
+priv fn ephemeral_run() -> bool needs { std.sys.Env } {
+    let .Some(value) = std.sys.Env.var_bytes("VEIN_EPHEMERAL") else { return false }
+    !value.is_empty() && std.sys.Env.var("VEIN_EPHEMERAL") != .Some("0")
+}
+
 priv fn fork_policy() -> ForkPolicy needs { std.sys.Env } {
+    if ephemeral_run() { return .Never }
     match std.sys.Env.var("VEIN_FORK") {
         .Some(value) => if value == "0" { .Never } else if value == "1" { .Always } else { .Automatic },
         .None => .Automatic,

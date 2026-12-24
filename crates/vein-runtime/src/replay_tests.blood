@@ -1,0 +1,309 @@
+namespace vein_runtime
+
+const COPYING_COMPILER: str = "#!/bin/sh\ncat src/main.blood > tiny\necho \"ok: built tiny.main -> tiny\"\n"
+const MARKING_COMPILER: str = "#!/bin/sh\ntools=$$(dirname \"$$0\")\n: > \"$$tools/ran\"\ncase \"$$1\" in\n  build) echo built > tiny; echo \"ok: built tiny.main -> tiny\" ;;\n  *) echo ok ;;\nesac\n"
+
+priv fn check_tool(tools: str, name: str, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let compiler = std.path.join(tools, name)
+    check_program_text(compiler, text)?
+    std.sys.Fs.make_dir_all(std.path.join(tools, "developer"))?
+    compiler
+}
+
+priv fn check_quiet_patch(compiler: str) -> std.sys.EnvPatch fails { std.Malformed } {
+    check_clean_patch([("VEIN_BLOOD_BIN", compiler.clone()), ("DEVELOPER_DIR", std.path.join(parent_of(compiler), "developer")), ("VEIN_FORK", "0")])?
+}
+
+priv fn check_job(store: CasStore, ws: str) -> Job needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { DriverError, Declined, CheckFailed } {
+    let args: Vec<str> = ["build"]
+    let exec = ExecutionSpec.resolve(Compiler.locate()?)
+    Job { store: store.duplicate(), exec, args, cwd: ws.clone(), checkout: Checkout.discover(ws)? }
+}
+
+priv fn check_prepare(job: Job, mut index: DigestIndex) -> Prepared needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Declined } {
+    let found = match classify(job.args.view_of()) {
+        .Cacheable(invocation) => invocation,
+        .Bypass(why) => fail Declined { why: why.clone() },
+    }
+    let timings = Timings {}
+    prepare(job, found, mut index, mut timings)?
+}
+
+priv fn check_served(job: Job, mut index: DigestIndex, edit: (str, str)) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { Declined, DriverError } {
+    let locks = OutputLocks.none()
+    defer OutputLocks.release(move locks)
+    let timings = Timings {}
+    let prepared = check_prepare(job, mut index)?
+    serve_pulled(job, mut prepared, mut locks, mut index, mut timings, { _ =>
+        let _: Result<(), std.sys.IoError> = try check_write(edit.0, edit.1)
+        true
+    })?.is_some()
+}
+
+priv fn check_edit_during_pull(root: str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, DriverError, Declined, CheckFailed } {
+    let home = std.path.join(root, "home")
+    let store = check_store(home)?
+    let ws = std.path.join(root, "ws")
+    check_fixture(ws)?
+    let compiler = check_tool(std.path.join(root, "tools"), "blood", COPYING_COMPILER)?
+    let main = std.path.join(ws, "src/main.blood")
+    let out = std.path.join(ws, "tiny")
+    let first = FIXTURE_MAIN.clone()
+    let second: str = FIXTURE_MAIN.replace("{ 0 }", "{ 2 }")
+    let third: str = FIXTURE_MAIN.replace("{ 0 }", "{ 3 }")
+    for text in [second.clone(), first.clone()] {
+        check_write(main, text)?
+        check_that(check_fake(home, ws, compiler, "build", "60000").starts_with("miss exit=0"), "seeded")?
+    }
+    let patch = check_quiet_patch(compiler)?
+    provide { std.sys.Env.Overlay(patch) } {
+        let job = check_job(store, ws)?
+        let index = DigestIndex.load(store.digest_cache(), "index", job.checkout.root)
+        std.sys.Fs.remove(out)?
+        check_that(!check_served(job, mut index, (main.clone(), third.clone()))?, "a build of the old source was served")?
+        check_that(!path_exists(out), "a stale output was written")?
+
+        check_write(main, first)?
+        check_that(check_served(job, mut index, (main.clone(), second.clone()))?, "the new source has a stored build")?
+        check_that(check_read(out)? == second, "the build of the edited source is restored")?
+
+        check_write(main, first)?
+        std.sys.Fs.remove(out)?
+        check_that(check_served(job, mut index, (main.clone(), first.clone()))?, "an undisturbed pull is served")?
+        check_that(check_read(out)? == first, "and restores it")?
+
+        std.sys.Fs.remove(out)?
+        let prepared = check_prepare(job, mut index)?
+        check_write(main, third)?
+        let locks = OutputLocks.none()
+        defer OutputLocks.release(move locks)
+        check_that(lookup(job, prepared, mut locks, mut index, true) is .Stale, "the commit is checked against live files")?
+        check_that(!path_exists(out), "nothing was committed")?
+        let left: Vec<str> = [e.name.clone() for e in std.sys.Fs.list(ws)?]
+        left.sort()
+        check_that(left == ["package.blood", "src"], "staged files were removed: ${std.text.join(left, " ")}")?
+    }
+}
+
+test "vein_runtime a source edited during a remote pull is not answered with the stale build" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-pull-edit")?
+        defer std.test.TempDir.close_quiet(move t)
+        check_edit_during_pull(std.sys.Fs.resolve(t.path())?)?
+    }
+}
+
+priv fn check_only_probe(store: CasStore) -> vein_core.ProbeId needs { std.sys.Fs } fails { std.sys.IoError } {
+    vein_core.ProbeId { digest: digest_from_name(check_only_entry(store.path("probes"))?) }
+}
+
+priv fn check_hostile(store: CasStore, variant: str) -> (vein_core.ProbeId, vein_core.Digest) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, StoreError } {
+    let probe = check_only_probe(store)?
+    let found = store.probe_generations(probe)
+    let generation = store.load_generation(found[0])?
+    if variant == "no reads" {
+        generation.reads = []
+    } else {
+        let blob = store.put_bytes(std.bytes.of_str("replaced\n").view_of())?
+        generation.outputs.push(vein_core.OutputArtifact { path: check_path("Makefile"), blob, size: 9, executable: false })
+    }
+    let digest = store.put_generation(generation)?
+    std.sys.Fs.remove(store.path("probes/${probe.digest.to_hex()}"))?
+    store.record_probe(probe, digest)?
+    (probe, digest)
+}
+
+priv fn check_complete_replays(root: str, variant: str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, RemoteError, CheckFailed } {
+    let home = std.path.join(root, "home")
+    let store = check_store(home)?
+    let ws = std.path.join(root, "ws")
+    check_fixture(ws)?
+    let makefile = std.path.join(ws, "Makefile")
+    let out = std.path.join(ws, "tiny")
+    check_write(makefile, "all:\n")?
+    let compiler = check_tool(std.path.join(root, "tools"), "blood", COPYING_COMPILER)?
+    let patch = check_quiet_patch(compiler)?
+    provide { std.sys.Env.Overlay(patch) } {
+        check_that(check_fake(home, ws, compiler, "build", "60000").starts_with("miss exit=0"), "seeded")?
+        check_that(check_fake(home, ws, compiler, "build", "60000").starts_with("hit exit=0"), "the honest generation replays")?
+        let (probe, digest) = check_hostile(store, variant)?
+        let shared = std.path.join(root, "shared")
+        let url = "file://$shared"
+        store.push(RemoteConfig.parse(url, "", true, false)?, probe, digest)?
+        std.sys.Fs.remove(out)?
+        let local = check_fake(home, ws, compiler, "build", "60000")
+        check_that(local.starts_with("miss exit=0"), "$variant replayed from the local store: $local")?
+        check_that(check_read(makefile)? == "all:\n", "$variant: the Makefile was rewritten")?
+
+        std.sys.Fs.remove(out)?
+        let other_home = std.path.join(root, "other-home")
+        let other = check_store(std.path.join(root, "other-home-links"))?
+        let _ = other
+        let remote = check_clean_patch([("VEIN_REMOTE_URL", url.clone()), ("VEIN_BLOOD_BIN", compiler.clone()), ("DEVELOPER_DIR", std.path.join(parent_of(compiler), "developer"))])?
+        provide { std.sys.Env.Overlay(remote) } {
+            let pulled = check_fake(other_home, ws, compiler, "build", "60000")
+            check_that(pulled.starts_with("miss exit=0"), "$variant replayed from a remote: $pulled")?
+        }
+        check_that(check_read(makefile)? == "all:\n", "$variant: the Makefile was rewritten by a pull")?
+        let fetched = CasStore.open(other_home)?
+        check_that(!fetched.has_blob(digest_of_text("replaced\n")), "$variant: blobs of a refused candidate were downloaded")?
+    }
+}
+
+test "vein_runtime a generation without the workspace tree is refused locally and from a remote" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-no-reads")?
+        defer std.test.TempDir.close_quiet(move t)
+        check_complete_replays(std.sys.Fs.resolve(t.path())?, "no reads")?
+    }
+}
+
+test "vein_runtime a generation that also writes a Makefile is refused locally and from a remote" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-extra-output")?
+        defer std.test.TempDir.close_quiet(move t)
+        check_complete_replays(std.sys.Fs.resolve(t.path())?, "extra output")?
+    }
+}
+
+priv fn check_admission_failure(ordinary: bool) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, CheckFailed } {
+    let t = std.test.TempDir.with_prefix("vein-no-admission")?
+    defer std.test.TempDir.close_quiet(move t)
+    let home = std.path.join(t.path(), "home")
+    let store = check_store(home)?
+    if ordinary { check_take_ordinary_path(store)? }
+    let ws = std.path.join(t.path(), "ws")
+    check_fixture(ws)?
+    let tools = std.path.join(t.path(), "tools")
+    let compiler = check_tool(tools, "blood", MARKING_COMPILER)?
+    std.sys.Fs.make_dir_all(store.path("leases/coordination"))?
+    let patch = check_quiet_patch(compiler)?
+    provide { std.sys.Env.Overlay(patch) } {
+        let result = check_fake(home, ws, compiler, "build", "60000")
+        check_that(result.starts_with("driver error: memory admission failed"), result)?
+        check_that(!path_exists(std.path.join(tools, "ran")), "the compiler started without a lease")?
+    }
+}
+
+test "vein_runtime a failed memory admission starts no compiler" {
+    provide { std.os.Libc, std.sys.Host } {
+        for ordinary in [false, true] {
+            check_admission_failure(ordinary)?
+        }
+    }
+}
+
+priv fn check_recorded_peaks(store: CasStore) -> u64 needs { std.sys.Fs } {
+    try {
+        [e.name.clone() for e in std.sys.Fs.list(store.path("rss"))? if !e.name.ends_with(".lock")].len()
+    } catch {
+        std.sys.IoError { .. } => 0,
+    }
+}
+
+priv fn check_peak(command: str, set: Vec<(str, str)>, recorded: bool, ordinary: bool) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, CheckFailed } {
+    let t = std.test.TempDir.with_prefix("vein-peak")?
+    defer std.test.TempDir.close_quiet(move t)
+    let home = std.path.join(t.path(), "home")
+    let store = check_store(home)?
+    if ordinary { check_take_ordinary_path(store)? }
+    let ws = std.path.join(t.path(), "ws")
+    check_fixture(ws)?
+    let compiler = check_tool(std.path.join(t.path(), "tools"), "vein-blood-driver", MARKING_COMPILER)?
+    let quiet = check_quiet_patch(compiler)?
+    provide { std.sys.Env.Overlay(quiet) } {
+        let patch = std.sys.EnvPatch.new()
+        for (name, value) in set {
+            patch = patch.set(name, value)?
+        }
+        provide { std.sys.Env.Overlay(patch) } {
+            let result = check_fake(home, ws, compiler, command, "60000")
+            check_that(result.starts_with("miss exit=0"), result)?
+        }
+    }
+    let found = check_recorded_peaks(store)
+    check_that(found == if recorded { 1 } else { 0 }, "$command ordinary=$ordinary recorded $found peaks")?
+    if command != "test" {
+        let probe = check_only_probe(store)?
+        let generations = store.probe_generations(probe)
+        let peak = store.load_generation(generations[0])?.peak_rss_bytes
+        check_that((peak > 0) == recorded, "$command ordinary=$ordinary stored a peak of $peak")?
+    }
+}
+
+test "vein_runtime peak memory is recorded unless a daemon may have compiled" {
+    provide { std.os.Libc, std.sys.Host } {
+        for ordinary in [false, true] {
+            check_peak("test", [], true, ordinary)?
+            check_peak("check", [], false, ordinary)?
+            check_peak("check", [("CI", "1")], true, ordinary)?
+            check_peak("check", [("VEIN_DAEMON", "0")], true, ordinary)?
+            check_peak("check", [("VEIN_DAEMON", "shared"), ("CI", "1")], false, ordinary)?
+            check_peak("build", [], true, ordinary)?
+            check_peak("build --dev", [], false, ordinary)?
+            check_peak("build --dev", [("GITHUB_ACTIONS", "true")], true, ordinary)?
+        }
+    }
+}
+
+priv fn check_forks(store: CasStore, ws: str, compiler: str) -> bool needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, std.Malformed, std.sys.IoError, vein_sys.ProcessError, CheckFailed } {
+    let outcome = check_run_automatic(store, ws, "check", compiler, "1")?
+    check_that(outcome.disposition == .Miss && outcome.exit_code == 0, "compiled: ${outcome.note}")?
+    outcome.forked
+}
+
+test "vein_runtime only worktrees of one project hydrate each other" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-lineage")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        let store = check_store(std.path.join(root, "home"))?
+        let compiler = std.path.join(root, "fake-blood")
+        check_program_text(compiler, FAKE_COMPILER)?
+
+        let base = std.path.join(root, "base")
+        check_project(base, "base")?
+        check_that(!check_forks(store, base, compiler)?, "nothing to hydrate from yet")?
+
+        let worktree = std.path.join(root, "worktree")
+        check_project(worktree, "worktree")?
+        check_that(check_forks(store, worktree, compiler)?, "a worktree of the same project hydrates")?
+
+        let manifest = std.path.join(root, "manifest")
+        check_project(manifest, "manifest")?
+        check_write(std.path.join(manifest, "package.blood"), "// another project\n${FIXTURE_MANIFEST}")?
+        check_that(!check_forks(store, manifest, compiler)?, "another manifest is another project")?
+
+        let locked = std.path.join(root, "locked")
+        check_project(locked, "locked")?
+        check_write(std.path.join(locked, "package.lock"), "other dependencies\n")?
+        check_that(!check_forks(store, locked, compiler)?, "another lock file is another project")?
+
+        let starter = std.path.join(root, "starter")
+        check_fixture(starter)?
+        check_write(std.path.join(starter, "src/own.blood"), "namespace tiny\n\npub fn own() -> u8 { 9 }\n")?
+        check_that(!check_forks(store, starter, compiler)?, "a shared starter file alone does not make two projects one")?
+    }
+}
+
+test "vein_runtime a store inside the workspace is not used unless a dot-directory hides it" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-inside")?
+        defer std.test.TempDir.close_quiet(move t)
+        let ws = std.path.join(std.sys.Fs.resolve(t.path())?, "ws")
+        check_fixture(ws)?
+        let compiler = check_tool(std.path.join(t.path(), "tools"), "blood", COPYING_COMPILER)?
+        for (home, cached) in [("cache/vein", false), (".cache/vein", true), ("nested/.vein/store", true)] {
+            let at = std.path.join(ws, home)
+            let _ = check_store(at)?
+            let first = check_fake(at, ws, compiler, "build", "60000")
+            let second = check_fake(at, ws, compiler, "build", "60000")
+            if cached {
+                check_that(first.starts_with("miss") && second.starts_with("hit"), "$home: $first / $second")?
+            } else {
+                check_that(second.starts_with("bypass exit=0") && second.contains("inside the workspace"), "$home: $second")?
+            }
+            std.sys.Fs.remove_tree(std.path.join(ws, home.split("/")[0]))?
+        }
+    }
+}

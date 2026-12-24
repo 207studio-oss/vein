@@ -86,16 +86,11 @@ priv fn already_captured(captured: Vec<Captured>, digest: vein_core.Digest) -> b
     false
 }
 
-priv fn capture_blob(store: CasStore, path: str, mut captured: Vec<Captured>) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn capture_blob(store: CasStore, path: str, mut captured: Vec<Captured>) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, StoreError } {
     let .Some(digest) = store.digest_cache().digest(path)? else { return .None }
-    if already_captured(captured, digest) { return .Some(digest) }
-    let blob = store.blob_path(digest)
-    if path_exists(blob) {
-        if store.has_blob(digest) { return .Some(digest) }
-        std.sys.Fs.remove(blob)?
-    }
-    std.sys.Fs.make_dir_all(parent_of(blob))?
-    let _ = std.sys.Fs.copy_file_with(path, blob, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default })?
+    if already_captured(captured, digest) || store.has_blob(digest) { return .Some(digest) }
+    let none: Vec<str> = []
+    if store.put_file_and_scan(path, none.view_of())?.digest != digest { return .None }
     captured.push(Captured { digest, at_ns: std.sys.Clock.now() })
     .Some(digest)
 }
@@ -106,10 +101,7 @@ priv fn verify_settled(store: CasStore, captured: Vec<Captured>) -> bool needs {
     for held in captured {
         let age = std.sys.Clock.now() - held.at_ns
         if age < settle_ns { std.sys.Clock.sleep(std.time.millis(((settle_ns - age) / 1_000_000 + 1).to_i64())) }
-        if !store.has_blob(held.digest) {
-            remove_quiet(store.blob_path(held.digest))
-            intact = false
-        }
+        if !store.has_blob(held.digest) { intact = false }
     }
     intact
 }

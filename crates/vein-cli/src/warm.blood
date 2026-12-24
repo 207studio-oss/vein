@@ -4,7 +4,7 @@ priv fn open_store(root: str) -> vein_runtime.CasStore needs { std.sys.Fs } fail
     vein_runtime.CasStore.open(root)?
 }
 
-priv fn prime_into(root: str, mut report: Report) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { vein_runtime.StoreError, vein_runtime.DriverError, std.sys.IoError, vein_runtime.PathError } {
+priv fn prime_into(root: str, mut report: Report) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { vein_runtime.StoreError, vein_runtime.DriverError, std.sys.IoError, vein_runtime.PathError } {
     let started = std.sys.Clock.now()
     let store = open_store(root)?
     let primed = vein_runtime.prime_toolchain(store, vein_runtime.Compiler.locate()?)?
@@ -18,7 +18,7 @@ priv fn prime_into(root: str, mut report: Report) needs { std.sys.Fs, std.sys.En
     }
 }
 
-pub fn prime_report(root: str) -> Report needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn prime_report(root: str) -> Report needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let report = Report.new()
     try {
         prime_into(root, mut report)?

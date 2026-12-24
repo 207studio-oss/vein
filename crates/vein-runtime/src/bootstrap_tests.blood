@@ -11,9 +11,9 @@ priv fn check_probe_compiler(tools: str) -> str needs { std.sys.Fs } fails { std
     compiler
 }
 
-priv fn check_heavy_tool(tools: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { vein_sys.ProcessError, CheckFailed } {
+priv fn check_heavy_tool(tools: str, size: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { vein_sys.ProcessError, CheckFailed } {
     let spec = vein_sys.CommandSpec.new("/usr/bin/truncate")
-    for a in ["-s", "512m", "blood-dev"] {
+    for a in ["-s", size.clone(), "blood-dev"] {
         spec.arg(a)
     }
     spec.cwd = tools.clone()
@@ -69,24 +69,30 @@ test "vein_runtime bootstrap stores the ids of the normal path and the next run 
         check_write(store.path("rss/leftover"), "123456\n")?
         check_write(store.path("digest_cache/toolchain/leftover"), "not an index")?
 
+        let patch = check_toolchain(outer)?.set("VEIN_FORK", "0")?
+        let tools = std.path.join(outer, "tools")
+        check_heavy_tool(tools, "4m")?
+        check_settle()
         let cold = check_run(store, ws, "build")?
         check_that(cold.disposition == .Miss && cold.exit_code == 0 && cold.note == "", "cold miss is stored")?
         check_that(cold.timings.overlap_ms > 0, "the toolchain was hashed beside the compiler")?
         check_that(cold.timings.toolchain_ms + cold.timings.compile_ms + cold.timings.inputs_ms + cold.timings.publish_ms <= cold.timings.total_ms, "phases do not count time twice")?
         let generation = check_stored_generation(store)?
 
-        let args: Vec<str> = ["build"]
-        let job = Job { store: store.duplicate(), compiler: Compiler.locate()?, args, cwd: ws.clone(), checkout: Checkout.discover(ws)? }
-        let found = match classify(job.args.view_of()) {
-            .Cacheable(invocation) => invocation,
-            .Bypass(why) => fail Declined { why: why.clone() },
+        provide { std.sys.Env.Overlay(patch) } {
+            let args: Vec<str> = ["build"]
+            let job = Job { store: store.duplicate(), exec: ExecutionSpec.resolve(Compiler.locate()?), args, cwd: ws.clone(), checkout: Checkout.discover(ws)? }
+            let found = match classify(job.args.view_of()) {
+                .Cacheable(invocation) => invocation,
+                .Bypass(why) => fail Declined { why: why.clone() },
+            }
+            let index = DigestIndex.load(job.store.digest_cache(), "index", job.checkout.root)
+            let timings = Timings {}
+            let prepared = prepare(job, found, mut index, mut timings)?
+            check_that(generation.unit == prepared.unit && generation.probe == prepared.probe, "same ids as prepare")?
+            let (unit, probe) = check_reference_probe(job, found)?
+            check_that(generation.unit == unit && generation.probe == probe, "same ids as the uncached reference")?
         }
-        let index = DigestIndex.load(job.store.digest_cache(), "index", job.checkout.root)
-        let timings = Timings {}
-        let prepared = prepare(job, found, mut index, mut timings)?
-        check_that(generation.unit == prepared.unit && generation.probe == prepared.probe, "same ids as prepare")?
-        let (unit, probe) = check_reference_probe(job, found)?
-        check_that(generation.unit == unit && generation.probe == probe, "same ids as the uncached reference")?
 
         let warm = check_run(store, ws, "build")?
         check_that(warm.disposition == .Hit && warm.stdout == cold.stdout, "second run hits")?
@@ -100,7 +106,10 @@ test "vein_runtime bootstrap is skipped for a valid toolchain summary or a remot
         let ws = std.path.join(t.path(), "ws")
         check_fixture(ws)?
         let primed = CasStore.open(std.path.join(t.path(), "primed"))?
-        check_that(prime_toolchain(primed, Compiler.locate()?)?.saved, "summary saved")?
+        let quiet = check_toolchain(t.path())?
+        check_settle()
+        let saved: bool = provide { std.sys.Env.Overlay(quiet) } { prime_toolchain(primed, Compiler.locate()?)?.saved }
+        check_that(saved, "summary saved")?
         let warm_summary = check_run(primed, ws, "check")?
         check_that(warm_summary.disposition == .Miss && warm_summary.timings.overlap_ms == 0 && check_generations(primed)? == 1, "normal path with a summary")?
         let remote = CasStore.open(std.path.join(t.path(), "remote"))?
@@ -118,7 +127,7 @@ test "vein_runtime bootstrap runs the compiler while the toolchain is being hash
         let tools = std.path.join(t.path(), "tools")
         check_fixture(ws)?
         let compiler = check_probe_compiler(tools)?
-        check_heavy_tool(tools)?
+        check_heavy_tool(tools, "16m")?
         let store = CasStore.open(std.path.join(t.path(), "home"))?
         check_write(std.path.join(tools, "summary"), store.path("digest_cache/toolchain"))?
         check_settle()
@@ -137,7 +146,7 @@ test "vein_runtime bootstrap reports the compiler time when hashing outlasts it"
         let tools = std.path.join(t.path(), "tools")
         check_fixture(ws)?
         let compiler = check_probe_compiler(tools)?
-        check_heavy_tool(tools)?
+        check_heavy_tool(tools, "64m")?
         let store = CasStore.open(std.path.join(t.path(), "home"))?
         check_settle()
         let cold = check_outcome(store, ws, compiler, "build")?
@@ -184,7 +193,7 @@ test "vein_runtime bootstrap stores nothing when a tool changes between stamping
         let tools = std.path.join(t.path(), "tools")
         check_fixture(ws)?
         let compiler = check_probe_compiler(tools)?
-        check_heavy_tool(tools)?
+        check_heavy_tool(tools, "16m")?
         check_write(std.path.join(tools, "developer/usr/bin/clang"), "clang one")?
         check_write(std.path.join(tools, "swap"), "")?
         let store = CasStore.open(std.path.join(t.path(), "home"))?

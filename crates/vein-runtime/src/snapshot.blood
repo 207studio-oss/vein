@@ -7,7 +7,7 @@ pub struct WalkRules {
     pub volatile_dirs: Vec<str>
     pub sources_only: bool = false
     pub workspace: bool = true
-    pub trust_ctime: bool = true
+    pub relinked: bool = false
 }
 
 struct ManifestFile {
@@ -37,14 +37,19 @@ priv struct Walk {
 
 priv fn is_manifest_name(name: str) -> bool { name == "package.blood" || name == "workspace.blood" }
 
-priv fn mark_line(rel: str, mark: FileMark, trust_ctime: bool) -> str {
-    "$rel|${mark.mode}|${mark_key(mark, trust_ctime)}"
+priv fn mark_line(rel: str, mark: FileMark) -> str {
+    "$rel|${mark.mode}|${mark_key(mark)}"
+}
+
+priv fn lasting(rules: WalkRules, mark: FileMark) -> FileMark {
+    if !rules.relinked { return mark }
+    FileMark { size: mark.size, modified_ns: mark.modified_ns, changed_ns: 0, ino: mark.ino, dev: mark.dev, mode: mark.mode }
 }
 
 priv fn manifest_entry(path: str, rel: str, mut walk: Walk) needs { std.sys.Fs } {
     let mark: str = try {
         match follow_mark(path)? {
-            .Some(found) => mark_line(rel, found, true),
+            .Some(found) => mark_line(rel, found),
             .None => "$rel|dangling",
         }
     } catch {
@@ -68,9 +73,9 @@ priv fn manifest_digest(walk: Walk, path: str) -> Option<vein_core.Digest> {
     .None
 }
 
-priv fn member_digest(mut index: DigestIndex, walk: Walk, path: str, mark: FileMark, trust_ctime: bool) -> vein_core.Digest needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
+priv fn member_digest(mut index: DigestIndex, walk: Walk, path: str, mark: FileMark) -> vein_core.Digest needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
     if manifest_digest(walk, path) is .Some(digest) { return digest }
-    let .Some(digest) = index_digest(mut index, path, mark, trust_ctime)? else { fail PathError { path: path.clone() } }
+    let .Some(digest) = index_digest(mut index, path, mark)? else { fail PathError { path: path.clone() } }
     digest
 }
 
@@ -109,7 +114,7 @@ priv fn walk_dir(rules: WalkRules, mut index: DigestIndex, root: str, dir: str, 
                 if rules.volatile_dirs.contains(path) {
                     walk.marks.push("dir|$relative|${mark.mode}")
                 } else {
-                    walk.marks.push("dir|${mark_line(relative, mark, rules.trust_ctime)}")
+                    walk.marks.push("dir|${mark_line(relative, mark)}")
                 }
             }
             continue
@@ -119,13 +124,13 @@ priv fn walk_dir(rules: WalkRules, mut index: DigestIndex, root: str, dir: str, 
         let source = is_source_name(name)
         if meta.kind is .File {
             if rules.sources_only && !source { continue }
-            let digest = member_digest(mut index, walk, path, mark, rules.trust_ctime)?
+            let digest = member_digest(mut index, walk, path, mark)?
             walk.hasher.str("file")
             walk.hasher.str(relative)
             walk.hasher.bool(mark.mode & EXEC_MASK != 0)
             walk.hasher.digest(digest)
             walk.files.insert(relative.clone(), digest)
-            walk.marks.push("file|${mark_line(relative, mark, rules.trust_ctime)}|${digest.to_hex()}")
+            walk.marks.push("file|${mark_line(relative, lasting(rules, mark))}|${digest.to_hex()}")
             if source { add_source(rules, relative, root, digest, mut walk)? }
         } else if meta.kind is .Symlink {
             if rules.sources_only && !source && !is_directory(path) { continue }
@@ -136,11 +141,11 @@ priv fn walk_dir(rules: WalkRules, mut index: DigestIndex, root: str, dir: str, 
             let followed = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
             if !(followed.kind is .File) { fail PathError { path: path.clone() } }
             let reached = mark_of(followed)
-            let digest = member_digest(mut index, walk, path, reached, rules.trust_ctime)?
+            let digest = member_digest(mut index, walk, path, reached)?
             walk.hasher.bool(reached.mode & EXEC_MASK != 0)
             walk.hasher.digest(digest)
             walk.files.insert(relative.clone(), digest)
-            walk.marks.push("link|${mark_line(relative, mark, rules.trust_ctime)}|$target|${mark_line(relative, reached, rules.trust_ctime)}|${digest.to_hex()}")
+            walk.marks.push("link|${mark_line(relative, mark)}|$target|${mark_line(relative, lasting(rules, reached))}|${digest.to_hex()}")
             if source { add_source(rules, relative, root, digest, mut walk)? }
         } else {
             fail PathError { path: path.clone() }

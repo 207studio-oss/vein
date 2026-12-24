@@ -3,6 +3,8 @@ namespace vein_runtime
 const LEASE_TIMEOUT_MS: u64 = 600_000
 const RECORD_LOCK_TIMEOUT_MS: u64 = 30_000
 priv const GC_UPLOAD_GRACE_SECS: i64 = 600
+priv const GC_GATE_HOLD_MS: u64 = 2000
+priv const GC_GATE_PAUSE_MS: i64 = 250
 
 pub struct CasStore {
     priv root: str
@@ -518,9 +520,13 @@ priv fn flock_within(path: str, how: std.os.FlockMode, timeout_ms: u64) -> std.o
 }
 
 pub fn CasStore.lease_build(s: CasStore) -> StoreLease needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
-    let gate = flock_within(s.path("locks/gc.gate"), .SharedNonBlocking, LEASE_TIMEOUT_MS)?
+    s.lease_build_within(LEASE_TIMEOUT_MS)?
+}
+
+pub fn CasStore.lease_build_within(s: CasStore, timeout_ms: u64) -> StoreLease needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let gate = flock_within(s.path("locks/gc.gate"), .SharedNonBlocking, timeout_ms)?
     defer std.sys.close_quiet(move gate)
-    StoreLease { fd: flock_within(s.path("locks/gc.lock"), .SharedNonBlocking, LEASE_TIMEOUT_MS)? }
+    StoreLease { fd: flock_within(s.path("locks/gc.lock"), .SharedNonBlocking, timeout_ms)? }
 }
 
 pub fn StoreLease.release(move lease: StoreLease) needs { std.sys.Fs } {
@@ -528,16 +534,31 @@ pub fn StoreLease.release(move lease: StoreLease) needs { std.sys.Fs } {
     std.sys.close_quiet(move fd)
 }
 
-pub fn CasStore.lease_gc(s: CasStore, timeout_ms: u64) -> GcLease needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
-    let gate = flock_within(s.path("locks/gc.gate"), .ExclusiveNonBlocking, timeout_ms)?
+priv fn try_lease_gc(s: CasStore, wait_ms: u64) -> Option<GcLease> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let gate = flock_within(s.path("locks/gc.gate"), .ExclusiveNonBlocking, wait_ms)?
     try {
-        let main = flock_within(s.path("locks/gc.lock"), .ExclusiveNonBlocking, timeout_ms)?
-        GcLease { gate, main }
+        let main = flock_within(s.path("locks/gc.lock"), .ExclusiveNonBlocking, wait_ms)?
+        Option.Some(GcLease { gate, main })
     } catch {
         e => {
             std.sys.close_quiet(move gate)
-            fail e
+            if !(e is .Lock { .. }) { fail e }
+            Option<GcLease>.None
         }
+    }
+}
+
+pub fn CasStore.lease_gc(s: CasStore, timeout_ms: u64) -> GcLease needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let started = std.sys.Clock.now()
+    loop {
+        let spent = (std.sys.Clock.now() - started) / 1_000_000
+        let left: u64 = if spent >= timeout_ms { 0 } else { timeout_ms - spent }
+        match try_lease_gc(s, if left < GC_GATE_HOLD_MS { left } else { GC_GATE_HOLD_MS })? {
+            .Some(lease) => return move lease,
+            .None => {}
+        }
+        if (std.sys.Clock.now() - started) / 1_000_000 >= timeout_ms { fail StoreError.Lock { detail: "timed out waiting for running builds" } }
+        std.sys.Clock.sleep(std.time.millis(GC_GATE_PAUSE_MS))
     }
 }
 
@@ -562,15 +583,16 @@ struct GcBlob {
     recent: bool = false
 }
 
-priv fn generation_record(path: str, pinned: Set<str>, mut records: Vec<GcRecord>, mut pinned_blobs: Set<str>, mut garbage: Vec<str>) needs { std.sys.Fs } {
+priv fn generation_record(path: str, pinned: Set<str>, mut records: Vec<GcRecord>, mut pinned_blobs: Set<str>, mut garbage: Vec<str>) needs { std.sys.Fs } fails { StoreError } {
     let .Some(expected) = leaf_digest(path) else {
         garbage.push(path.clone())
         return
     }
+    let kept = pinned.contains(expected.to_hex())
     try {
         let generation = decode_generation_file(path)?
         let blobs = [d.to_hex() for d in generation.required_blobs()]
-        if pinned.contains(expected.to_hex()) {
+        if kept {
             for blob in blobs {
                 let _ = pinned_blobs.insert(blob.clone())
             }
@@ -578,12 +600,12 @@ priv fn generation_record(path: str, pinned: Set<str>, mut records: Vec<GcRecord
             records.push(GcRecord { path: path.clone(), size: size_of_file(path), modified: modified_ns(path), blobs })
         }
     } catch {
-        StoreError.BadRecord { .. } | StoreError.Io { .. } => garbage.push(path.clone()),
-        StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.Lock { .. } => garbage.push(path.clone()),
+        StoreError.BadRecord { .. } | StoreError.Corrupt { .. } | StoreError.Missing { .. } => { if !kept { garbage.push(path.clone()) } }
+        e => fail e,
     }
 }
 
-priv fn session_record(path: str, mut records: Vec<GcRecord>, mut garbage: Vec<str>) needs { std.sys.Fs } {
+priv fn session_record(path: str, mut records: Vec<GcRecord>, mut garbage: Vec<str>) needs { std.sys.Fs } fails { StoreError } {
     try {
         let session = decode_session_file(path)?
         let blobs: Vec<str> = []
@@ -592,8 +614,8 @@ priv fn session_record(path: str, mut records: Vec<GcRecord>, mut garbage: Vec<s
         }
         records.push(GcRecord { path: path.clone(), size: size_of_file(path), modified: modified_ns(path), blobs })
     } catch {
-        StoreError.BadRecord { .. } | StoreError.Io { .. } => garbage.push(path.clone()),
-        StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.Lock { .. } => garbage.push(path.clone()),
+        StoreError.BadRecord { .. } | StoreError.Corrupt { .. } | StoreError.Missing { .. } => garbage.push(path.clone()),
+        e => fail e,
     }
 }
 
@@ -617,10 +639,10 @@ priv fn gc_plan(s: CasStore, cap_bytes: u64) -> GcReport needs { std.sys.Fs, std
     let pinned_bytes: u64 = view_bytes
     for path in files_under(s.path("generations"))? {
         if leaf_digest(path) is .Some(d) && pinned_generations.contains(d.to_hex()) { pinned_bytes += size_of_file(path) }
-        generation_record(path, pinned_generations, mut records, mut pinned_blobs, mut garbage)
+        generation_record(path, pinned_generations, mut records, mut pinned_blobs, mut garbage)?
     }
     for path in files_under(s.path("sessions"))? {
-        session_record(path, mut records, mut garbage)
+        session_record(path, mut records, mut garbage)?
     }
     for path in files_under(s.path("tmp"))? {
         garbage.push(path.clone())
@@ -679,7 +701,7 @@ priv fn gc_plan(s: CasStore, cap_bytes: u64) -> GcReport needs { std.sys.Fs, std
             for name in record.blobs {
                 if blobs.remove(name) is .Some(blob) {
                     blob.refs -= 1
-                    if blob.refs == 0 && !blob.pinned {
+                    if blob.refs == 0 && !blob.pinned && !blob.recent {
                         removed_blobs.push(blob.path.clone())
                         total -= blob.size
                     }
@@ -701,20 +723,45 @@ priv fn prune_probes(s: CasStore) needs { std.sys.Fs } fails { StoreError } {
     }
 }
 
-priv fn gc_apply(s: CasStore, plan: GcReport) needs { std.sys.Fs } fails { StoreError } {
+priv fn unlinked(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .NotFound,
+    }
+}
+
+priv fn gc_apply(s: CasStore, plan: GcReport) -> GcReport needs { std.sys.Fs } fails { StoreError } {
+    let removed_records: Vec<str> = []
+    let removed_blobs: Vec<str> = []
+    let left: u64 = 0
+    let dangling = false
     for path in plan.removed_records {
-        remove_quiet(path)
+        let size = size_of_file(path)
+        if unlinked(path) {
+            removed_records.push(path.clone())
+        } else {
+            left += size
+            dangling = true
+        }
     }
     for path in plan.removed_blobs {
-        remove_quiet(path)
+        let size = size_of_file(path)
+        if !dangling && unlinked(path) {
+            removed_blobs.push(path.clone())
+        } else {
+            left += size
+        }
     }
     prune_probes(s)?
+    GcReport { bytes_before: plan.bytes_before, bytes_after: plan.bytes_after + left, removed_records, removed_blobs }
 }
 
 pub fn CasStore.gc(s: CasStore, cap_bytes: u64, dry_run: bool) -> GcReport needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let lease = s.lease_gc(LEASE_TIMEOUT_MS)?
     defer GcLease.release(move lease)
     let plan = gc_plan(s, cap_bytes)?
-    if !dry_run { gc_apply(s, plan)? }
-    plan
+    if dry_run { return plan }
+    gc_apply(s, plan)?
 }
