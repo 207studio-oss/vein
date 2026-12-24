@@ -395,3 +395,135 @@ test "vein_runtime a requested daemon fails closed without vein-blood-driver" {
         }
     }
 }
+
+const SEALING_DRIVER: str = "#!/bin/sh\ntools=$$(cd \"$$(dirname \"$$0\")\" && pwd)\nroot=$${VEIN_LIB_BUNDLE_ROOT-}\nflavor=plain\nif [ -n \"$$root\" ]; then\n  for manifest in \"$$root\"/*/sysroot.k2; do\n    if [ -f \"$$manifest\" ]; then flavor=bundled; fi\n  done\nfi\nif [ -e \"$$tools/seal\" ]; then\n  bundle=\"$$root/$$(cat \"$$tools/seal\")\"\n  rm \"$$tools/seal\"\n  mkdir \"$$bundle\" && : > \"$$bundle/sysroot.k2\"\nfi\nout=tiny\nprev=\nfor a in \"$$@\"; do\n  if [ \"$$prev\" = -o ]; then out=\"$$a\"; fi\n  prev=\"$$a\"\ndone\necho \"$$flavor\" > \"$$out\"\necho \"ok: built tiny.main -> $$out\"\n"
+const FIRST_KEY: str = "83eebffbd0a3cbd93dd192b5acd9c3d5a3c701f0d2ebb6c5bbbfc53c87be9fb5978cd590c101"
+const SECOND_KEY: str = "9b7e2d40c1a58f36e0d9b4c7a2f1836d5e4c0b9a8f7d6e5c4b3a29180f7e6d5c978cd590c101"
+
+priv fn check_sealing_rig(base: str) -> Rig needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, StoreError } {
+    let on = check_rig(base)?
+    let _ = check_tool(on.tools, "vein-blood-driver", SEALING_DRIVER)?
+    check_private(std.path.join(on.store.root(), "lib"))?
+    move on
+}
+
+priv fn check_built(on: Rig) -> str needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, std.Malformed, DriverError } {
+    let output = std.path.join(on.ws, "tiny")
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(output)
+    let patch = check_bundle_patch(on.driver, [])?
+    provide { std.sys.Env.Overlay(patch) } {
+        let args: Vec<str> = ["build"]
+        let outcome = run_blood(args.view_of(), on.ws, on.store.duplicate())?
+        let said = "${outcome.disposition.name()} ${check_read(output)?.trim()} ${outcome.note}"
+        said.trim().clone()
+    }
+}
+
+priv fn check_bundled_probe(on: Rig) -> vein_core.ProbeId needs { std.os.Libc, std.sys.Host } fails { std.Malformed, Declined } {
+    let patch = check_bundle_patch(on.driver, [])?
+    provide { std.sys.Env.Overlay(patch) } {
+        let args: Vec<str> = ["build"]
+        let exec = with_bundle(ExecutionSpec.resolve(Compiler { path: on.driver.clone() }), on.store.root())
+        let job = Job { store: on.store.duplicate(), exec, args, cwd: on.ws.clone(), checkout: Checkout.discover(on.ws)? }
+        let index = DigestIndex.load(job.store.digest_cache(), "index", job.checkout.root)
+        check_prepare(job, mut index)?.probe
+    }
+}
+
+priv fn check_deny_listing(path: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { vein_sys.ProcessError, CheckFailed } {
+    let command = vein_sys.CommandSpec.new("/bin/chmod")
+    command.arg("+a")
+    command.arg("everyone deny list")
+    command.arg(path)
+    check_that(vein_sys.run_command(command)?.exit_code == 0, "cannot deny listing of $path")?
+}
+
+priv fn check_allow_listing(path: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let _: Option<()> = try check_mode(path, "-N")
+}
+
+test "vein_runtime a sealed bundle is never answered by a build made without it" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-bundle-sealed")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_sealing_rig(t.path())?
+        let lib = std.path.join(on.store.root(), "lib")
+        check_that(check_built(on)? == "miss plain", "empty root")?
+        check_that(check_built(on)? == "hit plain", "unchanged root")?
+
+        check_write(std.path.join(lib, "$FIRST_KEY.lock"), "")?
+        check_write(std.path.join(lib, SECOND_KEY), "")?
+        check_write(std.path.join(lib, "notes"), "")?
+        for leftover in [".stale-$FIRST_KEY-41-7", ".k2-sysroot.blood-tmp-41-0", "scratch"] {
+            std.sys.Fs.make_dir_all(std.path.join(lib, leftover))?
+        }
+        let ignored = check_built(on)?
+        check_that(ignored == "hit plain", "locks, files and leftovers: $ignored")?
+
+        std.sys.Fs.make_dir_all(std.path.join(lib, FIRST_KEY))?
+        let appeared = check_built(on)?
+        check_that(appeared == "miss plain", "a new bundle directory: $appeared")?
+        check_that(check_built(on)? == "hit plain", "same bundle directory")?
+
+        check_write(std.path.join(lib, "$FIRST_KEY/sysroot.k2"), "")?
+        let sealed = check_built(on)?
+        check_that(sealed == "miss bundled", "the bundle was sealed: $sealed")?
+        check_that(check_built(on)? == "hit bundled", "same sealed bundle")?
+    }
+}
+
+test "vein_runtime a bundle that appears during the compile stores nothing on either path" {
+    provide { std.os.Libc, std.sys.Host } {
+        for ordinary in [false, true] {
+            let t = std.test.TempDir.with_prefix("vein-bundle-during")?
+            defer std.test.TempDir.close_quiet(move t)
+            let on = check_sealing_rig(t.path())?
+            if ordinary { check_take_ordinary_path(on.store)? }
+            check_write(std.path.join(on.tools, "seal"), FIRST_KEY)?
+            let disturbed = check_built(on)?
+            check_that(disturbed == "miss plain the library bundles changed while the compiler ran", "ordinary=$ordinary: $disturbed")?
+            check_that(on.store.usage()?.generations.count == 0, "ordinary=$ordinary: stored a disturbed run")?
+            check_that(check_built(on)? == "miss bundled", "ordinary=$ordinary: the next build compiles")?
+            check_that(check_built(on)? == "hit bundled", "ordinary=$ordinary: and is stored")?
+        }
+    }
+}
+
+test "vein_runtime the probe follows the set of bundle names, not their creation order" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-bundle-order")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_sealing_rig(t.path())?
+        let first = std.path.join(on.store.root(), "lib/$FIRST_KEY")
+        let second = std.path.join(on.store.root(), "lib/$SECOND_KEY")
+        let empty = check_bundled_probe(on)?
+        std.sys.Fs.make_dir_all(first)?
+        std.sys.Fs.make_dir_all(second)?
+        let forward = check_bundled_probe(on)?
+        std.sys.Fs.remove_tree(first)?
+        std.sys.Fs.remove_tree(second)?
+        std.sys.Fs.make_dir_all(second)?
+        std.sys.Fs.make_dir_all(first)?
+        check_that(check_bundled_probe(on)? == forward, "creation order is keyed")?
+        std.sys.Fs.remove_tree(second)?
+        let one = check_bundled_probe(on)?
+        check_that(forward != empty && one != empty && one != forward, "the names are not keyed")?
+    }
+}
+
+test "vein_runtime a bundle root that cannot be listed is inactive and never reaches the compiler" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-bundle-unlisted")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_rig(t.path())?
+        let lib = on.store.path("lib")
+        check_private(lib)?
+        check_child_sees(on, 1, [], lib)?
+        if std.os.target() is .MacOs {
+            defer check_allow_listing(lib)
+            check_deny_listing(lib)?
+            check_child_sees(on, 2, [], "unset")?
+            check_child_sees(on, 3, [("VEIN_LIB_BUNDLE_ROOT", lib.clone())], "unset")?
+        }
+    }
+}

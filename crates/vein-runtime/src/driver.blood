@@ -639,6 +639,7 @@ priv fn directory_disturbance(job: Job, prepared: Prepared, baseline: Baseline) 
 }
 
 priv fn compile_disturbance(job: Job, prepared: Prepared, staging: Staging, baseline: Baseline, mut index: DigestIndex) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if bundles_moved(job.exec) { return .Some("the library bundles changed while the compiler ran") }
     match disturbance(job, prepared, mut index) {
         .Some(why) => .Some(why.clone()),
         .None => if staging.refusal.is_empty() { directory_disturbance(job, prepared, baseline) } else { .None },

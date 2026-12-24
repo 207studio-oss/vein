@@ -19,6 +19,7 @@ pub struct ExecutionSpec {
     pub mode: DaemonMode
     pub reason: str
     pub lib_bundle: str = ""
+    priv lib_state: str = ""
 }
 
 priv struct Chosen {
@@ -85,13 +86,13 @@ priv fn idle_execution() -> ExecutionSpec {
 }
 
 priv fn spec_copy(spec: ExecutionSpec) -> ExecutionSpec {
-    ExecutionSpec { compiler: Compiler { path: spec.compiler.path.clone() }, vein_driver: spec.vein_driver, mode: spec.mode, reason: spec.reason.clone(), lib_bundle: spec.lib_bundle.clone() }
+    ExecutionSpec { compiler: Compiler { path: spec.compiler.path.clone() }, vein_driver: spec.vein_driver, mode: spec.mode, reason: spec.reason.clone(), lib_bundle: spec.lib_bundle.clone(), lib_state: spec.lib_state.clone() }
 }
 
 priv fn identity_tokens(spec: ExecutionSpec, mut tokens: Vec<vein_core.ArgToken>) {
     tokens.push(.Literal("compiler-role=${compiler_role(spec)}"))
     tokens.push(.Literal("daemon=${spec.mode.name()}"))
-    let bundle: str = if spec.lib_bundle.is_empty() { "off" } else { "at ${spec.lib_bundle}" }
+    let bundle: str = if spec.lib_bundle.is_empty() { "off" } else { "at ${spec.lib_bundle} holding ${spec.lib_state}" }
     tokens.push(.Literal("lib-bundle=$bundle"))
 }
 

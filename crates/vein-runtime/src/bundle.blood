@@ -17,6 +17,8 @@ priv struct SealedPriming {
 
 priv const BUNDLE_SWITCH: str = "VEIN_LIB_BUNDLE"
 priv const BUNDLE_ROOT_VARIABLE: str = "VEIN_LIB_BUNDLE_ROOT"
+priv const BUNDLE_MANIFEST: str = "sysroot.k2"
+priv const SHORTEST_BUNDLE_NAME: u64 = 64
 
 priv fn requested_bundle(store_root: str) -> Option<str> needs { std.sys.Env } {
     let .Some(raw) = std.sys.Env.var_bytes(BUNDLE_ROOT_VARIABLE) else { return .Some(std.path.join(store_root, "lib")) }
@@ -43,9 +45,49 @@ priv fn bundle_root(vein_driver: bool, store_root: str) -> str needs { std.sys.E
     }
 }
 
+priv fn bundle_name(name: str) -> bool {
+    if name.len() < SHORTEST_BUNDLE_NAME { return false }
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if !(byte >= '0' && byte <= '9') && !(byte >= 'a' && byte <= 'f') { return false }
+    }
+    true
+}
+
+priv fn bundle_state(root: str) -> Option<str> needs { std.sys.Fs } {
+    if root.is_empty() { return .None }
+    try {
+        let names: Vec<str> = []
+        for entry in std.sys.Fs.list(root)? {
+            if !(entry.kind is .Dir) || !bundle_name(entry.name) { continue }
+            names.push(entry.name.clone())
+            let manifest = "${entry.name}/$BUNDLE_MANIFEST"
+            if path_exists(std.path.join(root, manifest)) { names.push(manifest.clone()) }
+        }
+        names.sort()
+        .Some(digest_of_text(std.text.join(names, "\n")).to_hex())
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn bundles_moved(spec: ExecutionSpec) -> bool needs { std.sys.Fs } {
+    !spec.lib_bundle.is_empty() && bundle_state(spec.lib_bundle) != .Some(spec.lib_state.clone())
+}
+
 pub fn with_bundle(spec: ExecutionSpec, store_root: str) -> ExecutionSpec needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
     let found = spec_copy(spec)
-    found.lib_bundle = bundle_root(spec.vein_driver, store_root)
+    let root = bundle_root(spec.vein_driver, store_root)
+    match bundle_state(root) {
+        .Some(state) => {
+            found.lib_bundle = root.clone()
+            found.lib_state = state.clone()
+        }
+        .None => {
+            found.lib_bundle = ""
+            found.lib_state = ""
+        }
+    }
     found
 }
 
