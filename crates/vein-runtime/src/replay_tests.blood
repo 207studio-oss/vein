@@ -51,12 +51,12 @@ priv fn check_edit_during_pull(root: str) needs { std.os.Libc, std.sys.Host } fa
     let first = FIXTURE_MAIN.clone()
     let second: str = FIXTURE_MAIN.replace("{ 0 }", "{ 2 }")
     let third: str = FIXTURE_MAIN.replace("{ 0 }", "{ 3 }")
-    for text in [second.clone(), first.clone()] {
-        check_write(main, text)?
-        check_that(check_fake(home, ws, compiler, "build", "60000").starts_with("miss exit=0"), "seeded")?
-    }
     let patch = check_quiet_patch(compiler)?
     provide { std.sys.Env.Overlay(patch) } {
+        for text in [second.clone(), first.clone()] {
+            check_write(main, text)?
+            check_that(check_fake(home, ws, compiler, "build", "60000").starts_with("miss exit=0"), "seeded")?
+        }
         let job = check_job(store, ws)?
         let index = DigestIndex.load(store.digest_cache(), "index", job.checkout.root)
         std.sys.Fs.remove(out)?
