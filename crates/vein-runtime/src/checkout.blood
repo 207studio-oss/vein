@@ -193,7 +193,6 @@ pub fn spelled_link_os(spelling: str) -> Option<LinkOs> {
     found
 }
 
-/// A non-blank `BLOOD_NATIVE_TARGET` may be a spelling Blood replaces with the host, so it is never trusted.
 pub fn link_os_for(target: str, native_override: str, host: std.os.Os) -> Option<LinkOs> {
     if target != "host" { return spelled_link_os(target) }
     if !native_override.trim().is_empty() { return .None }
@@ -274,8 +273,6 @@ priv fn blanked(text: str, cuts: Vec<(u64, u64)>) -> str {
     out
 }
 
-/// Blood reads only `common` and the target OS's `Link` block, and the manifest's bytes stay in
-/// the key, so the other blocks can be blanked. Text this scan cannot follow keeps every block.
 pub fn active_link_text(text: str, active: Option<LinkOs>) -> str {
     let .Some(os) = active else { return text.clone() }
     let cuts: Vec<(u64, u64)> = []

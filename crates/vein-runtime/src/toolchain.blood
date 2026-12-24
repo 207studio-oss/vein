@@ -123,8 +123,6 @@ pub fn banner_version(banner: str) -> Option<str> {
     .Some(words[1].clone())
 }
 
-/// Blood dispatches to another installed compiler unless a pin equals the version the binary was
-/// built as; `BLOOD_TOOLCHAIN=local` makes the binary answer for itself instead of a pinned one.
 pub fn version_command(path: str) -> vein_sys.CommandSpec {
     let spec = vein_sys.CommandSpec.new(path)
     spec.arg("--version")
