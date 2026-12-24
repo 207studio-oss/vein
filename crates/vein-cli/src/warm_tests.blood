@@ -2,6 +2,8 @@ namespace vein_cli
 
 const CHECK_WATCH_COMPILER: str = "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo 'blood 9.9.9'; exit 0; fi\ntools=$(cd \"$(dirname \"$0\")\" && pwd)\necho run >> \"$$tools/runs\"\nif grep -q BROKEN src/main.blood; then echo 'error: broken' >&2; exit 7; fi\nif [ \"$$1\" = build ]; then out=tiny; while [ $# -gt 0 ]; do if [ \"$$1\" = -o ]; then out=\"$$2\"; shift; fi; shift; done; echo built > \"$$out\"; echo \"ok: built tiny.main -> $$out\"; else echo 'ok: check'; fi\n"
 
+const CHECK_BUNDLE_DRIVER: str = "#!/bin/sh\ntools=$$(cd \"$$(dirname \"$$0\")\" && pwd)\necho \"$$* cwd=$$(pwd -P)\" >> \"$$tools/calls\"\nif [ -e \"$$tools/fail\" ]; then echo 'blood build --lib-bundle: refusing to seal: no locked package' >&2; exit 3; fi\nif [ -e \"$$tools/empty\" ]; then echo 'lib-bundle: no eligible locked package in this workspace'; exit 0; fi\necho 'relinked by the seal' > \"$$tools/blood-dev\"\nsleep 1\necho 'lib-bundle: abc sealed at x'\n"
+
 const CHECK_SOURCE: str = "namespace tiny\n\npub fn main() -> u8 { 0 }\n"
 
 priv struct WarmFixture {
@@ -26,12 +28,16 @@ priv fn check_warm_fixture(root: str) -> WarmFixture needs { std.sys.Fs } fails 
     let compiler = std.path.join(tools, "fake-blood")
     std.sys.write_text(compiler, CHECK_WATCH_COMPILER)?
     check_executable(compiler)?
+    std.sys.write_text(std.path.join(ws, "workspace.blood"), FIXTURE_WORKSPACE)?
     std.sys.write_text(std.path.join(ws, "package.blood"), "Package {\n    name: \"tiny\"\n    entry: \"tiny.main\"\n}\n")?
     std.sys.write_text(std.path.join(ws, "src/main.blood"), CHECK_SOURCE)?
     let patch = std.sys.EnvPatch.new()
         .set("VEIN_BLOOD_BIN", compiler)?
         .set("VEIN_FORK", "0")?
         .set("VEIN_REMOTE_URL", "")?
+        .unset("VEIN_DAEMON")
+        .unset("VEIN_LIB_BUNDLE")
+        .unset("VEIN_LIB_BUNDLE_ROOT")
         .set("DEVELOPER_DIR", std.path.join(tools, "developer"))?
     WarmFixture { dir: dir.clone(), ws: ws.clone(), home: std.path.join(dir, "home"), patch }
 }
@@ -70,6 +76,147 @@ test "vein_cli toolchain prime fails with a reason when it cannot save" {
         let report = check_prime(on, file)
         assert report.code == 1
         assert report.text().starts_with("not saved: ")
+    }
+}
+
+priv fn check_driver_fixture(root: str) -> WarmFixture needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let on = check_warm_fixture(root)?
+    let driver = std.path.join(on.dir, "tools/vein-blood-driver")
+    std.sys.write_text(driver, CHECK_BUNDLE_DRIVER)?
+    check_executable(driver)?
+    std.sys.write_text(std.path.join(on.dir, "tools/blood-dev"), "tool one")?
+    let patch = on.patch.clone().set("VEIN_BLOOD_BIN", driver)?
+    WarmFixture { dir: on.dir.clone(), ws: on.ws.clone(), home: on.home.clone(), patch }
+}
+
+priv fn check_prime_deps(on: WarmFixture, set: [(str, str)]) -> Report needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.Malformed } {
+    let patch = on.patch.clone()
+    for (name, value) in set {
+        patch = patch.set(name, value)?
+    }
+    provide { std.sys.Env.Overlay(patch) } { prime_deps_report(on.home, on.ws) }
+}
+
+priv fn check_driver_calls(on: WarmFixture) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let log = std.path.join(on.dir, "tools/calls")
+    if !std.sys.Fs.exists(log)? { return "" }
+    std.sys.Fs.read_text(log)?
+}
+
+test "vein_cli toolchain prime --deps seals the workspace bundle, then primes the summary" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-deps")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_driver_fixture(t.path())?
+        let lib = std.path.join(on.home, "lib")
+        std.sys.Clock.sleep(std.time.millis(300))
+        let report = check_prime_deps(on, [])?
+        assert report.code == 0
+        assert report.lines[0] == "library bundle: $lib"
+        assert report.lines[1].starts_with("bundle time: ") && report.lines[1].ends_with(" ms, coalesced: no")
+        assert report.lines[2] == "lib-bundle: abc sealed at x"
+        assert report.lines[3].starts_with("toolchain: ")
+        assert report.lines[4].ends_with(", saved: yes")
+        assert !report.text().contains("warning")
+        assert check_driver_calls(on)? == "build --lib-bundle $lib cwd=${on.ws}\n"
+        assert std.sys.Fs.stat(lib)?.mode & 511 == 448
+        let again = check_prime(on, on.home)
+        assert again.lines[0] == report.lines[3]
+        assert again.lines[1].contains("re-hashed: 0, saved: yes")
+    }
+}
+
+test "vein_cli toolchain prime --deps says when builds will not use the bundle" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-deps-unused")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_driver_fixture(t.path())?
+        let lib = std.path.join(on.home, "lib")
+        std.sys.Clock.sleep(std.time.millis(300))
+        let elsewhere = check_prime_deps(on, [("VEIN_LIB_BUNDLE_ROOT", std.path.join(on.dir, "elsewhere"))])?
+        assert elsewhere.code == 0
+        assert elsewhere.text().contains("\nwarning: builds will not use this bundle: VEIN_LIB_BUNDLE_ROOT names another directory\n")
+        let disabled = check_prime_deps(on, [("VEIN_LIB_BUNDLE", "0")])?
+        assert disabled.text().contains("\nwarning: builds will not use this bundle: VEIN_LIB_BUNDLE=0 disables it\n")
+        let same = check_prime_deps(on, [("VEIN_LIB_BUNDLE_ROOT", lib.clone())])?
+        assert !same.text().contains("warning")
+        assert check_driver_calls(on)?.split("build --lib-bundle $lib cwd=").len() == 4
+        std.sys.write_text(std.path.join(on.dir, "tools/empty"), "")?
+        let empty = check_prime_deps(on, [])?
+        assert empty.code == 0
+        assert empty.text().contains("\nlib-bundle: no eligible locked package in this workspace\n")
+    }
+}
+
+test "vein_cli toolchain prime --deps reports a failed seal and still primes the summary" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-deps-fail")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_driver_fixture(t.path())?
+        std.sys.write_text(std.path.join(on.dir, "tools/fail"), "")?
+        std.sys.Clock.sleep(std.time.millis(300))
+        let report = check_prime_deps(on, [])?
+        assert report.code == 1
+        assert report.lines[0] == "library bundle: not sealed at ${std.path.join(on.home, "lib")}, the compiler exited 3"
+        assert report.lines[1] == "blood build --lib-bundle: refusing to seal: no locked package"
+        assert report.lines[2].starts_with("toolchain: ")
+        assert report.lines[3].ends_with(", saved: yes")
+    }
+}
+
+test "vein_cli toolchain prime --deps refuses a bundle path that is not a private directory" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-deps-dir")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_driver_fixture(t.path())?
+        std.sys.Fs.make_dir_all(on.home)?
+        let target = std.path.join(on.dir, "target")
+        std.sys.Fs.make_dir_all(target)?
+        std.sys.Fs.symlink(target, std.path.join(on.home, "lib"))?
+        std.sys.Clock.sleep(std.time.millis(300))
+        let report = check_prime_deps(on, [])?
+        assert report.code == 1
+        assert report.lines[0].starts_with("library bundle: not sealed: store I/O: ")
+        assert report.lines[0].contains(std.path.join(on.home, "lib"))
+        assert report.lines[1].starts_with("toolchain: ")
+        assert check_driver_calls(on)? == ""
+    }
+}
+
+test "vein_cli toolchain prime --deps with stock blood names the driver and creates no bundle" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-deps-stock")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_warm_fixture(t.path())?
+        std.sys.Clock.sleep(std.time.millis(300))
+        let report = check_prime_deps(on, [])?
+        assert report.code == 1
+        assert report.lines[0].starts_with("library bundle: not sealed: ") && report.lines[0].contains("needs vein-blood-driver")
+        assert report.lines[1].starts_with("toolchain: ")
+        assert report.lines[2].ends_with(", saved: yes")
+        assert !std.sys.Fs.exists(std.path.join(on.home, "lib"))?
+        assert !std.sys.Fs.exists(std.path.join(on.dir, "tools/runs"))?
+    }
+}
+
+const CHECK_NOISY_COMPILER: str = "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo 'blood 9.9.9'; exit 0; fi\ntools=$$(cd \"$$(dirname \"$$0\")\" && pwd)\necho run >> \"$$tools/runs\"\n: > \"$$tools/../projects/noise-$$$$\"\nwhile [ $$# -gt 0 ]; do if [ \"$$1\" = -o ]; then echo built > \"$$2\"; shift; fi; shift; done\n"
+
+test "vein_cli the generated project is stored although its parent directory changes during the compile" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-fixture")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_warm_fixture(t.path())?
+        let compiler = std.path.join(on.dir, "tools/fake-blood")
+        std.sys.write_text(compiler, CHECK_NOISY_COMPILER)?
+        let project = std.path.join(on.dir, "projects/fx")
+        write_fixture(project)?
+        std.sys.Clock.sleep(std.time.millis(300))
+        provide { std.sys.Env.Overlay(on.patch.clone()) } {
+            let args = ["build", "fx.main", "-o", "app"]
+            assert run_passthrough(args, on.home, project) == 0
+            assert run_passthrough(args, on.home, project) == 0
+        }
+        assert std.sys.Fs.read_text(std.path.join(on.dir, "tools/runs"))? == "run\n"
     }
 }
 

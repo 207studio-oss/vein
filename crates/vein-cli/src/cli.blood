@@ -25,10 +25,13 @@ commands:
                            --token is visible in ps; VEIN_SERVE_TOKEN is safer.
                            A non-loopback address needs a token. Uploads need
                            VEIN_SERVE_WRITE_TOKEN when it is set
-  toolchain prime          hash the compiler's toolchain now and save the summary,
+  toolchain prime [--deps] hash the compiler's toolchain now and save the summary,
                            so that the next build does not have to. A compile
                            relinks the standard library's files, so the next
-                           lookup hashes them again: prime last
+                           lookup hashes them again: prime last. --deps first
+                           seals the locked packages of the workspace in this
+                           directory into $$VEIN_HOME/lib (needs
+                           vein-blood-driver), then primes the summary
   daemon <start|stop|status>
                            manage the resident compiler daemon of this worktree,
                            or the shared one when VEIN_DAEMON=shared
@@ -49,8 +52,13 @@ environment:
   VEIN_DRIVER=0            skip vein-blood-driver in that default
   VEIN_DAEMON              shared, on or off. Default: one daemon per worktree
                            with vein-blood-driver, none with stock blood.
-                           shared serves all worktrees, one build at a time
-                           (driver only). BLOOD_DAEMON=0 always wins
+                           shared serves all worktrees, one build at a time.
+                           on (or 1) and shared need vein-blood-driver and fail
+                           without it. With it, BLOOD_DAEMON=0 always wins
+  VEIN_LIB_BUNDLE=0        build without the library bundle
+  VEIN_LIB_BUNDLE_ROOT     library bundle directory (default $$VEIN_HOME/lib).
+                           Used only if it is a real directory, yours, mode 0700.
+                           toolchain prime --deps always seals $$VEIN_HOME/lib
   VEIN_LOG=1               one line on stderr: hit or miss, total=, toolchain=,
                            inputs=, admit=, compile=, publish=, hydrate=,
                            snapshot=, overlap= (above 0: hashed beside the
@@ -92,7 +100,7 @@ pub enum Command {
     Gc { cap: Option<u64>, dry_run: bool }
     Serve { bind: Bind, dir: Option<str>, token: Option<str> }
     Blood { args: Vec<str> }
-    Prime
+    Prime { deps: bool }
     Daemon { action: str }
     Watch { poll_ms: u64, args: Vec<str>, supervised: bool }
     Bench { supervised: bool }
@@ -121,7 +129,7 @@ pub fn UsageError.render(e: UsageError) -> str {
         .MissingValue { flag } => "$flag needs a value",
         .BadSize { origin, detail } => "bad size in $origin: $detail",
         .BadBind { value } => "bad --bind address '$value', expected HOST:PORT",
-        .Toolchain => "usage: vein toolchain prime (see vein --help)",
+        .Toolchain => "usage: vein toolchain prime [--deps] (see vein --help)",
         .Daemon => "usage: vein daemon <start|stop|status> (see vein --help)",
         .NoBuildArguments => "usage: vein watch [--poll-ms N] -- <blood args...>",
         .BadPoll { value } => "bad --poll-ms '$value', expected 1 to 60000",
@@ -247,9 +255,12 @@ priv fn parse_bare(args: [str], command: str, move parsed: Command) -> Command f
 }
 
 priv fn parse_toolchain(args: [str]) -> Command fails { UsageError } {
-    if args.len() == 2 && args[1] == "prime" { return .Prime }
     if args.len() == 2 && asks_help(args[1]) { return .Help }
-    if args.len() == 3 && args[1] == "prime" && asks_help(args[2]) { return .Help }
+    if args.len() < 2 || args[1] != "prime" { fail UsageError.Toolchain }
+    let deps = args.len() > 2 && args[2] == "--deps"
+    let rest: u64 = if deps { 3 } else { 2 }
+    if args.len() == rest { return .Prime { deps } }
+    if args.len() == rest + 1 && asks_help(args[rest]) { return .Help }
     fail UsageError.Toolchain
 }
 
@@ -361,7 +372,7 @@ priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, st
             run_serve(bind, served, serve_tokens(token))
         }
         .Blood { args } => run_passthrough(args.view_of(), root, "."),
-        .Prime => prime_report(root).emit(),
+        .Prime { deps } => if deps { prime_deps_report(root, ".").emit() } else { prime_report(root).emit() },
         .Daemon { action } => {
             try {
                 let code = vein_runtime.run_daemon_command(action)?

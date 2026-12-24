@@ -22,7 +22,7 @@ priv fn check_shape(args: [str]) -> str {
                 "serve ${bind.host} ${bind.port} dir=$at token=$secret"
             }
             .Blood { args } => "blood ${std.text.join(args, "|")}",
-            .Prime => "toolchain prime",
+            .Prime { deps } => if deps { "toolchain prime deps" } else { "toolchain prime" },
             .Daemon { action } => "daemon $action",
             .Watch { poll_ms, args, supervised } => {
                 let mode: str = if supervised { " supervised" } else { "" }
@@ -134,7 +134,21 @@ test "vein_cli parses toolchain prime and refuses any other toolchain form" {
     assert check_line("toolchain --help") == "help"
     assert check_line("toolchain prime -h") == "help"
     for line in ["toolchain", "toolchain list", "toolchain prime now", "toolchain --force"] {
-        assert check_line(line) == "error: usage: vein toolchain prime (see vein --help)"
+        assert check_line(line) == "error: usage: vein toolchain prime [--deps] (see vein --help)"
+    }
+}
+
+test "vein_cli parses --deps once, after prime" {
+    assert check_line("toolchain prime --deps") == "toolchain prime deps"
+    assert check_line("toolchain prime --deps -h") == "help"
+    for line in ["toolchain prime --deps --deps", "toolchain --deps prime", "toolchain --deps", "toolchain prime --all", "toolchain prime --deps=1", "toolchain prime --deps now"] {
+        assert check_line(line) == "error: usage: vein toolchain prime [--deps] (see vein --help)"
+    }
+}
+
+test "vein_cli help describes --deps, the library bundle and the daemon rule" {
+    for text in ["toolchain prime [--deps]", "VEIN_LIB_BUNDLE=0", "VEIN_LIB_BUNDLE_ROOT", "on (or 1) and shared need vein-blood-driver and fail"] {
+        assert USAGE.contains(text)
     }
 }
 

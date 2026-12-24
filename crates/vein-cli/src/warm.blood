@@ -34,6 +34,64 @@ pub fn prime_report(root: str) -> Report needs { std.sys.Fs, std.sys.Env, std.sy
     report
 }
 
+priv fn bundle_output(out: [u8], err: [u8]) -> Vec<str> {
+    let lines: Vec<str> = []
+    for stream in [std.text.from_utf8_slice(out) ?? "", std.text.from_utf8_slice(err) ?? ""] {
+        for line in stream.lines() {
+            if !line.trim().is_empty() { lines.push(line.clone()) }
+        }
+    }
+    lines
+}
+
+priv fn unused_reason() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("VEIN_LIB_BUNDLE") == .Some("0") { return "VEIN_LIB_BUNDLE=0 disables it" }
+    "VEIN_LIB_BUNDLE_ROOT names another directory"
+}
+
+priv fn seal_into(root: str, cwd: str, mut report: Report) needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { vein_runtime.StoreError, vein_runtime.DriverError } {
+    let store = open_store(root)?
+    let compiler = vein_runtime.Compiler.locate()?
+    let spec = vein_runtime.ExecutionSpec.resolve(compiler)
+    let sealed = vein_runtime.prime_deps_bundle(store, compiler, cwd)?
+    let output = bundle_output(sealed.stdout.view_of(), sealed.stderr.view_of())
+    if sealed.exit_code != 0 {
+        report.fail("library bundle: not sealed at ${sealed.path}, the compiler exited ${sealed.exit_code}")
+        for line in output {
+            report.line(line)
+        }
+        return
+    }
+    let coalesced: str = if sealed.coalesced { "yes" } else { "no" }
+    report.line("library bundle: ${sealed.path}")
+    report.line("bundle time: ${millis_text(sealed.elapsed_ms * 1_000)}, coalesced: $coalesced")
+    for line in output {
+        if line.starts_with("lib-bundle:") { report.line(line) }
+    }
+    if vein_runtime.with_bundle(spec, store.root()).lib_bundle != sealed.path {
+        report.line("warning: builds will not use this bundle: ${unused_reason()}")
+    }
+}
+
+pub fn prime_deps_report(root: str, cwd: str) -> Report needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let report = Report.new()
+    try {
+        seal_into(root, cwd, mut report)?
+    } catch {
+        vein_runtime.StoreError.Io { detail } => report.fail("library bundle: not sealed: store I/O: $detail"),
+        vein_runtime.StoreError.Lock { detail } => report.fail("library bundle: not sealed: store lock: $detail"),
+        vein_runtime.StoreError.Missing { .. } | vein_runtime.StoreError.Corrupt { .. } | vein_runtime.StoreError.BadRecord { .. } => report.fail("library bundle: not sealed: the store is damaged; run vein verify"),
+        vein_runtime.DriverError.CompilerNotFound { detail } => report.fail("library bundle: not sealed: cannot find the blood compiler: $detail"),
+        vein_runtime.DriverError.Execution { detail } => report.fail("library bundle: not sealed: $detail"),
+    }
+    let summary = prime_report(root)
+    for line in summary.lines {
+        report.line(line)
+    }
+    if summary.code != 0 { report.code = summary.code }
+    report
+}
+
 pub fn watch_line(seen: vein_runtime.WatchReport) -> str {
     match seen.outcome {
         .Some(outcome) => "vein watch: cycle ${seen.cycle}: ${outcome.disposition.name()}, exit ${outcome.exit_code}, ${outcome.timings.total_ms} ms",

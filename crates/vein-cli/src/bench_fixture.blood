@@ -6,6 +6,8 @@ pub const EDITED_MODULE: u64 = 17
 
 const FIXTURE_MANIFEST: str = "Package {\n    name: \"fx\"\n    entry: \"fx.main\"\n}\n"
 
+const FIXTURE_WORKSPACE: str = "Workspace {\n    members: [\".\"]\n}\n"
+
 pub fn module_name(index: u64) -> str {
     if index < 10 { "m0$index" } else { "m$index" }
 }
@@ -44,6 +46,7 @@ pub fn write_module(project: str, index: u64, tweak: u64) needs { std.sys.Fs } f
 
 pub fn write_fixture(project: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.join(project, "src"))?
+    std.sys.write_text(std.path.join(project, "workspace.blood"), FIXTURE_WORKSPACE)?
     std.sys.write_text(std.path.join(project, "package.blood"), FIXTURE_MANIFEST)?
     std.sys.write_text(std.path.join(project, "src/main.blood"), main_source())?
     for i in 0..FIXTURE_MODULES {

@@ -43,7 +43,7 @@ priv fn bundle_root(vein_driver: bool, store_root: str) -> str needs { std.sys.E
     }
 }
 
-priv fn with_bundle(spec: ExecutionSpec, store_root: str) -> ExecutionSpec needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+pub fn with_bundle(spec: ExecutionSpec, store_root: str) -> ExecutionSpec needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
     let found = spec_copy(spec)
     found.lib_bundle = bundle_root(spec.vein_driver, store_root)
     found
