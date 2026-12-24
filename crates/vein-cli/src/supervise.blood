@@ -10,20 +10,11 @@ pub enum SuperviseError {
 
 priv fn failed(detail: str) -> SuperviseError { SuperviseError.Failed { detail: detail.clone() } }
 
-pub fn own_executable() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { SuperviseError } {
+pub fn own_executable() -> str needs { std.sys.Process, std.sys.Fs } fails { SuperviseError } {
     try {
-        if std.os.linux() { return std.sys.Fs.resolve("/proc/self/exe")? }
-        let spec = vein_sys.CommandSpec.new("/bin/ps")
-        for arg in ["-o", "comm=", "-p", "${std.sys.Process.pid()}"] {
-            spec.arg(arg)
-        }
-        let out = vein_sys.run_command(spec)?
-        let name = std.text.from_utf8_slice(out.stdout.view_of())?
-        std.sys.Fs.resolve(vein_sys.find_program(name.trim())?)?
+        std.sys.Fs.resolve(std.sys.Process.self_path()?)?
     } catch {
-        std.sys.IoError { .. } | std.Malformed { .. } => fail failed("cannot locate the vein executable"),
-        vein_sys.ProcessError.ProgramNotFound { .. } | vein_sys.ProcessError.BadWorkingDirectory { .. } | vein_sys.ProcessError.BadEnvironment { .. } => fail failed("cannot locate the vein executable"),
-        vein_sys.ProcessError.Spawn { .. } | vein_sys.ProcessError.Io { .. } => fail failed("cannot locate the vein executable"),
+        std.sys.IoError { .. } => fail failed("cannot locate the vein executable"),
     }
 }
 

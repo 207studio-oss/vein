@@ -50,6 +50,21 @@ priv fn version_of(path: str) -> str needs { std.sys.Process, std.sys.Env, std.s
     text.trim().clone()
 }
 
+priv fn stock_reason() -> str needs { std.sys.Env } {
+    if !(std.sys.Env.var("VEIN_BLOOD_BIN") ?? "").is_empty() { return "chosen by VEIN_BLOOD_BIN" }
+    if std.sys.Env.var("VEIN_DRIVER") == .Some("0") { return "VEIN_DRIVER=0 skips vein-blood-driver" }
+    "no vein-blood-driver was found beside the executable or in ~/.local/bin"
+}
+
+priv fn daemon_into(compiler: vein_runtime.Compiler, mut report: Report) needs { std.sys.Env } {
+    report.line(vein_runtime.ExecutionSpec.resolve(compiler).describe())
+    let wanted: str = std.sys.Env.var("VEIN_DAEMON") ?? ""
+    let known: Vec<str> = ["shared", "on", "1", "off", "0"]
+    if !wanted.is_empty() && !known.contains(wanted) {
+        report.line("warning: VEIN_DAEMON=$wanted is ignored; use shared, on, 1, off or 0")
+    }
+}
+
 priv fn compiler_into(mut report: Report) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let compiler_opt = try {
         Option.Some(vein_runtime.Compiler.locate()?)
@@ -61,8 +76,9 @@ priv fn compiler_into(mut report: Report) needs { std.sys.Process, std.sys.Env, 
     }
     let .Some(compiler) = compiler_opt else { return }
     let path: str = compiler.path.clone()
-    let mode: str = if compiler.is_vein_driver() { " (vein-blood-driver)" } else { "" }
+    let mode: str = if compiler.is_vein_driver() { " (vein-blood-driver)" } else { " (${stock_reason()})" }
     report.line("compiler: $path$mode")
+    daemon_into(compiler, mut report)
     try {
         report.line("compiler version: ${version_of(path)?}")
     } catch {

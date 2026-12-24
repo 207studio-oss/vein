@@ -118,17 +118,11 @@ test "vein_cli never renders the serve token" {
         assert shown.starts_with("error: ")
         assert !shown.contains("hunter2")
     }
-    assert !listening_line("/d", "127.0.0.1", 7878, true).contains("hunter2")
-    assert listening_line("/d", "127.0.0.1", 81, true) == "vein: serving /d on http://127.0.0.1:81 (bearer token required)\n"
+    assert !listening_line("/d", "127.0.0.1", 7878, true, true).contains("hunter2")
+    assert listening_line("/d", "127.0.0.1", 81, true, false) == "vein: serving /d on http://127.0.0.1:81 (bearer token required; uploads use the same token)\n"
     assert redact("Bearer hunter2 refused hunter2", "hunter2") == "Bearer *** refused ***"
     assert redact("unchanged", "") == "unchanged"
     assert endpoint_of("http://cache.example:7/p?key=hunter2") == "http://cache.example:7/p"
-}
-
-test "vein_cli prefers the serve flag over VEIN_SERVE_TOKEN" {
-    assert serve_token(.Some("flag"), .Some("env")) == "flag"
-    assert serve_token(.None, .Some("env")) == "env"
-    assert serve_token(.None, .None) == ""
 }
 
 test "vein_cli help warns that the token flag is visible in ps" {

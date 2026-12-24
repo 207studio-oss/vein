@@ -1,0 +1,95 @@
+namespace vein_cli
+
+priv fn check_program(dir: str, name: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let script = std.path.join(dir, "script")
+    std.sys.write_text(script, "#!/bin/sh\necho 'blood 9.9.9'\n")?
+    let program = std.path.join(dir, name)
+    vein_sys.atomic_install_file(script, program, true)?
+    program
+}
+
+priv fn check_clean_env() -> std.sys.EnvPatch {
+    let patch = std.sys.EnvPatch.new()
+    for name in ["BLOOD_DAEMON", "VEIN_DAEMON", "VEIN_DAEMON_SHARED", "VEIN_DRIVER", "VEIN_BLOOD_BIN", "VEIN_REMOTE_URL", "CCC_OVERRIDE_OPTIONS", "AGENT", "COLUMNS"] {
+        patch = patch.unset(name)
+    }
+    patch
+}
+
+priv fn check_doctor_with(dir: str, settings: [(str, str)]) -> Report needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { std.Malformed } {
+    let patch = check_clean_env()
+    for setting in settings {
+        patch = patch.set(setting.0, setting.1)?
+    }
+    provide { std.sys.Env.Overlay(patch) } { run_doctor(std.path.join(dir, "home")) }
+}
+
+test "vein_cli doctor prints the daemon mode and reason and warns about an unknown value" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-doctor-daemon")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let driver = check_program(dir, "vein-blood-driver")?
+        let shared = check_doctor_with(dir, [("VEIN_BLOOD_BIN", driver.clone()), ("VEIN_DAEMON", "shared")])?.text()
+        assert shared.contains("\ndaemon: shared (VEIN_DAEMON=shared)\n")
+        assert !shared.contains("warning: VEIN_DAEMON")
+        let off = check_doctor_with(dir, [("VEIN_BLOOD_BIN", driver.clone()), ("VEIN_DAEMON", "shared"), ("BLOOD_DAEMON", "0")])?.text()
+        assert off.contains("\ndaemon: off (BLOOD_DAEMON=0)\n")
+        let unknown = check_doctor_with(dir, [("VEIN_BLOOD_BIN", driver.clone()), ("VEIN_DAEMON", "sharde")])?
+        assert unknown.code == 0
+        assert unknown.text().contains("\ndaemon: worktree (vein-blood-driver default)\n")
+        assert unknown.text().contains("\nwarning: VEIN_DAEMON=sharde is ignored; use shared, on, 1, off or 0\n")
+        for known in ["shared", "on", "1", "off", "0"] {
+            assert !check_doctor_with(dir, [("VEIN_BLOOD_BIN", driver.clone()), ("VEIN_DAEMON", known.clone())])?.text().contains("warning: VEIN_DAEMON")
+        }
+    }
+}
+
+test "vein_cli doctor says why the compiler is stock blood" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-doctor-stock")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let stock = check_program(dir, "blood")?
+        let found = check_doctor_with(dir, [("HOME", dir.clone()), ("PATH", dir.clone())])?.text()
+        assert found.contains("compiler: $stock (no vein-blood-driver was found beside the executable or in ~/.local/bin)\n")
+        let named = check_doctor_with(dir, [("VEIN_BLOOD_BIN", stock.clone()), ("VEIN_DRIVER", "0")])?.text()
+        assert named.contains("compiler: $stock (chosen by VEIN_BLOOD_BIN)\n")
+        let skipped = check_doctor_with(dir, [("HOME", dir.clone()), ("PATH", dir.clone()), ("VEIN_DRIVER", "0")])?.text()
+        assert skipped.contains("compiler: $stock (VEIN_DRIVER=0 skips vein-blood-driver)\n")
+    }
+}
+
+priv fn check_remote(name: str, token: str) -> bool needs { std.sys.Env } fails { std.Malformed } {
+    let patch = std.sys.EnvPatch.new()
+        .unset("VEIN_REMOTE_ALLOW_INSECURE_HTTP")
+        .unset("VEIN_REMOTE_ALLOW_INSECURE_TOKEN")
+        .set("VEIN_REMOTE_URL", "http://cache.example:7878")?
+        .set("VEIN_REMOTE_TOKEN", token)?
+    if !name.is_empty() { patch = patch.set(name, "1")? }
+    provide { std.sys.Env.Overlay(patch) } {
+        try {
+            vein_runtime.RemoteConfig.from_env()?.is_some()
+        } catch {
+            e => {
+                let _ = dbg(e.render())
+                false
+            },
+        }
+    }
+}
+
+test "vein_cli help names the variables that change behaviour and its claims hold" {
+    provide { std.sys.Host } {
+        for name in ["VEIN_BLOOD_BIN", "VEIN_DRIVER=0", "VEIN_DAEMON", "BLOOD_DAEMON=0", "VEIN_SERVE_TOKEN", "VEIN_SERVE_WRITE_TOKEN", "VEIN_REMOTE_ALLOW_INSECURE_HTTP=1", "VEIN_REMOTE_ALLOW_INSECURE_TOKEN=1", "VEIN_OUTPUT_LOCK_MS", "VEIN_EPHEMERAL"] {
+            assert USAGE.contains(name)
+        }
+        assert USAGE.contains("(default ${vein_runtime.DEFAULT_FLIGHT_TIMEOUT_MS})")
+        assert !USAGE.contains("default: blood on PATH")
+        assert !USAGE.contains("shared resident")
+        assert !check_remote("", "")?
+        assert check_remote("VEIN_REMOTE_ALLOW_INSECURE_HTTP", "")?
+        assert !check_remote("VEIN_REMOTE_ALLOW_INSECURE_HTTP", "secret")?
+        assert check_remote("VEIN_REMOTE_ALLOW_INSECURE_TOKEN", "secret")?
+    }
+}

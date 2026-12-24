@@ -46,3 +46,34 @@ test "vein_cli supervise returns the status of a command that ends by itself" {
         assert supervise(argv.view_of()) { => false }? == 7
     }
 }
+
+const CHECK_AS_VEIN: str = "exec -a vein \"$$@\""
+
+test "vein_cli own_executable is the running program even when another vein is first on PATH" {
+    provide { std.os.Libc, std.sys.Host } {
+        if std.sys.Env.var("VEIN_CLI_SELF_REPORT") is .Some(report) {
+            std.sys.write_text(report, own_executable()?)?
+            return
+        }
+        let t = std.test.TempDir.with_prefix("vein-cli-self")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let other = std.path.join(dir, "vein")
+        std.sys.write_text(std.path.join(dir, "script"), "#!/bin/sh\n")?
+        vein_sys.atomic_install_file(std.path.join(dir, "script"), other, true)?
+        let running = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
+        let report = std.path.join(dir, "report")
+        let spec = vein_sys.CommandSpec.new("/bin/bash")
+        for arg in ["-c", CHECK_AS_VEIN, "bash", running.clone()] {
+            spec.arg(arg)
+        }
+        for arg in std.os.args() {
+            spec.arg(arg)
+        }
+        spec.env("PATH", "$dir:/usr/bin:/bin")
+        spec.env("VEIN_CLI_SELF_REPORT", report)
+        let out = vein_sys.run_command(spec)?
+        assert out.exit_code == 0
+        assert std.sys.Fs.read_text(report)? == running
+    }
+}

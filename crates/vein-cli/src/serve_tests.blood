@@ -1,0 +1,119 @@
+namespace vein_cli
+
+priv fn check_tokens(flag: Option<str>, read: str, write: str) -> ServeTokens needs { std.sys.Env } fails { std.Malformed } {
+    let patch = std.sys.EnvPatch.new()
+        .set("VEIN_SERVE_TOKEN", read)?
+        .set("VEIN_SERVE_WRITE_TOKEN", write)?
+    provide { std.sys.Env.Overlay(patch) } { serve_tokens(flag) }
+}
+
+priv fn check_exchange(method: http.Method, url: str, token: str, body: str) -> u16 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { vein_runtime.RemoteError } {
+    let request = http.ClientRequest.new(method, url)
+    if !body.is_empty() { request = request.with_bytes_body([b for b in std.bytes.of_str(body)]) }
+    request = try {
+        request.with_bearer(token)?
+    } catch {
+        _ => fail vein_runtime.RemoteError.BadToken,
+    }
+    let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { http.DnsLookup, http.ClientFetch(config) } {
+        try {
+            http.Client.execute(request)?.status
+        } catch {
+            e => fail vein_runtime.RemoteError.Unavailable { detail: "$e" },
+        }
+    }
+}
+
+priv fn check_request(method: http.Method, url: str, token: str, body: str) -> u64 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        check_exchange(method, url, token, body)?.to_u64()
+    } catch {
+        e => {
+            let _ = dbg(e.render())
+            0
+        }
+    }
+}
+
+priv fn check_statuses(port: u64) -> Vec<u64> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let at = "http://127.0.0.1:$port/v1/blobs/${vein_core.Digest.hash_bytes(std.bytes.of_str("hello").view_of()).to_hex()}"
+    [
+        check_request(.Put, at, "reader", "hello"),
+        check_request(.Put, at, "writer", "hello"),
+        check_request(.Get, at, "reader", ""),
+        check_request(.Get, at, "writer", ""),
+        check_request(.Get, at, "stranger", ""),
+    ]
+}
+
+priv fn check_session(dir: str, tokens: ServeTokens) -> Vec<u64> needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio, std.tasks.Tasks } {
+    let jobs: std.sync.Channel<ServeJob> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move jobs)
+    let ports: std.sync.Channel<u64> = std.sync.Channel.new(2)
+    defer std.sync.Channel.release(move ports)
+    let exits: std.sync.Channel<u64> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move exits)
+    let _ = jobs.try_send(serve_job_for(Bind { host: "127.0.0.1", port: 0 }, dir, tokens))
+    scope {
+        let running = fork {
+            serve_job(jobs, ports, exits)
+            let _ = ports.try_send(0)
+        }
+        let port: u64 = try { ports.recv()? } catch { std.sync.ChannelClosed { .. } => 0 }
+        let found = check_statuses(port)
+        std.tasks.Task.cancel(move running)
+        found
+    }
+}
+
+test "vein_cli serve takes the flag over VEIN_SERVE_TOKEN and keeps the write token apart" {
+    provide { std.sys.Host } {
+        let flagged = check_tokens(.Some("flag"), "env", "writer")?
+        assert flagged.read == "flag" && flagged.write == "writer"
+        let named = check_tokens(.None, "env", "")?
+        assert named.read == "env" && named.write == ""
+        let none = check_tokens(.None, "", "")?
+        assert none.read == "" && none.write == ""
+    }
+}
+
+test "vein_cli serve refuses an upload with the read token when a write token is set" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("vein-cli-serve-write")?
+        defer std.test.TempDir.close_quiet(move t)
+        let split = check_session(std.path.join(t.path(), "split"), check_tokens(.None, "reader", "writer")?)
+        assert split == [401, 201, 200, 200, 401]
+    }
+}
+
+test "vein_cli serve lets the ordinary token upload and read when it is the only one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("vein-cli-serve-one")?
+        defer std.test.TempDir.close_quiet(move t)
+        let single = check_session(std.path.join(t.path(), "single"), check_tokens(.None, "reader", "")?)
+        assert single == [201, 401, 200, 401, 401]
+    }
+}
+
+test "vein_cli serve names the missing variable when only the write token is set off loopback" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("vein-cli-serve-refused")?
+        defer std.test.TempDir.close_quiet(move t)
+        let tokens = check_tokens(.None, "", "writer-secret")?
+        let dir = std.path.join(t.path(), "served")
+        let (code, said) = provide { std.sys.Stdio.Capture } {
+            let code = run_serve(Bind { host: "0.0.0.0", port: 0 }, dir, tokens)
+            (code, std.sys.Stdio.Capture.stderr_text()?)
+        }
+        assert code == 2
+        assert said.contains("VEIN_SERVE_WRITE_TOKEN only covers uploads; set VEIN_SERVE_TOKEN")
+        assert !said.contains("writer-secret")
+    }
+}
+
+test "vein_cli serve banner says whether uploads need a separate token" {
+    assert listening_line("/d", "127.0.0.1", 1, true, true).contains("uploads need the separate write token")
+    assert listening_line("/d", "127.0.0.1", 1, false, true).contains("reads need no token; uploads need the separate write token")
+    assert listening_line("/d", "127.0.0.1", 1, false, false).contains("(no authentication)")
+}

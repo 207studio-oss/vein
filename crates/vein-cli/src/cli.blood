@@ -22,11 +22,16 @@ commands:
   serve [--bind ADDR] [--dir DIR] [--token TOKEN]
                            run a cache server (default 127.0.0.1:7878,
                            dir $$VEIN_HOME/remote-server, token VEIN_SERVE_TOKEN).
-                           --token is visible in ps; VEIN_SERVE_TOKEN is safer
+                           --token is visible in ps; VEIN_SERVE_TOKEN is safer.
+                           A non-loopback address needs a token. Uploads need
+                           VEIN_SERVE_WRITE_TOKEN when it is set
   toolchain prime          hash the compiler's toolchain now and save the summary,
-                           so that the next build does not have to
+                           so that the next build does not have to. A compile
+                           relinks the standard library's files, so the next
+                           lookup hashes them again: prime last
   daemon <start|stop|status>
-                           manage the shared resident vein-blood-driver daemon
+                           manage the resident compiler daemon of this worktree,
+                           or the shared one when VEIN_DAEMON=shared
   watch [--poll-ms N] -- <blood args...>
                            pre-warm the store after each settled edit. This really
                            runs the build in the workspace: it writes the -o file
@@ -38,18 +43,38 @@ commands:
 
 environment:
   VEIN_HOME                store directory (default ~/.cache/vein)
-  VEIN_BLOOD_BIN           compiler to run (default: blood on PATH)
+  VEIN_BLOOD_BIN           compiler to run. Default: vein-blood-driver beside the
+                           vein executable, then in ~/.local/bin, then blood on
+                           PATH. The working directory is never searched
+  VEIN_DRIVER=0            skip vein-blood-driver in that default
+  VEIN_DAEMON              shared, on or off. Default: one daemon per worktree
+                           with vein-blood-driver, none with stock blood.
+                           shared serves all worktrees, one build at a time
+                           (driver only). BLOOD_DAEMON=0 always wins
   VEIN_LOG=1               one line on stderr: hit or miss, total=, toolchain=,
                            inputs=, admit=, compile=, publish=, hydrate=,
                            snapshot=, overlap= (above 0: hashed beside the
                            compile) and exit=
   VEIN_FORK                0 never, 1 always reuse another worktree's .blood;
                            unset: only after compiles of 1.5 s or more
+  VEIN_EPHEMERAL           set and not 0: a throwaway run; no compiler state is
+                           restored or saved for reuse
+  VEIN_OUTPUT_LOCK_MS      how long to wait for another build of the same output
+                           (default 1800000). If it stays locked, the build fails
+                           without running the compiler
   VEIN_CAP                 default size cap for gc
   VEIN_MEM_LIMIT           memory limit for admitting concurrent compiles
   VEIN_REMOTE_URL          file:///dir or http://host:port remote cache
   VEIN_REMOTE_WRITE=1      also upload to the remote cache
-  VEIN_REMOTE_TOKEN        bearer token for the remote cache
+  VEIN_REMOTE_TOKEN        bearer token for the remote cache; to upload to a
+                           server with a write token, use that one
+  VEIN_REMOTE_ALLOW_INSECURE_HTTP=1
+                           allow a plain http remote that is not on loopback
+  VEIN_REMOTE_ALLOW_INSECURE_TOKEN=1
+                           the same, and also send VEIN_REMOTE_TOKEN over it
+  VEIN_SERVE_TOKEN         token for vein serve
+  VEIN_SERVE_WRITE_TOKEN   separate token for uploads to vein serve; reads accept
+                           either token
 """
 
 pub struct Bind {
@@ -333,7 +358,7 @@ priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, st
         .Gc { cap, dry_run } => gc_report(root, resolve_cap(cap, std.sys.Env.var("VEIN_CAP"))?, dry_run).emit(),
         .Serve { bind, dir, token } => {
             let served: str = dir ?? std.path.join(root, "remote-server")
-            run_serve(bind, served, serve_token(token, std.sys.Env.var("VEIN_SERVE_TOKEN")))
+            run_serve(bind, served, serve_tokens(token))
         }
         .Blood { args } => run_passthrough(args.view_of(), root, "."),
         .Prime => prime_report(root).emit(),

@@ -80,3 +80,65 @@ test "vein_cli bench warns only when the load is above the cpu count" {
     assert !load_exceeds("{ 9.99 2.00 1.00 }", 10)
     assert !load_exceeds("unavailable", 1)
 }
+
+priv fn check_script(dir: str, name: str, body: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let script = std.path.join(dir, "$name.source")
+    std.sys.write_text(script, "#!/bin/sh\n$body")?
+    let program = std.path.join(dir, name)
+    vein_sys.atomic_install_file(script, program, true)?
+    program
+}
+
+priv fn check_bench(dir: str, refusals: u64) -> Bench needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for project in ["primary", "second", "plain"] {
+        std.sys.Fs.make_dir_all(std.path.join(dir, project))?
+    }
+    let compiler = check_script(dir, "compiler", "echo plain >> '$dir/order'\necho same > app\n")?
+    let vein = check_script(dir, "fake-vein", "if [ \"$$1\" = toolchain ]; then\n  echo prime >> '$dir/order'\n  [ \"$$(grep -c prime '$dir/order')\" -gt $refusals ] && exit 0\n  echo 'not saved: too recent'\n  exit 1\nfi\necho vein >> '$dir/order'\necho same > app\nif [ \"$${PWD##*/}\" = second ]; then found=remote-hit; else found=miss; fi\necho \"vein: $$found total=1ms overlap=0ms exit=0\" >&2\n")?
+    Bench { base: dir.clone(), compiler, vein }
+}
+
+priv fn check_order(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let order: str = std.sys.Fs.read_text(std.path.join(dir, "order"))?.trim().replace("\n", " ")
+    std.sys.Fs.remove(std.path.join(dir, "order"))?
+    order
+}
+
+test "vein_cli bench primes after the plain build and right before each timed primed sample" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-bench-order")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let bench = check_bench(dir, 0)?
+        let problems: Vec<str> = []
+        let expected = [b for b in std.bytes.of_str("same\n")]
+        let timed = Paired { vein: [], plain: [] }
+        for round in 0..2 {
+            let wanted: str = if vein_goes_first(round) { "prime vein plain" } else { "plain prime vein" }
+            primed_sample(bench, round, mut timed, mut problems)?
+            assert check_order(dir)? == wanted
+            pull_sample(bench, "f. primed", "file:///unused", true, round, mut timed, expected.view_of(), mut problems)?
+            assert check_order(dir)? == wanted
+        }
+        assert problems.is_empty()
+    }
+}
+
+test "vein_cli bench retries a prime that did not save and gives up after a bounded wait" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-bench-retry")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        prime(check_bench(dir, 2)?, std.path.join(dir, "home"))?
+        assert check_order(dir)? == "prime prime prime"
+        let gave_up = try {
+            prime_within(check_bench(dir, 1_000_000)?, std.path.join(dir, "home"), 500_000_000)?
+            ""
+        } catch {
+            BenchError.Setup { detail } => detail.clone(),
+            std.sys.IoError { kind, path } => "${std.sys.IoKind.message(kind)}: $path",
+        }
+        assert gave_up.contains("not saved: too recent")
+        assert check_order(dir)?.starts_with("prime prime")
+    }
+}
