@@ -39,7 +39,7 @@ priv struct Walk {
     marks: Vec<str>
 }
 
-priv fn is_manifest_name(name: str) -> bool { name == "package.blood" || name == "workspace.blood" }
+priv fn is_manifest_name(name: str) -> bool { vein_core.FileRole.of_leaf(name) == .Manifest }
 
 priv fn mark_line(rel: str, mark: FileMark) -> str {
     "$rel|${mark.mode}|${mark_key(mark)}"

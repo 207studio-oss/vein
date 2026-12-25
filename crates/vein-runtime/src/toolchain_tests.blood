@@ -24,7 +24,15 @@ priv fn check_found(exe_dir: Option<str>, overrides: Vec<(str, str)>) -> str nee
     for (name, value) in overrides {
         patch = patch.set(name, value)?
     }
-    provide { std.sys.Env.Overlay(patch) } { compiler_in(exe_dir)?.path.clone() }
+    provide { std.sys.Env.Overlay(patch) } { compiler_in(exe_dir)?.compiler.path.clone() }
+}
+
+priv fn check_origin(exe_dir: Option<str>, overrides: Vec<(str, str)>) -> CompilerOrigin needs { std.sys.Env, std.sys.Fs } fails { DriverError, std.Malformed } {
+    let patch = std.sys.EnvPatch.new()
+    for (name, value) in overrides {
+        patch = patch.set(name, value)?
+    }
+    provide { std.sys.Env.Overlay(patch) } { compiler_in(exe_dir)?.origin }
 }
 
 priv fn check_discovery(root: str) needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, DriverError, std.Malformed, CheckFailed } {
@@ -68,6 +76,10 @@ priv fn check_discovery(root: str) needs { std.os.Libc, std.sys.Fs, std.sys.Env,
         let installed: Vec<(str, str)> = [("PATH", search.clone()), ("HOME", std.path.join(root, "home"))]
         check_that(check_found(.None, installed.clone())? == local, "the driver under an absolute HOME")?
         check_that(check_found(exe, installed)? == beside, "beside the executable comes first")?
+        check_that(check_origin(exe, [("PATH", search.clone())])? == .Installed, "installed origin")?
+        check_that(check_origin(exe, [("PATH", search.clone()), ("VEIN_DRIVER", "0")])? == .PathDriverDisabled, "disabled origin")?
+        check_that(check_origin(exe, [("PATH", search.clone()), ("VEIN_BLOOD_BIN", named.clone())])? == .Named, "named origin")?
+        check_that(check_origin(.None, [("PATH", search.clone()), ("HOME", "")])? == .PathNoDriver, "driverless origin")?
     }
     check_that(!path_exists(ran), "a program in the working directory ran")?
 }

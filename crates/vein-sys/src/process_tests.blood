@@ -15,6 +15,20 @@ priv fn check_text(bytes: Vec<u8>) -> str fails { std.Malformed } {
     std.text.from_utf8_slice(bytes.view_of())?
 }
 
+priv fn check_alive(pid: u32) -> bool needs { std.sys.Process } {
+    try {
+        std.sys.Process.kill(pid.to_u64(), 0)?
+        true
+    } catch {
+        std.os.Errno { code } => code == std.os.EPERM,
+    }
+}
+
+priv fn check_tool(path: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    atomic_write(path, std.bytes.of_str("#!/bin/sh\nprintf mine").view_of())?
+    set_file_executable(path, true)?
+}
+
 priv fn check_refusal(spec: CommandSpec) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     try {
         let _ = run_command(spec)?
@@ -126,9 +140,7 @@ test "vein_sys find_program resolves through PATH and the child PATH override is
 
         let t = std.test.TempDir.with_prefix("vein-sys-path")?
         defer std.test.TempDir.close_quiet(move t)
-        let script = std.path.join(t.path(), "script")
-        atomic_write(script, std.bytes.of_str("#!/bin/sh\nprintf mine").view_of())?
-        atomic_install_file(script, std.path.join(t.path(), "vein-sys-private-tool"), true)?
+        check_tool(std.path.join(t.path(), "vein-sys-private-tool"))?
         let spec = CommandSpec.new("vein-sys-private-tool")
         spec.env("PATH", t.path())
         assert check_text(check_run(spec)?.stdout.clone())? == "mine"
@@ -136,17 +148,6 @@ test "vein_sys find_program resolves through PATH and the child PATH override is
         let relative = CommandSpec.new("./vein-sys-private-tool")
         relative.cwd = t.path().clone()
         assert check_text(check_run(relative)?.stdout.clone())? == "mine"
-    }
-}
-
-test "vein_sys pid_alive tracks a real process" {
-    provide { std.sys.Host } {
-        assert pid_alive(std.sys.Process.pid())
-        let finished = check_run(check_shell("printf %s $$$$"))?
-        let pid = parse_u64(check_text(finished.stdout)?) ?? 0
-        assert pid > 0
-        assert !pid_alive(pid.to_u32())
-        assert !pid_alive(0)
     }
 }
 
@@ -225,6 +226,125 @@ test "vein_sys program lookup keeps the decodable directories of a non-UTF-8 PAT
     }
 }
 
+const CHECK_PATH_PROBE: str = "VEIN_SYS_PATH_PROBE"
+const CHECK_CWD_TOOL: str = "vein-sys-cwd-tool"
+
+priv fn check_cwd_lookup() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let inherited = try {
+        find_program(CHECK_CWD_TOOL)?
+    } catch {
+        _ => "missing",
+    }
+    let report = "<$inherited"
+    for value in ["", ":", ".", "bin"] {
+        let spec = CommandSpec.new(CHECK_CWD_TOOL)
+        spec.env("PATH", value)
+        report.push("|${check_refusal(spec)}")
+    }
+    report.push(">")
+    report
+}
+
+test "vein_sys program lookup never finds a program in the working directory" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var(CHECK_PATH_PROBE) is .Some(_) {
+            std.sys.Stdio.write_out(std.bytes.of_str(check_cwd_lookup()).view_of())?
+        } else {
+            let t = std.test.TempDir.with_prefix("vein-sys-cwd-path")?
+            defer std.test.TempDir.close_quiet(move t)
+            check_tool(std.path.join(t.path(), CHECK_CWD_TOOL))?
+            check_tool(std.path.join(t.path(), "bin/$CHECK_CWD_TOOL"))?
+            let exe = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
+            let missing = "missing $CHECK_CWD_TOOL"
+            let expected = "<missing|$missing|$missing|$missing|$missing>"
+            for value in [Option<str>.None, .Some(""), .Some(":"), .Some("."), .Some("bin"), .Some("/no/such:")] {
+                let spec = CommandSpec.new(exe)
+                spec.args = std.os.args()
+                spec.cwd = t.path().clone()
+                spec.env(CHECK_PATH_PROBE, "1")
+                match value {
+                    .Some(path) => spec.env("PATH", path),
+                    .None => spec.unset_env("PATH"),
+                }
+                let out = check_run(spec)?
+                assert out.exit_code == 0
+                assert check_text(out.stdout)?.contains(expected)
+            }
+        }
+    }
+}
+
+priv fn check_raw_env() -> std.sys.EnvMap fails { std.Malformed } {
+    let path = check_env_word("/no/such/", .Some(255))
+    path.push_str(":/bin")
+    std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), [
+        std.sys.EnvEntryBytes { key: check_env_word("PATH", .None), value: path },
+        std.sys.EnvEntryBytes { key: check_env_word("VEIN_SYS_RAW", .None), value: check_env_word("v", .Some(255)) },
+        check_entry("BLOOD_PROFILE_STATS_FD", "9"),
+        check_entry("BLOOD_PROFILE_ALLOC_SITES", "1"),
+        check_entry("BLOOD_PROFILE_STATS_PPID", "2"),
+        check_entry("VEIN_SYS_DROPPED", "dropped"),
+        check_entry("VEIN_SYS_REPLACED", "old"),
+    ])?
+}
+
+priv fn check_child_bytes(move env: std.sys.EnvMap, out: str) -> Vec<u8> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let command = std.sys.RawCommand { argv: [check_env_word("/usr/bin/env", .None)], cwd: "", env: .Some(move env) }
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: std.sys.Stream.File { path: out.clone() },
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    let _ = std.sys.run_raw_inherit(command, options)?
+    std.sys.Fs.read(out)?
+}
+
+test "vein_sys raw environment hands the child undecodable bytes with overrides and removals applied" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-raw-env")?
+        defer std.test.TempDir.close_quiet(move t)
+        let map = check_raw_env()?
+        let built = provide { std.sys.Env.Fixed(move map) } {
+            let spec = CommandSpec.new("/usr/bin/env")
+            spec.env("VEIN_SYS_REPLACED", "new")
+            spec.env("VEIN_SYS_SET", "first")
+            spec.env("VEIN_SYS_SET", "last")
+            spec.unset_env("VEIN_SYS_DROPPED")
+            raw_child_environment(spec)?
+        }
+        let expected = std.bytes.Bytes.new()
+        expected.push_str("PATH=/no/such/")
+        expected.push_byte(255)
+        expected.push_str(":/bin\nVEIN_SYS_RAW=v")
+        expected.push_byte(255)
+        expected.push_str("\nVEIN_SYS_REPLACED=new\nVEIN_SYS_SET=last\n")
+        let seen = check_child_bytes(move built, std.path.join(t.path(), "env"))?
+        assert std.bytes.eq(seen.view_of(), expected.view_of())
+    }
+}
+
+priv fn check_non_utf8_name(move entries: Vec<std.sys.EnvEntryBytes>) -> Option<str> fails { std.Malformed } {
+    let map = std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), move entries)?
+    provide { std.sys.Env.Fixed(move map) } { non_utf8_env_name() }
+}
+
+test "vein_sys names the first undecodable inherited entry outside the profiler channels" {
+    assert check_non_utf8_name([check_entry("A", "a")])? == .None
+    assert check_non_utf8_name([
+        std.sys.EnvEntryBytes { key: check_env_word("BLOOD_PROFILE_STATS_FD", .None), value: check_env_word("9", .Some(255)) },
+    ])? == .None
+    assert check_non_utf8_name([
+        check_entry("A", "a"),
+        std.sys.EnvEntryBytes { key: check_env_word("VALUE", .None), value: check_env_word("v", .Some(255)) },
+        std.sys.EnvEntryBytes { key: check_env_word("LATER", .Some(254)), value: check_env_word("n", .None) },
+    ])? == .Some("VALUE")
+    assert check_non_utf8_name([
+        std.sys.EnvEntryBytes { key: check_env_word("KEY", .Some(254)), value: check_env_word("n", .None) },
+    ])? == .Some("KEY\u{fffd}")
+}
+
 const CHECK_WAIT_FOR: str = "wait_for() { n=0; while [ ! -e \"$$1\" ]; do n=$$((n+1)); [ $$n -gt 500 ] && exit 9; sleep 0.02; done; }; "
 
 priv fn check_in(dir: str, script: str) -> CommandSpec {
@@ -260,7 +380,7 @@ test "vein_sys start_command returns while the child is still running" {
         let t = std.test.TempDir.with_prefix("vein-sys-split")?
         defer std.test.TempDir.close_quiet(move t)
         let running = check_start(check_in(t.path(), "wait_for go; cat go"))?
-        let alive = pid_alive(RunningCommand.pid(running))
+        let alive = check_alive(RunningCommand.pid(running))
         let released = try atomic_write(std.path.join(t.path(), "go"), std.bytes.of_str("released").view_of())
         assert alive
         assert released.is_ok()
@@ -316,10 +436,9 @@ test "vein_sys a failed spawn or output read leaves no scratch directory and no 
         defer std.test.TempDir.close_quiet(move t)
         let scratch = std.path.join(t.path(), "scratch")
         std.sys.Fs.make_dir_all(scratch)?
-        let source = std.path.join(t.path(), "source")
         let broken = std.path.join(t.path(), "broken")
-        atomic_write(source, std.bytes.of_str("#!/no/such/interpreter\n").view_of())?
-        atomic_install_file(source, broken, true)?
+        atomic_write(broken, std.bytes.of_str("#!/no/such/interpreter\n").view_of())?
+        set_file_executable(broken, true)?
         let map = check_scratch_env(scratch)?
         provide { std.sys.Env.Fixed(move map) } {
             assert check_refusal(CommandSpec.new(broken)) == "spawn"
@@ -407,7 +526,7 @@ priv fn check_recorded_pid(record: str) -> u32 needs { std.sys.Fs, std.sys.Clock
 
 priv fn check_gone(pid: u32) -> bool needs { std.sys.Process, std.sys.Clock } {
     for _ in 0..500 {
-        if !pid_alive(pid) {
+        if !check_alive(pid) {
             return true
         }
         std.sys.Clock.sleep(std.time.millis(10))
@@ -428,7 +547,7 @@ test "vein_sys send_signal to a group kills the child and its grandchild" {
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
         let leader = std.sys.IoChild.pid(child)
         let grandchild = check_recorded_pid(record)
-        let alive = grandchild > 1 && pid_alive(grandchild)
+        let alive = grandchild > 1 && check_alive(grandchild)
         let sent = check_signal(.Group(leader), std.sys.SIGKILL)
         if sent is .Some(_) {
             std.sys.IoChild.abort(move child)

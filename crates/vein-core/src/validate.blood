@@ -163,20 +163,10 @@ pub fn SessionForkCandidate.from_session(s: Session) -> SessionForkCandidate {
 
 pub const MIN_FORK_SOURCE_MATCHES: u64 = 2
 
-priv fn is_project_metadata(path: RPath) -> bool {
-    let rel = path.rel()
-    let start: u64 = 0
-    for i in 0..rel.len() {
-        if rel.byte(i) == '/' || rel.byte(i) == '\\' { start = i + 1 }
-    }
-    let leaf = rel[start..rel.len()]
-    leaf == "package.blood" || leaf == "workspace.blood" || leaf == "package.lock"
-}
-
 priv fn count_source_matches(current: Set<SourceFile>, files: Vec<SourceFile>) -> u64 {
     let seen: Set<RPath> = Set.new()
     for file in files {
-        if current.contains(file.clone()) && !is_project_metadata(file.path) {
+        if current.contains(file.clone()) && FileRole.of_leaf(file.path.leaf()) == .BloodSource {
             seen.insert(file.path.clone())
         }
     }

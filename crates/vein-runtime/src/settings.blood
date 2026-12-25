@@ -1,0 +1,48 @@
+namespace vein_runtime
+
+priv const MEM_LIMIT_VARIABLE: str = "VEIN_MEM_LIMIT"
+priv const OUTPUT_LOCK_VARIABLE: str = "VEIN_OUTPUT_LOCK_MS"
+
+@derive(Copy)
+pub struct RunSettings {
+    pub mem_limit_bytes: Option<u64>
+    pub output_lock_ms: u64
+}
+
+priv fn invalid_setting(name: str, expected: str) -> DriverError {
+    DriverError.Configuration { variable: name.clone(), detail: "expected $expected" }
+}
+
+priv fn setting_text(name: str) -> Option<str> needs { std.sys.Env } fails { DriverError } {
+    let .Some(raw) = std.sys.Env.var_bytes(name) else { return .None }
+    if raw.view_of().is_empty() { return .None }
+    try {
+        .Some(std.text.from_utf8_slice(raw.view_of())?.clone())
+    } catch {
+        std.Malformed { .. } => fail invalid_setting(name, "UTF-8 text"),
+    }
+}
+
+priv fn memory_limit() -> Option<u64> needs { std.sys.Env } fails { DriverError } {
+    let .Some(text) = setting_text(MEM_LIMIT_VARIABLE)? else { return .None }
+    try {
+        .Some(vein_core.parse_byte_size(text)?)
+    } catch {
+        vein_core.SizeError.Empty | vein_core.SizeError.Negative | vein_core.SizeError.InvalidNumber => fail invalid_setting(MEM_LIMIT_VARIABLE, "a byte size such as 8GiB"),
+        vein_core.SizeError.UnknownSuffix(_) | vein_core.SizeError.Overflow => fail invalid_setting(MEM_LIMIT_VARIABLE, "a byte size such as 8GiB"),
+    }
+}
+
+priv fn output_lock_ms() -> u64 needs { std.sys.Env } fails { DriverError } {
+    let .Some(text) = setting_text(OUTPUT_LOCK_VARIABLE)? else { return DEFAULT_FLIGHT_TIMEOUT_MS }
+    try {
+        std.num.parse_u64(text)?
+    } catch {
+        std.Malformed { .. } => fail invalid_setting(OUTPUT_LOCK_VARIABLE, "milliseconds"),
+        std.Overflow { .. } => fail invalid_setting(OUTPUT_LOCK_VARIABLE, "milliseconds"),
+    }
+}
+
+pub fn RunSettings.from_env() -> RunSettings needs { std.sys.Env } fails { DriverError } {
+    RunSettings { mem_limit_bytes: memory_limit()?, output_lock_ms: output_lock_ms()? }
+}

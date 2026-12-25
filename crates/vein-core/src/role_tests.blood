@@ -1,0 +1,31 @@
+namespace vein_core
+
+test "every leaf name has one file role" {
+    let cases: Vec<(str, FileRole)> = [
+        ("main.blood", .BloodSource),
+        ("package_tests.blood", .BloodSource),
+        ("my-package.blood", .BloodSource),
+        ("package.blood", .Manifest),
+        ("workspace.blood", .Manifest),
+        ("package.lock", .Lockfile),
+        ("blood-lint.json", .LintConfig),
+        ("other.lock", .Other),
+        ("lint.json", .Other),
+        ("tiny.h", .Other),
+        ("main.blood.bak", .Other),
+        ("blood", .Other),
+        ("", .Other),
+    ]
+    for (leaf, role) in cases {
+        assert FileRole.of_leaf(leaf) == role
+    }
+}
+
+test "the probed project files are exactly the manifests, lockfile and lint config" {
+    let roles = [FileRole.of_leaf(name) for name in PROJECT_FILE_NAMES]
+    assert roles.len() == 4
+    assert roles[0] == .LintConfig
+    assert roles[1] == .Manifest
+    assert roles[2] == .Manifest
+    assert roles[3] == .Lockfile
+}

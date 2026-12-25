@@ -186,48 +186,48 @@ priv fn source(rel: str, content: str) -> SourceFile fails { RPathError } {
 
 test "fork base takes the most matching candidate of the same unit" {
     let unit = UnitId { digest: digest_of("u") }
-    let current: Vec<SourceFile> = [source("a", "1")?, source("b", "2")?, source("c", "3")?, source("d", "4")?]
+    let current: Vec<SourceFile> = [source("a.blood", "1")?, source("b.blood", "2")?, source("c.blood", "3")?, source("d.blood", "4")?]
     let candidates: Vec<SessionForkCandidate> = [
-        candidate("one", "u", [source("a", "1")?, source("b", "2")?]),
-        candidate("two", "u", [source("a", "1")?, source("b", "2")?, source("c", "3")?]),
-        candidate("foreign", "other", [source("a", "1")?, source("b", "2")?, source("c", "3")?, source("d", "4")?]),
+        candidate("one", "u", [source("a.blood", "1")?, source("b.blood", "2")?]),
+        candidate("two", "u", [source("a.blood", "1")?, source("b.blood", "2")?, source("c.blood", "3")?]),
+        candidate("foreign", "other", [source("a.blood", "1")?, source("b.blood", "2")?, source("c.blood", "3")?, source("d.blood", "4")?]),
     ]
     assert select_fork_base(unit, current, candidates) == .Some(SessionId { digest: digest_of("two") })
 }
 
 test "fork base ties go to the smallest id in any candidate order" {
     let unit = UnitId { digest: digest_of("u") }
-    let current: Vec<SourceFile> = [source("a", "1")?, source("b", "2")?]
+    let current: Vec<SourceFile> = [source("a.blood", "1")?, source("b.blood", "2")?]
     let x = SessionId { digest: digest_of("x") }
     let y = SessionId { digest: digest_of("y") }
     let smallest = if x < y { x } else { y }
-    let forward: Vec<SessionForkCandidate> = [candidate("x", "u", [source("a", "1")?, source("b", "2")?]), candidate("y", "u", [source("a", "1")?, source("b", "2")?])]
-    let backward: Vec<SessionForkCandidate> = [candidate("y", "u", [source("a", "1")?, source("b", "2")?]), candidate("x", "u", [source("a", "1")?, source("b", "2")?])]
+    let forward: Vec<SessionForkCandidate> = [candidate("x", "u", [source("a.blood", "1")?, source("b.blood", "2")?]), candidate("y", "u", [source("a.blood", "1")?, source("b.blood", "2")?])]
+    let backward: Vec<SessionForkCandidate> = [candidate("y", "u", [source("a.blood", "1")?, source("b.blood", "2")?]), candidate("x", "u", [source("a.blood", "1")?, source("b.blood", "2")?])]
     assert select_fork_base(unit, current, forward) == .Some(smallest)
     assert select_fork_base(unit, current, backward) == .Some(smallest)
 }
 
 test "duplicate entries in a candidate do not inflate its score" {
     let unit = UnitId { digest: digest_of("u") }
-    let current: Vec<SourceFile> = [source("a", "1")?, source("b", "2")?]
+    let current: Vec<SourceFile> = [source("a.blood", "1")?, source("b.blood", "2")?]
     let candidates: Vec<SessionForkCandidate> = [
-        candidate("padded", "u", [source("a", "1")?, source("a", "1")?, source("a", "1")?]),
-        candidate("honest", "u", [source("a", "1")?, source("b", "2")?]),
+        candidate("padded", "u", [source("a.blood", "1")?, source("a.blood", "1")?, source("a.blood", "1")?]),
+        candidate("honest", "u", [source("a.blood", "1")?, source("b.blood", "2")?]),
     ]
     assert select_fork_base(unit, current, candidates) == .Some(SessionId { digest: digest_of("honest") })
 }
 
 test "no matching path and digest means no fork base" {
     let unit = UnitId { digest: digest_of("u") }
-    let current: Vec<SourceFile> = [source("a", "1")?, source("b", "2")?]
-    let stale: Vec<SessionForkCandidate> = [candidate("s", "u", [source("a", "2")?, source("b", "1")?])]
+    let current: Vec<SourceFile> = [source("a.blood", "1")?, source("b.blood", "2")?]
+    let stale: Vec<SessionForkCandidate> = [candidate("s", "u", [source("a.blood", "2")?, source("b.blood", "1")?])]
     let none: Vec<SessionForkCandidate> = []
     assert select_fork_base(unit, current, stale) is .None
     assert select_fork_base(unit, current, none) is .None
 }
 
 priv fn metadata() -> Vec<SourceFile> fails { RPathError } {
-    [source("package.blood", "p")?, source("sub/workspace.blood", "w")?, source("sub/package.lock", "l")?]
+    [source("package.blood", "p")?, source("sub/workspace.blood", "w")?, source("sub/package.lock", "l")?, source("blood-lint.json", "j")?]
 }
 
 priv fn with_metadata(move sources: Vec<SourceFile>) -> Vec<SourceFile> fails { RPathError } {
@@ -253,29 +253,39 @@ test "metadata plus one identical main.blood does not fork" {
     assert select_fork_base(unit, current, candidates) is .None
 }
 
+test "a matching lint config is not fork evidence beside one Blood source" {
+    let unit = UnitId { digest: digest_of("u") }
+    let one: Vec<SourceFile> = [source("blood-lint.json", "j")?, source("main.blood", "m")?]
+    let donor: Vec<SessionForkCandidate> = [candidate("d", "u", [source("blood-lint.json", "j")?, source("main.blood", "m")?])]
+    assert select_fork_base(unit, one, donor) is .None
+    let two: Vec<SourceFile> = [source("main.blood", "m")?, source("src/util.blood", "v")?]
+    let honest: Vec<SessionForkCandidate> = [candidate("d", "u", [source("main.blood", "m")?, source("src/util.blood", "v")?])]
+    assert select_fork_base(unit, two, honest) == .Some(SessionId { digest: digest_of("d") })
+}
+
 test "the second matching source is what selects a donor" {
     assert MIN_FORK_SOURCE_MATCHES == 2
     let unit = UnitId { digest: digest_of("u") }
-    let current: Vec<SourceFile> = [source("a", "1")?, source("b", "2")?]
-    let short: Vec<SessionForkCandidate> = [candidate("d", "u", [source("a", "1")?])]
-    let enough: Vec<SessionForkCandidate> = [candidate("d", "u", [source("a", "1")?, source("b", "2")?])]
+    let current: Vec<SourceFile> = [source("a.blood", "1")?, source("b.blood", "2")?]
+    let short: Vec<SessionForkCandidate> = [candidate("d", "u", [source("a.blood", "1")?])]
+    let enough: Vec<SessionForkCandidate> = [candidate("d", "u", [source("a.blood", "1")?, source("b.blood", "2")?])]
     assert select_fork_base(unit, current, short) is .None
     assert select_fork_base(unit, current, enough) == .Some(SessionId { digest: digest_of("d") })
 }
 
 test "one file listed twice by a candidate does not reach the threshold" {
     let unit = UnitId { digest: digest_of("u") }
-    let current: Vec<SourceFile> = [source("a", "1")?, source("b", "2")?]
-    let candidates: Vec<SessionForkCandidate> = [candidate("d", "u", [source("a", "1")?, source("a", "1")?])]
+    let current: Vec<SourceFile> = [source("a.blood", "1")?, source("b.blood", "2")?]
+    let candidates: Vec<SessionForkCandidate> = [candidate("d", "u", [source("a.blood", "1")?, source("a.blood", "1")?])]
     assert select_fork_base(unit, current, candidates) is .None
 }
 
 test "fork ranking ignores metadata matches" {
     let unit = UnitId { digest: digest_of("u") }
-    let current = with_metadata([source("a", "1")?, source("b", "2")?, source("c", "3")?])?
+    let current = with_metadata([source("a.blood", "1")?, source("b.blood", "2")?, source("c.blood", "3")?])?
     let candidates: Vec<SessionForkCandidate> = [
-        candidate("padded", "u", with_metadata([source("a", "1")?, source("b", "2")?])?),
-        candidate("sources", "u", [source("a", "1")?, source("b", "2")?, source("c", "3")?]),
+        candidate("padded", "u", with_metadata([source("a.blood", "1")?, source("b.blood", "2")?])?),
+        candidate("sources", "u", [source("a.blood", "1")?, source("b.blood", "2")?, source("c.blood", "3")?]),
     ]
     assert select_fork_base(unit, current, candidates) == .Some(SessionId { digest: digest_of("sources") })
 }

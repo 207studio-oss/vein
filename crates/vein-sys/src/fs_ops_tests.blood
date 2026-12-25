@@ -12,6 +12,10 @@ priv fn check_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.I
     [entry.path.clone() for entry in walk_files(dir)?]
 }
 
+priv fn check_set_mtime(path: str, secs: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.set_times(path, .Omit, .At(std.time.Timestamp { ns: secs * 1_000_000_000 }))?
+}
+
 priv fn check_overwrite_in_place(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadWrite)?
     defer std.sys.close_quiet(move fd)
@@ -50,49 +54,6 @@ test "vein_sys atomic_write leaves no staging file when publishing fails" {
     }
 }
 
-test "vein_sys atomic_install_file publishes an independent copy with the requested mode" {
-    provide { std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("vein-sys-install")?
-        defer std.test.TempDir.close_quiet(move t)
-        let src = std.path.join(t.path(), "src.bin")
-        let dst = std.path.join(t.path(), "out/dst.bin")
-        atomic_write(src, std.bytes.of_str("payload").view_of())?
-        atomic_write(dst, std.bytes.of_str("stale").view_of())?
-        let old_inode = check_stat(dst)?.inode
-        atomic_install_file(src, dst, true)?
-        assert check_bytes(dst)? == "payload"
-        assert check_stat(dst)?.mode & 511 == 493
-        assert check_stat(dst)?.inode != old_inode
-        assert check_stat(dst)?.inode != check_stat(src)?.inode
-        check_overwrite_in_place(dst, "DST")?
-        assert check_bytes(src)? == "payload"
-        check_overwrite_in_place(src, "SRC")?
-        assert check_bytes(dst)? == "DSTload"
-        atomic_install_file(src, dst, false)?
-        assert check_stat(dst)?.mode & 511 == 420
-        assert check_bytes(dst)? == "SRCload"
-        assert check_names(std.path.join(t.path(), "out"))?.len() == 1
-    }
-}
-
-test "vein_sys atomic_install_file keeps the old destination when the source is missing" {
-    provide { std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("vein-sys-install-fail")?
-        defer std.test.TempDir.close_quiet(move t)
-        let dst = std.path.join(t.path(), "dst")
-        atomic_write(dst, std.bytes.of_str("old").view_of())?
-        let refused = try {
-            atomic_install_file(std.path.join(t.path(), "absent"), dst, false)?
-            false
-        } catch {
-            std.sys.IoError { .. } => true,
-        }
-        assert refused
-        assert check_bytes(dst)? == "old"
-        assert check_names(t.path())?.len() == 1
-    }
-}
-
 test "vein_sys file_stamp is absent for missing files and changes on a same-size edit with restored mtime" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-sys-stamp")?
@@ -100,13 +61,13 @@ test "vein_sys file_stamp is absent for missing files and changes on a same-size
         let path = std.path.join(t.path(), "f")
         assert file_stamp(path)? is .None
         atomic_write(path, std.bytes.of_str("aaaa").view_of())?
-        set_mtime(path, 1_000_000)?
+        check_set_mtime(path, 1_000_000)?
         let .Some(first) = file_stamp(path)? else { fail std.sys.io(.NotFound, path) }
         assert first.size == 4 && first.mtime_secs == 1_000_000 && first.mtime_nanos == 0
         assert file_stamp(path)? == Option.Some(first)
         std.sys.Clock.sleep(std.time.millis(20))
         check_overwrite_in_place(path, "bbbb")?
-        set_mtime(path, 1_000_000)?
+        check_set_mtime(path, 1_000_000)?
         let .Some(second) = file_stamp(path)? else { fail std.sys.io(.NotFound, path) }
         assert second.size == first.size && second.mtime_secs == first.mtime_secs
         assert second.ino == first.ino && second.dev == first.dev
@@ -120,7 +81,7 @@ test "vein_sys touch moves mtime to the present and now_unix agrees" {
         defer std.test.TempDir.close_quiet(move t)
         let path = std.path.join(t.path(), "f")
         atomic_write(path, std.bytes.of_str("x").view_of())?
-        set_mtime(path, 1_000)?
+        check_set_mtime(path, 1_000)?
         let before = now_unix()
         touch(path)?
         let .Some(stamp) = file_stamp(path)? else { fail std.sys.io(.NotFound, path) }
@@ -130,7 +91,7 @@ test "vein_sys touch moves mtime to the present and now_unix agrees" {
     }
 }
 
-test "vein_sys walk and usage never follow symlinks" {
+test "vein_sys walk never follows symlinks" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-sys-walk")?
         defer std.test.TempDir.close_quiet(move t)
@@ -147,7 +108,6 @@ test "vein_sys walk and usage never follow symlinks" {
         assert entries[0].kind is .Dir
         assert entries[2].kind is .File
         assert entries[3].kind is .Symlink
-        assert dir_usage_bytes(tree)? == 8
     }
 }
 
@@ -171,7 +131,8 @@ test "vein_sys is_executable_file and unique_staging_path" {
         let plain = std.path.join(t.path(), "plain")
         let tool = std.path.join(t.path(), "tool")
         atomic_write(plain, std.bytes.of_str("x").view_of())?
-        atomic_install_file(plain, tool, true)?
+        atomic_write(tool, std.bytes.of_str("x").view_of())?
+        set_file_executable(tool, true)?
         assert is_executable_file(tool)?
         assert !is_executable_file(plain)?
         assert !is_executable_file(t.path())?

@@ -107,10 +107,6 @@ pub fn ExecutionSpec.describe(spec: ExecutionSpec) -> str {
     "daemon: ${spec.mode.name()} (${spec.reason})"
 }
 
-priv fn idle_execution() -> ExecutionSpec {
-    ExecutionSpec { compiler: Compiler { path: "" }, vein_driver: false, mode: .Off, reason: "" }
-}
-
 priv fn spec_copy(spec: ExecutionSpec) -> ExecutionSpec {
     ExecutionSpec { compiler: Compiler { path: spec.compiler.path.clone() }, vein_driver: spec.vein_driver, mode: spec.mode, reason: spec.reason.clone(), lib_bundle: spec.lib_bundle.clone(), lib_state: spec.lib_state.clone() }
 }

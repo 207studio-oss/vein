@@ -1,0 +1,25 @@
+namespace vein_core
+
+pub const PACKAGE_MANIFEST_NAME: str = "package.blood"
+pub const WORKSPACE_MANIFEST_NAME: str = "workspace.blood"
+pub const LOCKFILE_NAME: str = "package.lock"
+pub const LINT_CONFIG_NAME: str = "blood-lint.json"
+
+pub const PROJECT_FILE_NAMES: [str; 4] = [LINT_CONFIG_NAME, WORKSPACE_MANIFEST_NAME, PACKAGE_MANIFEST_NAME, LOCKFILE_NAME]
+
+@derive(Copy, Eq, Show)
+pub enum FileRole { BloodSource, Manifest, Lockfile, LintConfig, Other }
+
+pub fn FileRole.of_leaf(leaf: str) -> FileRole {
+    if leaf == PACKAGE_MANIFEST_NAME || leaf == WORKSPACE_MANIFEST_NAME {
+        .Manifest
+    } else if leaf == LOCKFILE_NAME {
+        .Lockfile
+    } else if leaf == LINT_CONFIG_NAME {
+        .LintConfig
+    } else if leaf.ends_with(".blood") {
+        .BloodSource
+    } else {
+        .Other
+    }
+}

@@ -4,6 +4,25 @@ const SUPERVISE_POLL_MS: i64 = 20
 const TERM_GRACE_NS: u64 = 5_000_000_000
 const SIGNAL_EXIT: u64 = 128
 
+@derive(Copy)
+pub enum SupervisedCommand { Watch, Bench }
+
+@derive(Copy)
+pub enum Supervision {
+    Exited { code: u8 }
+    Stopped { signal: std.sys.Signal }
+}
+
+pub fn SupervisedCommand.exit_code(command: SupervisedCommand, outcome: Supervision) -> u8 {
+    match outcome {
+        .Exited { code } => code,
+        .Stopped { signal } => match command {
+            .Watch => 0,
+            .Bench => (SIGNAL_EXIT + signal.number().to_u64()).to_u8(),
+        },
+    }
+}
+
 pub enum SuperviseError {
     Failed { detail: str }
 }
@@ -101,55 +120,66 @@ pub fn stop_child(pid: u32) needs { std.os.Libc, std.sys.Process, std.sys.Clock 
     let _ = stop(pid, .Process(pid))?
 }
 
-pub fn supervise(mut spec: vein_sys.CommandSpec, stop_requested: () -> bool) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { SuperviseError, std.sys.IoError } {
+priv fn private_scratch() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let temp: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
     let scratch = vein_sys.unique_staging_path(temp, "vein-supervised")
     std.sys.Fs.make_dir_all(scratch)?
-    defer remove_tree_quietly(scratch)
-    spec.env("TMPDIR", scratch)
+    scratch
+}
+
+priv fn remove_scratch(scratch: Option<str>) needs { std.sys.Fs } {
+    if scratch is .Some(dir) { remove_tree_quietly(dir) }
+}
+
+pub fn supervise(mut spec: vein_sys.CommandSpec, command: SupervisedCommand, stop_requested: () -> Option<std.sys.Signal>) -> Supervision needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { SuperviseError, std.sys.IoError } {
+    let scratch: Option<str> = match command {
+        .Watch => .None,
+        .Bench => .Some(private_scratch()?),
+    }
+    defer remove_scratch(scratch)
+    if scratch is .Some(dir) { spec.env("TMPDIR", dir) }
     let pid = spawn_child(spec, .Inherit, .Inherit, true)?
     while !exited(pid) {
-        if stop_requested() {
+        if stop_requested() is .Some(signal) {
             let _ = stop(pid, .Group(pid))?
-            return 0
+            return .Stopped { signal }
         }
         std.sys.Clock.sleep(std.time.millis(SUPERVISE_POLL_MS))
     }
     let _ = try deliver(.Group(pid), std.sys.SIGKILL)
-    reap(pid)
+    .Exited { code: reap(pid) }
 }
 
 pub fn remove_tree_quietly(path: str) needs { std.sys.Fs } {
     let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove_tree(path)
 }
 
-priv fn signalled(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
-    let arrived = try {
+priv fn signalled(watcher: std.sys.SignalWatcher) -> Option<std.sys.Signal> needs { std.sys.Signals } {
+    try {
         std.sys.Signals.wait(watcher, .Some(1))?
     } catch {
         std.sys.IoError { .. } => .None,
     }
-    arrived.is_some()
 }
 
 priv fn close_quietly(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals } {
     let _: Result<(), std.sys.IoError> = try std.sys.Signals.close(move watcher)
 }
 
-priv fn supervise_until_signal(leading: [str]) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Signals } fails { SuperviseError, std.sys.IoError } {
+priv fn supervise_until_signal(command: SupervisedCommand, leading: [str]) -> Supervision needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Signals } fails { SuperviseError, std.sys.IoError } {
     let spec = vein_sys.CommandSpec.new(own_executable()?)
     for arg in leading {
         spec.arg(arg)
     }
     let watcher = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?
     defer close_quietly(move watcher)
-    let code = supervise(mut spec) { => signalled(watcher) }?
-    code
+    let outcome = supervise(mut spec, command) { => signalled(watcher) }?
+    outcome
 }
 
-pub fn run_supervised(leading: [str]) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+pub fn run_supervised(command: SupervisedCommand, leading: [str]) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
     try {
-        supervise_until_signal(leading)?
+        command.exit_code(supervise_until_signal(command, leading)?)
     } catch {
         SuperviseError.Failed { detail } => {
             complain(detail)

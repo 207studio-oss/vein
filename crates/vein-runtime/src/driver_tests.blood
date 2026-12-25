@@ -414,7 +414,7 @@ test "vein_runtime driver waits on another process building the same probe and r
                 let outcome = check_run(store, ws, "build")?
                 "${outcome.disposition.name()} ${outcome.exit_code} ${outcome.stdout == first.stdout}"
             } catch {
-                DriverError.CompilerNotFound { .. } | DriverError.Execution { .. } => "driver error",
+                DriverError.CompilerNotFound { .. } | DriverError.Execution { .. } | DriverError.Configuration { .. } => "driver error",
                 std.Malformed { .. } => "bad environment",
                 std.sys.IoError { .. } => "io error",
                 vein_sys.ProcessError.ProgramNotFound { .. } | vein_sys.ProcessError.BadWorkingDirectory { .. } | vein_sys.ProcessError.BadEnvironment { .. } => "no compiler",

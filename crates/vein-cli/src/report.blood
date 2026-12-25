@@ -1,5 +1,7 @@
 namespace vein_cli
 
+pub const NO_STORE_ROOT: str = "no store root; set HOME or VEIN_HOME"
+
 pub struct Report {
     pub lines: Vec<str>
     pub code: u8 = 0
@@ -31,6 +33,28 @@ pub fn say(text: str) needs { std.sys.Stdio } {
 
 pub fn complain(text: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("vein: $text")
+}
+
+priv fn exit_byte(code: i32) -> u8 {
+    if code < 0 || code > 255 { 1 } else { code.to_u8() }
+}
+
+priv fn delivered(stream: str, written: Result<(), std.sys.IoError>) -> bool needs { std.sys.Stdio } {
+    match written {
+        .Ok(_) => true,
+        .Err(e) => {
+            if e.kind is .BrokenPipe { return true }
+            complain("cannot write the compiler's $stream: ${std.sys.IoKind.message(e.kind)}")
+            false
+        }
+    }
+}
+
+pub fn relay(stdout: [u8], stderr: [u8], exit_code: i32) -> u8 needs { std.sys.Stdio } {
+    let out = delivered("standard output", try std.sys.Stdio.write_out(stdout))
+    let err = delivered("standard error", try std.sys.Stdio.write_err_bytes(stderr))
+    let code = exit_byte(exit_code)
+    if code == 0 && !(out && err) { 1 } else { code }
 }
 
 pub fn Report.emit(r: Report) -> u8 needs { std.sys.Stdio } {

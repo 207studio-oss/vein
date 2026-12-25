@@ -10,24 +10,47 @@ test "vein_sys platform handles Windows absolute paths, separators and executabl
     assert is_windows_drive_abs("C:\\blood\\bin\\blood.exe")
     assert is_windows_drive_abs("d:/work/vein")
     assert !is_windows_drive_abs("C:relative")
-    assert is_abs_path("/usr/bin/blood")
-    assert is_abs_path("C:\\Program Files\\blood\\blood.exe")
-    assert is_abs_path("\\\\server\\share\\vein")
-    assert !is_abs_path("crates/vein-sys")
-    assert leaf_segment("/usr/local/bin/vein-blood-driver") == "vein-blood-driver"
-    assert leaf_segment("C:\\Users\\dev\\.local\\bin\\vein-blood-driver.exe") == "vein-blood-driver.exe"
-    assert leaf_segment("blood") == "blood"
+    assert is_abs_path_in(.Windows, "/usr/bin/blood")
+    assert is_abs_path_in(.Windows, "C:\\Program Files\\blood\\blood.exe")
+    assert is_abs_path_in(.Windows, "\\\\server\\share\\vein")
+    assert !is_abs_path_in(.Windows, "crates/vein-sys")
+    assert leaf_segment_in(.Windows, "/usr/local/bin/vein-blood-driver") == "vein-blood-driver"
+    assert leaf_segment_in(.Windows, "C:\\Users\\dev\\.local\\bin\\vein-blood-driver.exe") == "vein-blood-driver.exe"
+    assert leaf_segment_in(.Windows, "blood") == "blood"
     assert exe_candidates_for("blood", false) == ["blood"]
     assert exe_candidates_for("blood", true) == ["blood.exe", "blood"]
     assert exe_candidates_for("blood.EXE", true) == ["blood.EXE"]
-    assert parent_dir("C:\\Users\\dev\\bin\\blood.exe") == .Some("C:\\Users\\dev\\bin")
-    assert parent_dir("C:\\blood.exe") == .Some("C:\\")
-    assert parent_dir("C:\\") == .None
-    assert parent_dir("/usr/bin/blood") == .Some("/usr/bin")
-    assert parent_dir("/blood") == .Some("/")
-    assert parent_dir("/") == .None
-    assert parent_dir("blood") == .None
+    assert parent_dir_in(.Windows, "C:\\Users\\dev\\bin\\blood.exe") == .Some("C:\\Users\\dev\\bin")
+    assert parent_dir_in(.Windows, "C:\\blood.exe") == .Some("C:\\")
+    assert parent_dir_in(.Windows, "C:\\") == .None
+    assert parent_dir_in(.Windows, "/usr/bin/blood") == .Some("/usr/bin")
+    assert parent_dir_in(.Windows, "/blood") == .Some("/")
+    assert parent_dir_in(.Windows, "/") == .None
+    assert parent_dir_in(.Windows, "blood") == .None
     assert slash_path("C:\\a\\b\\c") == "C:/a/b/c"
+}
+
+test "vein_sys platform treats a backslash as a plain byte in POSIX paths" {
+    assert parent_dir_in(.Posix, "build\\x") == .None
+    assert leaf_segment_in(.Posix, "build\\x") == "build\\x"
+    assert parent_dir_in(.Posix, "/out/build\\x") == .Some("/out")
+    assert leaf_segment_in(.Posix, "/out/build\\x") == "build\\x"
+    assert !is_abs_path_in(.Posix, "\\x")
+    assert !is_abs_path_in(.Posix, "C:\\x")
+    assert is_abs_path_in(.Posix, "/x")
+}
+
+priv fn check_cache_base(pairs: [(str, str)]) -> Option<str> fails { std.Malformed } {
+    let map = std.sys.EnvMap.from(pairs)?
+    provide { std.sys.Env.Fixed(move map) } { default_cache_base() }
+}
+
+test "vein_sys platform has a cache base only for an absolute home" {
+    assert check_cache_base([])? == .None
+    assert check_cache_base([("HOME", "")])? == .None
+    assert check_cache_base([("HOME", "relative/home")])? == .None
+    assert check_cache_base([("HOME", ".")])? == .None
+    assert check_cache_base([("HOME", "/home/dev")])? == .Some("/home/dev/.cache/vein")
 }
 
 priv fn check_uname() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError, std.Malformed } {

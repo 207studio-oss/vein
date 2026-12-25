@@ -98,7 +98,7 @@ priv fn check_child_environment(name: str, set: Vec<(str, str)>, expected: str, 
         check_that(run_uncached(direct.view_of(), ws)?.exit_code == 0, "uncached ran")?
         let seen = check_seen(tools)?
         check_that(seen == ["$expected check"], "$name $described uncached gave ${std.text.join(seen, ";")}")?
-        check_that(DaemonAction.Status.run()? == 0, "daemon command ran")?
+        check_that(DaemonAction.Status.run()?.exit_code == 0, "daemon command ran")?
         let asked = check_seen(tools)?
         check_that(asked == ["$managed daemon status"], "$name $described daemon command gave ${std.text.join(asked, ";")}")?
     }
@@ -136,7 +136,7 @@ priv fn check_probe(store: CasStore, ws: str, compiler: str, set: Vec<(str, str)
     provide { std.sys.Env.Overlay(patch) } {
         let args: Vec<str> = ["build"]
         let exec = ExecutionSpec.resolve(Compiler { path: compiler.clone() })
-        let job = Job { store: store.duplicate(), exec, args, cwd: ws.clone(), checkout: Checkout.discover(ws)? }
+        let job = Job { store: store.duplicate(), exec, args, cwd: ws.clone(), checkout: Checkout.discover(ws)?, os: host_link_os("host")?, settings: check_settings() }
         let found = match classify(job.args.view_of()) {
             .Cacheable(invocation) => invocation,
             .Bypass(why) => fail Declined { why: why.clone() },
@@ -177,19 +177,8 @@ test "vein_runtime probe ids follow the compiler role, the daemon mode and every
     }
 }
 
-test "vein_runtime universal targets are cached" {
-    for command in [
-        "build --target aarch64-linux-android",
-        "build --target=x86_64-linux-android -o app",
-        "build --target aarch64-apple-ios",
-        "build --target wasm32-wasi",
-        "build --target wasm32-unknown-unknown",
-        "build --target x86_64-pc-windows-msvc",
-        "build --target x86_64-unknown-linux-gnu",
-    ] {
-        let args = command.split(" ")
-        assert classify(args.view_of()) is .Cacheable(_)
-    }
+priv fn check_tool_paths(developer: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    [tool.path.clone() for tool in host_tools(ToolHost { os: std.os.target(), root: "", developer: developer.clone() }, "")]
 }
 
 test "vein_runtime host tools without Xcode include the linkers and newest clang on PATH" {
@@ -202,13 +191,13 @@ test "vein_runtime host tools without Xcode include the linkers and newest clang
         }
         let patch = std.sys.EnvPatch.new().set("PATH", bin)?
         provide { std.sys.Env.Overlay(patch) } {
-            let found = host_tool_paths_for(std.path.join(t.path(), "no-developer"))
+            let found = check_tool_paths(std.path.join(t.path(), "no-developer"))
             for name in ["mold", "ld.mold", "ld.lld", "ld.lld-19", "clang-19"] {
                 assert found.contains(std.path.join(bin, name))
             }
             assert !found.contains(std.path.join(bin, "clang-17"))
             assert !found.contains(std.path.join(bin, "clang-tidy-20"))
-            let selected = host_tool_paths_for(t.path())
+            let selected = check_tool_paths(t.path())
             assert selected.contains(std.path.join(bin, "clang")) && selected.contains(std.path.join(bin, "ld"))
         }
     }

@@ -213,8 +213,8 @@ test "vein_cli the generated project is stored although its parent directory cha
         std.sys.Clock.sleep(std.time.millis(300))
         provide { std.sys.Env.Overlay(on.patch.clone()) } {
             let args = ["build", "fx.main", "-o", "app"]
-            assert run_passthrough(args, on.home, project) == 0
-            assert run_passthrough(args, on.home, project) == 0
+            assert run_passthrough(args, .Some(on.home.clone()), project) == 0
+            assert run_passthrough(args, .Some(on.home.clone()), project) == 0
         }
         assert std.sys.Fs.read_text(std.path.join(on.dir, "tools/runs"))? == "run\n"
     }
@@ -261,5 +261,22 @@ test "vein_cli watch refuses arguments that cannot be cached without running the
         assert check_cycles(on, "fmt", 5) { seen => lines.push(watch_line(seen)) } == 1
         assert lines.is_empty()
         assert !std.sys.Fs.exists(std.path.join(on.dir, "tools/runs"))?
+    }
+}
+
+test "vein_cli doctor and prime give the same reason for a VEIN_LIB_BUNDLE_ROOT that is not UTF-8" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-deps-encoding")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_driver_fixture(t.path())?
+        let patch = on.patch.clone().set_bytes(std.bytes.of_str("VEIN_LIB_BUNDLE_ROOT").view_of(), [255])?
+        provide { std.sys.Env.Overlay(patch) } {
+            let doctor = run_doctor(.Some(on.home.clone())).text()
+            let primed = prime_deps_report(on.home, on.ws)
+            assert primed.code == 1
+            assert doctor.contains("\nwarning: VEIN_LIB_BUNDLE_ROOT is not valid UTF-8; no library bundle is used\n")
+            assert primed.lines[0] == "library bundle: not sealed: VEIN_LIB_BUNDLE_ROOT is not valid UTF-8"
+        }
+        assert !check_driver_calls(on)?.contains("--lib-bundle")
     }
 }

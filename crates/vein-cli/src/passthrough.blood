@@ -1,10 +1,7 @@
 namespace vein_cli
 
 const COMPILER_MISSING_EXIT: u8 = 127
-
-priv fn exit_byte(code: i32) -> u8 {
-    if code < 0 || code > 255 { 1 } else { code.to_u8() }
-}
+const BAD_SETTING_EXIT: u8 = 2
 
 priv fn open_or_warn(root: str) -> Option<vein_runtime.CasStore> needs { std.sys.Fs, std.sys.Stdio } {
     try {
@@ -17,25 +14,30 @@ priv fn open_or_warn(root: str) -> Option<vein_runtime.CasStore> needs { std.sys
     }
 }
 
-priv fn relay(outcome: vein_runtime.RunOutcome) -> u8 needs { std.sys.Stdio } {
-    let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(outcome.stdout.view_of())
-    let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_err_bytes(outcome.stderr.view_of())
-    exit_byte(outcome.exit_code)
+priv fn store_at(root: Option<str>) -> Option<vein_runtime.CasStore> needs { std.sys.Fs, std.sys.Stdio } {
+    match root {
+        .Some(at) => open_or_warn(at),
+        .None => {
+            complain("warning: cache disabled, $NO_STORE_ROOT")
+            .None
+        }
+    }
 }
 
-pub fn run_passthrough(args: [str], root: str, cwd: str) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+pub fn run_passthrough(args: [str], root: Option<str>, cwd: str) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     try {
-        let outcome = match open_or_warn(root) {
+        let outcome = match store_at(root) {
             .Some(store) => vein_runtime.run_blood(args, cwd, store)?,
             .None => vein_runtime.run_uncached(args, cwd)?,
         }
-        relay(outcome)
+        relay(outcome.stdout.view_of(), outcome.stderr.view_of(), outcome.exit_code)
     } catch {
         e => {
             complain(e.render())
             match e {
                 .CompilerNotFound { .. } => COMPILER_MISSING_EXIT,
                 .Execution { .. } => 1,
+                .Configuration { .. } => BAD_SETTING_EXIT,
             }
         }
     }

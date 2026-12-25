@@ -6,6 +6,13 @@ All notable changes to VEIN are documented here. The format follows [Keep a Chan
 
 ### Changed
 
+- **Only targets for the host OS are cacheable.** This withdraws the universal target caching announced in v0.2.0. A `--target` for any other OS (iOS, Android, WASM/WASI or another desktop OS), and a host build with `BLOOD_NATIVE_TARGET` set, now bypass the cache, because VEIN does not hash the tools the compiler finds for them.
+- More host tools are part of the toolchain digest: `ar`, `llvm-ar`, `objcopy` and `llvm-objcopy` on Linux, `libtool` and `libLTO.dylib` in the selected Apple toolchain, and the libLLVM libraries the compiler probes for.
+- `BLOOD_LLVM_DLL`, a `BLOOD_CC` that does not name an executable file, and an environment entry that is not UTF-8 now bypass the cache. A bypassed compiler receives the environment byte for byte.
+- An invalid `VEIN_MEM_LIMIT` or `VEIN_OUTPUT_LOCK_MS` is an error: `vein blood` exits 2 and `vein doctor` reports a failure.
+- Without a store root (no `VEIN_HOME` and no absolute home directory), `vein blood` warns and runs uncached instead of creating a store under the working directory. Commands that need a store exit 1.
+- `vein watch` passes the caller's `TMPDIR` through, so it talks to the same compiler daemon as your own builds. An interrupted `vein bench` exits 128 plus the signal number.
+- `vein blood` and `vein daemon` exit 1 when the compiler's output cannot be written and the compiler exited 0. A closed pipe is not an error.
 - **Existing caches start cold.** The schema version is now `vein-2` and generations are stored as `VEIN-GEN-2`, so records written by earlier versions are never looked up, and recorded memory peaks start again. `vein status` still lists the old files in `rss/`; they are never read for admission and can be deleted. `vein verify` reports old generations as corrupt until `vein gc` removes them. Upgrade a `vein serve` host together with its clients.
 - Generations no longer store peak memory, duration or creation time, so every stored field is covered by the generation digest.
 - A compile's predicted memory is the largest of its last 8 recorded peaks, or 1 GiB without history.

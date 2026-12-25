@@ -20,28 +20,26 @@ priv const BUNDLE_ROOT_VARIABLE: str = "VEIN_LIB_BUNDLE_ROOT"
 priv const BUNDLE_MANIFEST: str = "sysroot.k2"
 priv const SHORTEST_BUNDLE_NAME: u64 = 64
 
-priv fn requested_bundle(store_root: str) -> Option<str> needs { std.sys.Env } {
-    let .Some(raw) = std.sys.Env.var_bytes(BUNDLE_ROOT_VARIABLE) else { return .Some(std.path.join(store_root, "lib")) }
-    if raw.view_of().is_empty() { return .Some(std.path.join(store_root, "lib")) }
-    try {
-        .Some(std.text.from_utf8_slice(raw.view_of())?.clone())
-    } catch {
-        std.Malformed { .. } => .None,
-    }
+@derive(Copy, Eq, Show)
+pub enum BundleStatus { Ready, Disabled, StockCompiler, InvalidEncoding, Unsafe, Absent, NoStoreRoot }
+
+pub struct BundleSelection {
+    pub status: BundleStatus
+    pub path: str
+    pub is_default: bool
+    priv root: str = ""
+    priv state: str = ""
 }
 
-priv fn bundle_root(vein_driver: bool, store_root: str) -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
-    if !vein_driver || std.sys.Env.var(BUNDLE_SWITCH) == .Some("0") { return "" }
-    let .Some(wanted) = requested_bundle(store_root) else { return "" }
-    if !vein_sys.is_private_dir(wanted) { return "" }
-    let real = try {
-        Option.Some(std.sys.Fs.resolve(wanted)?)
+priv fn unused_bundle(status: BundleStatus, path: str, is_default: bool) -> BundleSelection {
+    BundleSelection { status, path: path.clone(), is_default }
+}
+
+priv fn may_stand(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
     } catch {
-        std.sys.IoError { .. } => Option<str>.None,
-    }
-    match real {
-        .Some(path) => path,
-        .None => "",
+        std.sys.IoError { .. } => true,
     }
 }
 
@@ -71,23 +69,46 @@ priv fn bundle_state(root: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
+priv fn usable_bundle(path: str, is_default: bool) -> BundleSelection needs { std.sys.Fs, std.os.Libc } {
+    if vein_sys.is_private_dir(path) {
+        let real: Option<str> = try {
+            Option.Some(std.sys.Fs.resolve(path)?)
+        } catch {
+            std.sys.IoError { .. } => Option<str>.None,
+        }
+        if real is .Some(root) && bundle_state(root) is .Some(state) {
+            return BundleSelection { status: .Ready, path: path.clone(), is_default, root: root.clone(), state: state.clone() }
+        }
+    }
+    unused_bundle(if may_stand(path) { .Unsafe } else { .Absent }, path, is_default)
+}
+
+pub fn select_bundle(vein_driver: bool, store_root: Option<str>) -> BundleSelection needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let named: str = match std.sys.Env.var_bytes(BUNDLE_ROOT_VARIABLE) {
+        .None => "",
+        .Some(raw) => try {
+            std.text.from_utf8_slice(raw.view_of())?.clone()
+        } catch {
+            std.Malformed { .. } => return unused_bundle(.InvalidEncoding, "", false),
+        },
+    }
+    let is_default = named.is_empty()
+    let .Some(store) = store_root else { return unused_bundle(.NoStoreRoot, named, is_default) }
+    let path: str = if is_default { std.path.join(store, "lib") } else { named.clone() }
+    if std.sys.Env.var(BUNDLE_SWITCH) == .Some("0") { return unused_bundle(.Disabled, path, is_default) }
+    if !vein_driver { return unused_bundle(.StockCompiler, path, is_default) }
+    usable_bundle(path, is_default)
+}
+
 priv fn bundles_moved(spec: ExecutionSpec) -> bool needs { std.sys.Fs } {
     !spec.lib_bundle.is_empty() && bundle_state(spec.lib_bundle) != .Some(spec.lib_state.clone())
 }
 
-pub fn with_bundle(spec: ExecutionSpec, store_root: str) -> ExecutionSpec needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+pub fn with_bundle(spec: ExecutionSpec, store_root: Option<str>) -> ExecutionSpec needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let selected = select_bundle(spec.vein_driver, store_root)
     let found = spec_copy(spec)
-    let root = bundle_root(spec.vein_driver, store_root)
-    match bundle_state(root) {
-        .Some(state) => {
-            found.lib_bundle = root.clone()
-            found.lib_state = state.clone()
-        }
-        .None => {
-            found.lib_bundle = ""
-            found.lib_state = ""
-        }
-    }
+    found.lib_bundle = selected.root.clone()
+    found.lib_state = selected.state.clone()
     found
 }
 
@@ -147,6 +168,7 @@ priv fn sealed_priming(path: str) -> Option<SealedPriming> needs { std.sys.Fs } 
 }
 
 priv fn bundle_compiler(compiler: Compiler) -> ExecutionSpec needs { std.sys.Env } fails { DriverError } {
+    refuse_undecodable_env()?
     let exec = ExecutionSpec.resolve(compiler)
     refuse_daemon(exec)?
     if !exec.vein_driver {

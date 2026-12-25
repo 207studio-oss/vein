@@ -4,7 +4,7 @@ priv fn check_program(dir: str, name: str) -> str needs { std.sys.Fs, std.sys.Cl
     let script = std.path.join(dir, "script")
     std.sys.write_text(script, "#!/bin/sh\necho 'blood 9.9.9'\n")?
     let program = std.path.join(dir, name)
-    vein_sys.atomic_install_file(script, program, true)?
+    check_install(script, program)?
     program
 }
 
@@ -21,7 +21,7 @@ priv fn check_doctor_with(dir: str, settings: [(str, str)]) -> Report needs { st
     for setting in settings {
         patch = patch.set(setting.0, setting.1)?
     }
-    provide { std.sys.Env.Overlay(patch) } { run_doctor(std.path.join(dir, "home")) }
+    provide { std.sys.Env.Overlay(patch) } { run_doctor(.Some(std.path.join(dir, "home"))) }
 }
 
 test "vein_cli doctor prints the daemon mode and reason and warns about an unknown value" {
@@ -136,7 +136,7 @@ test "vein_cli doctor reports an explicit VEIN_LIB_BUNDLE_ROOT" {
         let patch = check_clean_env()
             .set("VEIN_BLOOD_BIN", driver)?
             .set_bytes(std.bytes.of_str("VEIN_LIB_BUNDLE_ROOT").view_of(), [255])?
-        let report = provide { std.sys.Env.Overlay(patch) } { run_doctor(std.path.join(dir, "home")) }
+        let report = provide { std.sys.Env.Overlay(patch) } { run_doctor(.Some(std.path.join(dir, "home"))) }
         assert report.text().contains("\nwarning: VEIN_LIB_BUNDLE_ROOT is not valid UTF-8; no library bundle is used\n")
     }
 }

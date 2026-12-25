@@ -6,53 +6,52 @@ const PER_OS: str = "Package {\n    name: \"desktop\"\n    ffi: .Some { value: F
 
 const TRACED_LIBS: str = "native link inputs are not traced (libs:)"
 
-priv fn objection_with(text: str, version: Option<str>, pin_ignored: bool, active: Option<LinkOs>) -> Option<str> {
+priv fn objection_with(text: str, version: Option<str>, pin_ignored: bool, active: LinkOs) -> Option<str> {
     match (try ManifestFacts.read(text)) {
         .Ok(facts) => facts.objection("/ws", "/ws/package.blood", version, pin_ignored, active),
         .Err(fault) => .Some("unmodelled: ${fault.what}"),
     }
 }
 
-priv fn objection_for(text: str, active: Option<LinkOs>) -> Option<str> {
+priv fn objection_for(text: str, active: LinkOs) -> Option<str> {
     objection_with(text, .Some("0.0.19"), false, active)
 }
 
 test "vein_runtime a Link block for another OS never forces a bypass" {
-    assert objection_for(WINDOWS_ONLY, .Some(.Linux)) is .None
-    assert objection_for(WINDOWS_ONLY, .Some(.MacOs)) is .None
-    assert objection_for(WINDOWS_ONLY, .Some(.Windows)) == .Some(TRACED_LIBS)
-    assert objection_for(WINDOWS_ONLY, .None) == .Some(TRACED_LIBS)
+    assert objection_for(WINDOWS_ONLY, .Linux) is .None
+    assert objection_for(WINDOWS_ONLY, .MacOs) is .None
+    assert objection_for(WINDOWS_ONLY, .Windows) == .Some(TRACED_LIBS)
     let one_line = "Package { name: \"x\", ffi: Ffi { windows: Link { libs: [\"ntdll\"] }, macos: Link { frameworks: [\"Metal\"] } } }\n"
-    assert objection_for(one_line, .Some(.Linux)) is .None
-    assert objection_for(one_line, .Some(.MacOs)) == .Some("native link inputs are not traced (frameworks:)")
+    assert objection_for(one_line, .Linux) is .None
+    assert objection_for(one_line, .MacOs) == .Some("native link inputs are not traced (frameworks:)")
     let outside = "Package {\n    ffi: Ffi {\n        windows: Link { lib_dirs: [\"../sdk/lib\"] }\n    }\n}\n"
-    assert objection_for(outside, .Some(.Linux)) is .None
-    assert objection_for(outside, .Some(.Windows)) == .Some("native link inputs are not traced (lib_dirs:)")
+    assert objection_for(outside, .Linux) is .None
+    assert objection_for(outside, .Windows) == .Some("native link inputs are not traced (lib_dirs:)")
 }
 
 test "vein_runtime the target OS block and common stay traced" {
-    assert objection_for(PER_OS, .Some(.Linux)) == .Some("native link inputs are not traced (c_sources:)")
-    assert objection_for(PER_OS, .Some(.MacOs)) == .Some("native link inputs are not traced (c_sources:)")
-    assert objection_for(PER_OS, .Some(.Windows)) == .Some("native link inputs are not traced (c_sources:)")
+    assert objection_for(PER_OS, .Linux) == .Some("native link inputs are not traced (c_sources:)")
+    assert objection_for(PER_OS, .MacOs) == .Some("native link inputs are not traced (c_sources:)")
+    assert objection_for(PER_OS, .Windows) == .Some("native link inputs are not traced (c_sources:)")
     let common = "Package {\n    ffi: Ffi {\n        common: Link { libs: [\"m\"] }\n        windows: Link { libs: [\"ntdll\"] }\n    }\n}\n"
     for os in [LinkOs.Linux, LinkOs.MacOs, LinkOs.Windows] {
-        assert objection_for(common, .Some(os)) == .Some("native link inputs are not traced (libs:)")
+        assert objection_for(common, os) == .Some("native link inputs are not traced (libs:)")
     }
     let linux_only = "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"ntdll\"] }\n        linux: Link { libs: [\"dl\"] }\n    }\n}\n"
-    assert objection_for(linux_only, .Some(.Linux)) == .Some("native link inputs are not traced (libs:)")
-    assert objection_for(linux_only, .Some(.MacOs)) is .None
+    assert objection_for(linux_only, .Linux) == .Some("native link inputs are not traced (libs:)")
+    assert objection_for(linux_only, .MacOs) is .None
 }
 
 test "vein_runtime comments and strings never hide the active Link block" {
     let commented = "Package {\n    ffi: Ffi {\n        // windows: Link {\n        linux: Link { libs: [\"dl\"] }\n    }\n}\n"
-    assert objection_for(commented, .Some(.Linux)) == .Some("native link inputs are not traced (libs:)")
+    assert objection_for(commented, .Linux) == .Some("native link inputs are not traced (libs:)")
     let braced = "Package {\n    ffi: Ffi {\n        windows: Link { c_flags: [\"-DOPEN={\", \"-DCLOSE=}\"] }\n        linux: Link { libs: [\"dl\"] }\n    }\n}\n"
-    assert objection_for(braced, .Some(.Linux)) == .Some("native link inputs are not traced (libs:)")
-    assert objection_for(braced, .Some(.MacOs)) is .None
+    assert objection_for(braced, .Linux) == .Some("native link inputs are not traced (libs:)")
+    assert objection_for(braced, .MacOs) is .None
     let named = "Package {\n    name: \"windows: Link {\"\n    ffi: Ffi { linux: Link { libs: [\"dl\"] } }\n}\n"
-    assert objection_for(named, .Some(.Linux)) == .Some("native link inputs are not traced (libs:)")
+    assert objection_for(named, .Linux) == .Some("native link inputs are not traced (libs:)")
     let prefixed = "Package {\n    ffi: Ffi { xwindows: Link { libs: [\"dl\"] } }\n}\n"
-    assert objection_for(prefixed, .Some(.Linux)) == .Some("native link inputs are not traced (libs:)")
+    assert objection_for(prefixed, .Linux) == .Some("native link inputs are not traced (libs:)")
 }
 
 test "vein_runtime a manifest the tokenizer cannot model always bypasses" {
@@ -73,7 +72,7 @@ test "vein_runtime a manifest the tokenizer cannot model always bypasses" {
         ("Package {\n    toolchain: \"0.0.19\"\n    toolchain: \"0.0.19\"\n}\n", "a duplicate toolchain pin"),
         ("Package {\n    toolchain: .Some { value: \"0.0.19\" }\n}\n", "a toolchain pin that is not a plain string"),
     ] {
-        assert objection_for(text, .Some(.Linux)) == .Some("unmodelled: $what")
+        assert objection_for(text, .Linux) == .Some("unmodelled: $what")
     }
 }
 
@@ -87,8 +86,8 @@ test "vein_runtime a toolchain pin is read however its field is laid out" {
         "Package {\n    // note\r    toolchain: \"0.0.18\"\n}\n",
         "\u{feff}Package {\n    toolchain: \"0.0.18\"\n}\n",
     ] {
-        assert objection_for(text, .Some(.Linux)) == other
-        assert objection_with(text, .Some("0.0.18"), false, .Some(.Linux)) is .None
+        assert objection_for(text, .Linux) == other
+        assert objection_with(text, .Some("0.0.18"), false, .Linux) is .None
     }
 }
 
@@ -96,14 +95,14 @@ test "vein_runtime every link field bypasses with space before its colon" {
     for field in ["c_sources", "include_dirs", "lib_dirs", "ld_flags", "c_flags", "libs", "frameworks"] {
         for gap in [" ", "\n    ", " // why\n    "] {
             let text = "Package { ffi: Ffi { common: Link { $field$gap: [\"x\"] } } }\n"
-            assert objection_for(text, .Some(.Linux)) == .Some("native link inputs are not traced ($field:)")
+            assert objection_for(text, .Linux) == .Some("native link inputs are not traced ($field:)")
         }
     }
 }
 
 test "vein_runtime field names inside comments and strings are not fields" {
     let text = "Package {\n    // libs: [\"m\"] toolchain: \"0.0.1\"\n    name: \"c_sources: toolchain:\"\n    keywords: [\"ld_flags:\"] // frameworks: []\n}\n"
-    assert objection_for(text, .Some(.Linux)) is .None
+    assert objection_for(text, .Linux) is .None
 }
 
 test "vein_runtime only the package's own name and entry are its facts" {
@@ -138,10 +137,10 @@ test "vein_runtime the link OS is the one Blood reads for the target" {
 
 test "vein_runtime toolchain pins compare against the version the compiler reports" {
     let pinned = "Workspace {\n    members: [\".\"]\n    toolchain: \"0.0.19\"\n}\n"
-    assert objection_with(pinned, .Some("0.0.19"), false, .Some(.Linux)) is .None
-    assert objection_with(pinned, .Some("0.0.18"), false, .Some(.Linux)) == .Some("manifest pins another toolchain (0.0.19, the compiler reports 0.0.18)")
-    assert objection_with(pinned, .None, false, .Some(.Linux)) == .Some("manifest pins another toolchain (0.0.19, the compiler reports unknown)")
-    assert objection_with(pinned, .None, true, .Some(.Linux)) is .None
+    assert objection_with(pinned, .Some("0.0.19"), false, .Linux) is .None
+    assert objection_with(pinned, .Some("0.0.18"), false, .Linux) == .Some("manifest pins another toolchain (0.0.19, the compiler reports 0.0.18)")
+    assert objection_with(pinned, .None, false, .Linux) == .Some("manifest pins another toolchain (0.0.19, the compiler reports unknown)")
+    assert objection_with(pinned, .None, true, .Linux) is .None
     assert pin_matches("v0.0.19", .Some("0.0.19"))
     assert !pin_matches("0.0.19", .None)
 }

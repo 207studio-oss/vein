@@ -147,7 +147,7 @@ pub fn classify(args: [str]) -> Classification {
 
 priv const FIXED_ENV: str = "SDKROOT MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET DEVELOPER_DIR TOOLCHAINS CC CFLAGS LDFLAGS CPATH C_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX CCC_OVERRIDE_OPTIONS SOURCE_DATE_EPOCH NO_COLOR CLICOLOR CLICOLOR_FORCE FORCE_COLOR TERM COLORTERM COLUMNS CI AGENT TZ VEIN_EPHEMERAL LD_RUN_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH INCLUDE LIB VCToolsInstallDir WindowsSdkDir WindowsSDKVersion WASI_SYSROOT ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_ROOT NDK_HOME TVOS_DEPLOYMENT_TARGET WATCHOS_DEPLOYMENT_TARGET XROS_DEPLOYMENT_TARGET VEIN_DAEMON_PROFILE"
 
-priv const UNTRACKABLE_ENV: str = "BLOOD_DB BLOOD_STD_STORE BLOOD_SYSROOT BLOOD_STD_SNAPSHOT BLOOD_REPO_ROOT BLOOD_PGO_GENERATE BLOOD_PGO_USE BLOOD_MUSL_SYSROOT BLOOD_UPDATE_TEST_CTRL BLOOD_LIBLLVM BLOOD_LLVM_BIN"
+priv const UNTRACKABLE_ENV: str = "BLOOD_DB BLOOD_STD_STORE BLOOD_SYSROOT BLOOD_STD_SNAPSHOT BLOOD_REPO_ROOT BLOOD_PGO_GENERATE BLOOD_PGO_USE BLOOD_MUSL_SYSROOT BLOOD_UPDATE_TEST_CTRL BLOOD_LIBLLVM BLOOD_LLVM_BIN BLOOD_LLVM_DLL"
 
 priv fn untrackable_env() -> Option<str> needs { std.sys.Env } {
     for name in UNTRACKABLE_ENV.split(" ") {
@@ -221,11 +221,12 @@ priv struct RequestedOutputs {
     named: Vec<str>
     entries: Vec<str>
     emit: Option<str>
+    output: Option<str>
     redirected: bool = false
 }
 
 priv fn requested_outputs(args: [str]) -> RequestedOutputs {
-    let found = RequestedOutputs { named: [], entries: [], emit: .None }
+    let found = RequestedOutputs { named: [], entries: [], emit: .None, output: .None }
     let .Some(verb) = subcommand_at(args) else { return found }
     loop (at: u64 = 0) {
         if at >= args.len() { break }
@@ -245,6 +246,7 @@ priv fn requested_outputs(args: [str]) -> RequestedOutputs {
         }
         if flag == "-o" {
             found.redirected = true
+            found.output = .Some(value.clone())
             found.named.push(value.clone())
         } else if flag == "--emit-header" {
             found.named.push(value.clone())
@@ -284,6 +286,9 @@ priv fn bypass_outputs(args: [str], cwd: str) -> Vec<str> {
                 names.push(name.clone())
             }
         }
+    }
+    if requested.output is .Some(value) && (requested.emit is .None || requested.emit == .Some("exe")) {
+        names.push(written_output(value, .Exe, .Windows))
     }
     let paths: Vec<str> = []
     for name in names {

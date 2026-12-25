@@ -21,7 +21,7 @@ priv fn check_flip(path: str, at: u64) needs { std.sys.Fs } fails { std.sys.IoEr
 }
 
 priv fn check_age(path: str, secs: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
-    vein_sys.set_mtime(path, secs)?
+    std.sys.Fs.set_times(path, .Omit, .At(std.time.Timestamp { ns: secs * 1_000_000_000 }))?
 }
 
 priv fn check_unit(name: str) -> vein_core.UnitId {
@@ -49,4 +49,8 @@ priv fn check_generation(name: str, blob: vein_core.Digest, size: u64) -> vein_c
         stderr: blob,
         exit_code: 0,
     }
+}
+
+priv fn check_settings() -> RunSettings {
+    RunSettings { mem_limit_bytes: .None, output_lock_ms: DEFAULT_FLIGHT_TIMEOUT_MS }
 }

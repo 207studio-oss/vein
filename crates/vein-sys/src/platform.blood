@@ -55,9 +55,16 @@ pub fn is_windows_drive_abs(path: str) -> bool {
     path.len() >= 3 && is_ascii_letter(path.byte(0)) && path.byte(1) == ':' && (path.byte(2) == '/' || path.byte(2) == '\\')
 }
 
+priv fn is_drive_rooted(flavor: std.path.PathFlavor, path: str) -> bool {
+    flavor is .Windows && is_windows_drive_abs(path)
+}
+
+pub fn is_abs_path_in(flavor: std.path.PathFlavor, path: str) -> bool {
+    (!path.is_empty() && std.path.is_sep_in(flavor, path.byte(0))) || is_drive_rooted(flavor, path)
+}
+
 pub fn is_abs_path(path: str) -> bool {
-    if std.path.is_abs(path) { return true }
-    path.starts_with("\\") || is_windows_drive_abs(path)
+    is_abs_path_in(std.path.host_flavor(), path)
 }
 
 pub fn has_path_sep(path: str) -> bool {
@@ -68,22 +75,25 @@ pub fn path_list_sep_byte() -> u8 {
     if is_windows() { ';' } else { ':' }
 }
 
-pub fn path_list_sep() -> str {
-    if is_windows() { ";" } else { ":" }
-}
-
-pub fn leaf_segment(path: str) -> str {
-    let last_sep: Option<u64> = .None
-    for i in 0..path.len() {
-        let b = path.byte(i)
-        if b == '/' || b == '\\' {
-            last_sep = .Some(i)
+priv fn last_sep_before(flavor: std.path.PathFlavor, path: str, end: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..end {
+        if std.path.is_sep_in(flavor, path.byte(i)) {
+            found = .Some(i)
         }
     }
-    match last_sep {
+    found
+}
+
+pub fn leaf_segment_in(flavor: std.path.PathFlavor, path: str) -> str {
+    match last_sep_before(flavor, path, path.len()) {
         .Some(at) => path[at + 1..path.len()].clone(),
         .None => path.clone(),
     }
+}
+
+pub fn leaf_segment(path: str) -> str {
+    leaf_segment_in(std.path.host_flavor(), path)
 }
 
 pub fn slash_path(path: str) -> str {
@@ -101,31 +111,29 @@ pub fn normalize_path(path: str) -> str {
     std.path.normalize(clean)
 }
 
-pub fn parent_dir(path: str) -> Option<str> {
+pub fn parent_dir_in(flavor: std.path.PathFlavor, path: str) -> Option<str> {
     if path.is_empty() { return .None }
-    let min_len: u64 = if is_windows_drive_abs(path) { 3 } else { 1 }
+    let drive = is_drive_rooted(flavor, path)
+    let min_len: u64 = if drive { 3 } else { 1 }
     let end = path.len()
-    while end > min_len && (path.byte(end - 1) == '/' || path.byte(end - 1) == '\\') {
+    while end > min_len && std.path.is_sep_in(flavor, path.byte(end - 1)) {
         end -= 1
     }
-    if end == min_len && (path.byte(end - 1) == '/' || path.byte(end - 1) == '\\') {
+    if end == min_len && std.path.is_sep_in(flavor, path.byte(end - 1)) {
         return .None
     }
-    let last_sep: Option<u64> = .None
-    for i in 0..end {
-        let b = path.byte(i)
-        if b == '/' || b == '\\' {
-            last_sep = .Some(i)
-        }
-    }
-    match last_sep {
+    match last_sep_before(flavor, path, end) {
         .None => .None,
         .Some(at) => {
             if at == 0 { return .Some(path[0..1].clone()) }
-            if is_windows_drive_abs(path) && at == 2 { return .Some(path[0..3].clone()) }
+            if drive && at == 2 { return .Some(path[0..3].clone()) }
             .Some(path[0..at].clone())
         }
     }
+}
+
+pub fn parent_dir(path: str) -> Option<str> {
+    parent_dir_in(std.path.host_flavor(), path)
 }
 
 pub fn temp_dir() -> str needs { std.sys.Env } {
@@ -138,22 +146,25 @@ pub fn temp_dir() -> str needs { std.sys.Env } {
     "/tmp"
 }
 
-pub fn user_home_dir() -> Option<str> needs { std.sys.Env } {
-    if std.sys.Env.var("HOME") is .Some(v) && !v.is_empty() { return .Some(v.clone()) }
-    if is_windows() {
-        if std.sys.Env.var("USERPROFILE") is .Some(v) && !v.is_empty() { return .Some(v.clone()) }
-    }
+priv fn absolute_env(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(v) && is_abs_path(v) { return .Some(v.clone()) }
     .None
 }
 
-pub fn default_cache_base() -> str needs { std.sys.Env } {
+pub fn user_home_dir() -> Option<str> needs { std.sys.Env } {
+    if absolute_env("HOME") is .Some(home) { return .Some(home.clone()) }
+    if is_windows() { return absolute_env("USERPROFILE") }
+    .None
+}
+
+pub fn default_cache_base() -> Option<str> needs { std.sys.Env } {
     if is_windows() {
-        if std.sys.Env.var("LOCALAPPDATA") is .Some(v) && !v.is_empty() {
-            return std.path.join(v, "vein")
-        }
+        if absolute_env("LOCALAPPDATA") is .Some(local) { return .Some(std.path.join(local, "vein")) }
     }
-    let home: str = user_home_dir() ?? "."
-    std.path.join(home, ".cache/vein")
+    match user_home_dir() {
+        .Some(home) => .Some(std.path.join(home, ".cache/vein")),
+        .None => .None,
+    }
 }
 
 priv fn ends_with_ascii_ci(text: str, suffix: str) -> bool {

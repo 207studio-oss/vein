@@ -3,6 +3,7 @@ namespace vein_sys
 const SCRATCH_DIR_MODE: u32 = 448
 const SIGNAL_EXIT_BASE: i32 = 128
 const NS_PER_MS: u64 = 1_000_000
+const PROFILER_CHANNELS: [str; 3] = ["BLOOD_PROFILE_STATS_FD", "BLOOD_PROFILE_ALLOC_SITES", "BLOOD_PROFILE_STATS_PPID"]
 
 pub struct EnvVar {
     pub name: str
@@ -69,15 +70,6 @@ pub fn CommandSpec.unset_env(mut spec: CommandSpec, name: str) {
     spec.env_remove.push(name.clone())
 }
 
-pub fn pid_alive(pid: u32) -> bool needs { std.sys.Process } {
-    try {
-        std.sys.Process.kill(pid.to_u64(), 0)?
-        true
-    } catch {
-        std.os.Errno { code } => code == std.os.EPERM,
-    }
-}
-
 priv fn signal_id(id: u32) -> i32 fails { SignalError } {
     if id <= 1 || id.to_u64() > std.sys.PID_MAX {
         fail SignalError.ReservedTarget
@@ -101,7 +93,7 @@ pub fn send_signal(target: SignalTarget, signal: i32) needs { std.sys.ProcSys } 
 }
 
 pub fn find_program(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { ProcessError } {
-    locate(name, inherited_search_path(), "")?
+    locate(name, search_path_dirs(), "")?
 }
 
 priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { ProcessError } {
@@ -124,7 +116,7 @@ priv fn runnable(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-priv fn locate(name: str, search: str, cwd: str) -> str needs { std.sys.Fs } fails { ProcessError } {
+priv fn locate(name: str, search: Vec<str>, cwd: str) -> str needs { std.sys.Fs } fails { ProcessError } {
     if has_path_sep(name) {
         let candidate = if is_abs_path(name) || cwd.is_empty() { name.clone() } else { std.path.join(cwd, name) }
         for probe in exe_candidates(candidate) {
@@ -134,10 +126,9 @@ priv fn locate(name: str, search: str, cwd: str) -> str needs { std.sys.Fs } fai
             }
         }
     } else if !name.is_empty() {
-        for entry in search.split(path_list_sep()) {
-            let dir = if entry.is_empty() { "." } else { entry }
+        for dir in search {
             for probe in exe_candidates(name) {
-                let full = absolute(std.path.join(dir, probe))?
+                let full = std.path.join(dir, probe)
                 if runnable(full) {
                     return full
                 }
@@ -170,7 +161,43 @@ priv fn decoded(bytes: [u8]) -> Option<str> {
 }
 
 priv fn is_profiler_channel(name: str) -> bool {
-    name == "BLOOD_PROFILE_STATS_FD" || name == "BLOOD_PROFILE_ALLOC_SITES" || name == "BLOOD_PROFILE_STATS_PPID"
+    for channel in PROFILER_CHANNELS {
+        if channel == name {
+            return true
+        }
+    }
+    false
+}
+
+pub fn non_utf8_env_name() -> Option<str> needs { std.sys.Env } {
+    for entry in std.sys.Env.vars_bytes() {
+        let name = decoded(entry.key.view_of())
+        if name is .Some(channel) && is_profiler_channel(channel) {
+            continue
+        }
+        if name is .None || decoded(entry.value.view_of()) is .None {
+            return .Some(std.text.from_utf8_lossy(entry.key.view_of()))
+        }
+    }
+    .None
+}
+
+pub fn raw_child_environment(spec: CommandSpec) -> std.sys.EnvMap needs { std.sys.Env } fails { ProcessError } {
+    let env = std.sys.Env.snapshot()
+    for channel in PROFILER_CHANNELS {
+        env = std.sys.EnvMap.unset(move env, channel)
+    }
+    for dropped in spec.env_remove {
+        env = std.sys.EnvMap.unset(move env, dropped)
+    }
+    for set in spec.env_set {
+        env = try {
+            std.sys.EnvMap.set(move env, set.name, set.value)?
+        } catch {
+            std.Malformed { .. } => fail ProcessError.BadEnvironment { name: set.name.clone() },
+        }
+    }
+    env
 }
 
 pub fn child_environment(spec: CommandSpec) -> Vec<str> needs { std.sys.Env } fails { ProcessError } {
@@ -197,31 +224,29 @@ pub fn child_environment(spec: CommandSpec) -> Vec<str> needs { std.sys.Env } fa
     entries
 }
 
-priv fn inherited_search_path() -> str needs { std.sys.Env } {
-    let found = ""
-    let sep_byte = path_list_sep_byte()
-    let sep = path_list_sep()
-    if std.sys.Env.var_bytes("PATH") is .Some(raw) {
-        let bytes = raw.view_of()
-        let start: u64 = 0
-        let kept: u64 = 0
-        for end in 0..=bytes.len() {
-            if end == bytes.len() || bytes[end] == sep_byte {
-                if decoded(bytes[start..end]) is .Some(dir) {
-                    if kept > 0 {
-                        found.push(sep)
-                    }
-                    found.push(dir)
-                    kept += 1
-                }
-                start = end + 1
+priv fn absolute_dirs(raw: [u8]) -> Vec<str> {
+    let dirs: Vec<str> = []
+    let sep = path_list_sep_byte()
+    let start: u64 = 0
+    for end in 0..=raw.len() {
+        if end == raw.len() || raw[end] == sep {
+            if decoded(raw[start..end]) is .Some(dir) && is_abs_path(dir) {
+                dirs.push(dir.clone())
             }
+            start = end + 1
         }
     }
-    found
+    dirs
 }
 
-priv fn search_path(spec: CommandSpec) -> str needs { std.sys.Env } {
+pub fn search_path_dirs() -> Vec<str> needs { std.sys.Env } {
+    match std.sys.Env.var_bytes("PATH") {
+        .Some(raw) => absolute_dirs(raw.view_of()),
+        .None => [],
+    }
+}
+
+priv fn search_path(spec: CommandSpec) -> Vec<str> needs { std.sys.Env } {
     let found: Option<str> = .None
     for set in spec.env_set {
         if set.name == "PATH" {
@@ -229,14 +254,14 @@ priv fn search_path(spec: CommandSpec) -> str needs { std.sys.Env } {
         }
     }
     if found is .Some(value) {
-        return value.clone()
+        return absolute_dirs(std.bytes.of_str(value).view_of())
     }
     for dropped in spec.env_remove {
         if dropped == "PATH" {
-            return if is_windows() { "" } else { "/usr/bin:/bin" }
+            return if is_windows() { [] } else { ["/usr/bin", "/bin"] }
         }
     }
-    inherited_search_path()
+    search_path_dirs()
 }
 
 priv fn io_failure(e: std.sys.IoError) -> ProcessError {

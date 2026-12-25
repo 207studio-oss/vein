@@ -167,8 +167,8 @@ pub fn ManifestFacts.read(text: str) -> ManifestFacts fails { Unmodelled } {
     facts
 }
 
-priv fn links_into(block: Option<LinkOs>, active: Option<LinkOs>) -> bool {
-    block.is_none() || active.is_none() || block == active
+priv fn links_into(block: Option<LinkOs>, active: LinkOs) -> bool {
+    block.is_none() || block == .Some(active)
 }
 
 priv fn leaves_root(root: str, manifest: str, value: str) -> bool {
@@ -176,7 +176,7 @@ priv fn leaves_root(root: str, manifest: str, value: str) -> bool {
     below(root, vein_sys.normalize_path(joined)).is_none()
 }
 
-pub fn ManifestFacts.objection(facts: ManifestFacts, root: str, manifest: str, compiler_version: Option<str>, pin_ignored: bool, active: Option<LinkOs>) -> Option<str> {
+pub fn ManifestFacts.objection(facts: ManifestFacts, root: str, manifest: str, compiler_version: Option<str>, pin_ignored: bool, active: LinkOs) -> Option<str> {
     for field in facts.link_fields {
         if links_into(field.block, active) { return .Some("native link inputs are not traced (${field.name}:)") }
     }

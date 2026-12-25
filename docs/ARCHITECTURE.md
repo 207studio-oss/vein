@@ -19,7 +19,7 @@ VEIN is a content-addressed cache in front of the Blood compiler. Version 0.1.0 
 
 ## The store
 
-The store root is `$VEIN_HOME`, or `$HOME/.cache/vein` when it is unset (`store.blood`). `StoreCategory` is the registry of its directories; opening the store creates them from it, except `staging/` and `lib/`, which appear when first used:
+The store root is `$VEIN_HOME`, or `$HOME/.cache/vein` when it is unset (`%LOCALAPPDATA%\vein` on Windows) (`store.blood`). The default needs an absolute base directory and never comes from the working directory; with no root, `vein blood` runs uncached. `StoreCategory` is the registry of its directories; opening the store creates them from it, except `staging/` and `lib/`, which appear when first used:
 
 | Directory | Contents |
 | :--- | :--- |
@@ -54,7 +54,7 @@ A run is identified by two digests (`model.blood`, `driver.blood`):
 - **Arguments**, normalized: `cwd=<relative dir>` first, then every argument, with absolute paths inside the workspace rewritten as workspace-relative tokens. VEIN also appends `compiler-role=vein-driver|blood`, `daemon=<off|worktree|shared>` and the library bundle state (`exec.blood`). Test runs add `replay=every-verdict-vouched`.
 - **Environment**: every `BLOOD_*` variable except `BLOOD_DAEMON`, plus a fixed list that can change a compile or its output (`CC`, `CFLAGS`, `LDFLAGS`, `CPATH`, `LIBRARY_PATH`, `SDKROOT`, the Apple deployment targets, `DEVELOPER_DIR`, `SOURCE_DATE_EPOCH`, `NO_COLOR`/`CLICOLOR*`/`FORCE_COLOR`/`TERM`/`COLUMNS`, `CI`, `TZ`, the Android SDK/NDK variables, `VEIN_EPHEMERAL`, `VEIN_DAEMON_PROFILE` and others; see `FIXED_ENV` in `invocation.blood`). Values are hashed, never stored.
 - **Ancestor files**: any `blood-lint.json`, `workspace.blood`, `package.blood` or `package.lock` in a directory above the workspace root (`checkout.blood`).
-- **Toolchain digest** (`toolchain.blood`): the compiler binary, `blood-dev` beside it, its `share/` tree, every standard-library store it can mount (versioned, `std-store.current` pointers and the stores they name, plain `std-store`), and the host C toolchain: the compilers and linkers named by `BLOOD_CC`, `BLOOD_RELEASE_CC`, `BLOOD_DEV_CC`, `BLOOD_LD` and `CC`, `cc`, `clang`, `ld`, `mold`, `ld.lld`, `ld.lld-16` to `ld.lld-23`, LLVM installs under `/usr/lib/llvm-*` and the newest `clang-N` on `PATH`; on macOS, the selected Xcode or Command Line Tools `clang`, `ld` and SDK settings. A per-toolchain index remembers file identities so unchanged files are not re-hashed; `vein toolchain prime` fills it ahead of time.
+- **Toolchain digest** (`toolchain.blood`): the compiler binary, `blood-dev` beside it, its `share/` tree, every standard-library store it can mount (versioned, `std-store.current` pointers and the stores they name, plain `std-store`), and the host C toolchain: the compilers and linkers named by `BLOOD_CC`, `BLOOD_RELEASE_CC`, `BLOOD_DEV_CC`, `BLOOD_LD` and `CC`, `cc`, `clang`, `ld`, `mold`, `ld.lld`, `ld.lld-16` to `ld.lld-23`, LLVM installs under `/usr/lib/llvm-*` and the newest `clang-N` on `PATH`; on Linux, `ar`, `llvm-ar`, `objcopy` and `llvm-objcopy`; on macOS, the selected Xcode or Command Line Tools `clang`, `ld`, `libtool`, `libLTO.dylib` and SDK settings; and the libLLVM libraries Blood probes for, so installing, removing or changing one changes the digest (`host_tools.blood`). A per-toolchain index remembers file identities so unchanged files are not re-hashed; `vein toolchain prime` fills it ahead of time.
 
 ### What the workspace snapshot covers
 
@@ -65,11 +65,13 @@ The snapshot walks the workspace root, skipping `.git`, `.blood`, `.swarm-logs` 
 `classify` in `invocation.blood` decides whether a command is cacheable before anything is hashed:
 
 - Only `build`, `check`, `test` and `lint` are cacheable.
-- Each verb accepts a fixed set of flags. Any other flag, a missing flag value, `--pgo` other than `off`, an empty `--target`, more than one build entry, or `build --json` without `-o` makes the run a bypass. All valid `--target` triples (Linux, macOS, Windows, iOS, WASM/WASI, Android) are cacheable.
+- Each verb accepts a fixed set of flags. Any other flag, a missing flag value, `--pgo` other than `off`, an empty `--target`, more than one build entry, or `build --json` without `-o` makes the run a bypass. `--target` is accepted here and checked against the host below.
 
 After classification, `cached_dispatch` declines (and so bypasses) when:
 
-- a `BLOOD_*` variable points at inputs VEIN cannot trace (`BLOOD_DB`, `BLOOD_STD_STORE`, `BLOOD_SYSROOT`, `BLOOD_STD_SNAPSHOT`, `BLOOD_REPO_ROOT`, `BLOOD_PGO_GENERATE`, `BLOOD_PGO_USE`, `BLOOD_MUSL_SYSROOT`, `BLOOD_UPDATE_TEST_CTRL`, `BLOOD_LIBLLVM`, `BLOOD_LLVM_BIN`);
+- the target is not the host's OS: only targets for the host OS are cacheable, and every other target (iOS, Android, WASM/WASI, another desktop OS, an unrecognized spelling) bypasses, as does a host build with `BLOOD_NATIVE_TARGET` set;
+- an environment entry is not UTF-8, or `BLOOD_CC` does not name an executable file;
+- a `BLOOD_*` variable points at inputs VEIN cannot trace (`BLOOD_DB`, `BLOOD_STD_STORE`, `BLOOD_SYSROOT`, `BLOOD_STD_SNAPSHOT`, `BLOOD_REPO_ROOT`, `BLOOD_PGO_GENERATE`, `BLOOD_PGO_USE`, `BLOOD_MUSL_SYSROOT`, `BLOOD_UPDATE_TEST_CTRL`, `BLOOD_LIBLLVM`, `BLOOD_LLVM_BIN`, `BLOOD_LLVM_DLL`);
 - the directory is not inside a Blood package, an operand is outside the workspace or is another workspace, or an output (`-o`, `--emit-header`) would be written outside the workspace;
 - the store is inside the workspace and not below a dot-directory, or the store lease is unavailable;
 - a manifest names native link inputs the target reads, refers to a path outside the workspace, or pins a different toolchain (below).
@@ -80,7 +82,7 @@ A bypass runs the compiler with the original arguments and environment, inheriti
 
 Blood's `Ffi` manifest block has four `Link` blocks: `common`, `linux`, `macos` and `windows`. For a given target Blood merges `common` with the target OS's block and never reads the paths in the others; it only validates them as text. VEIN does not trace C sources, libraries or linker flags, so any of `c_sources`, `include_dirs`, `lib_dirs`, `ld_flags`, `c_flags`, `libs` or `frameworks` in a block the compile reads makes the run a bypass (`manifest.blood`).
 
-The target OS is the `--target` spelling's OS component when one is given (`linux`, `windows`, or a `darwin`/`macos` prefix, as in Blood's own target parser), otherwise the host OS. The `Link` blocks of the other OSes are ignored. Every block counts when VEIN cannot tell which one is read: when `BLOOD_NATIVE_TARGET` is set (Blood may substitute the host for a spelling it does not accept) or the target names no OS VEIN recognizes. The manifest's bytes are part of the snapshot, so editing an inactive block still changes the key.
+The target OS is the `--target` spelling's OS component when one is given (`linux`, `windows`, or a `darwin`/`macos` prefix, as in Blood's own target parser), otherwise the host OS. A run reaches the manifest checks only when that is the host's OS, so only `common` and the host's block count. The manifest's bytes are part of the snapshot, so editing an inactive block still changes the key.
 
 ### Manifests
 

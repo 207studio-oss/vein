@@ -9,8 +9,6 @@ pub struct Declined {
     pub why: str
 }
 
-priv const ANCESTOR_FILES: str = "blood-lint.json workspace.blood package.blood package.lock"
-
 priv fn has_file(dir: str, name: str) -> bool needs { std.sys.Fs } {
     path_exists(std.path.join(dir, name))
 }
@@ -43,7 +41,7 @@ priv fn ancestor_inputs(mut index: DigestIndex, root: str, mut into: Vec<vein_co
     loop (dir: str = root.clone(), depth: u64 = 1) {
         let up = parent_of(dir)
         if up == dir || up == "." { break }
-        for name in ANCESTOR_FILES.split(" ") {
+        for name in vein_core.PROJECT_FILE_NAMES {
             let path = std.path.join(up, name)
             if path_exists(path) {
                 let input = "@ancestor/$depth/$name"
@@ -78,6 +76,12 @@ priv fn refuse_outside_operands(root: str, here: str, args: [str]) needs { std.s
         if below(root, real).is_none() { fail Declined { why: "operand is outside the workspace: $arg" } }
         if real != root && has_file(real, "workspace.blood") { fail Declined { why: "operand is another workspace: $arg" } }
     }
+}
+
+priv fn unrunnable_cc() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let chosen: str = std.sys.Env.var("BLOOD_CC") ?? ""
+    if chosen.is_empty() { return false }
+    (vein_sys.has_path_sep(chosen) && !vein_sys.is_abs_path(chosen)) || program_path(chosen) is .None
 }
 
 @derive(Copy, Eq, Show)
@@ -128,11 +132,20 @@ priv fn native_override() -> str needs { std.sys.Env } {
     std.text.from_utf8_slice(raw.view_of()) ?? "?"
 }
 
-priv fn invocation_link_os(invocation: Invocation) -> Option<LinkOs> needs { std.sys.Env } {
-    link_os_for(invocation.target, native_override(), std.os.target())
+priv fn host_link_os(target: str) -> LinkOs needs { std.sys.Env } fails { Declined } {
+    let host = std.os.target()
+    let retargeted = native_override()
+    let resolved = link_os_for(target, retargeted, host)
+    if resolved is .Some(os) && resolved == link_os_for("host", "", host) { return os }
+    let why: str = if target == "host" && !retargeted.trim().is_empty() {
+        "BLOOD_NATIVE_TARGET retargets the host build"
+    } else {
+        "the target is not this host's operating system: $target"
+    }
+    fail Declined { why }
 }
 
-priv fn refuse_manifests(root: str, manifests: Vec<ManifestFile>, compiler: Compiler, cache: DigestCache, active: Option<LinkOs>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Declined } {
+priv fn refuse_manifests(root: str, manifests: Vec<ManifestFile>, compiler: Compiler, cache: DigestCache, active: LinkOs) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Declined } {
     let chosen: str = std.sys.Env.var("BLOOD_TOOLCHAIN") ?? ""
     let ignored = !chosen.is_empty()
     let named = ignored && chosen != "local"

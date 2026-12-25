@@ -67,13 +67,14 @@ priv fn check_free(path: str) -> bool needs { std.sys.Fs } fails { LockError } {
     }
 }
 
-priv fn check_free_shared(path: str) -> bool needs { std.sys.Fs } fails { LockError } {
-    match FileLock.try_acquire_shared(path)? {
-        .Some(held) => {
-            FileLock.release(move held)
-            true
-        },
-        .None => false,
+priv fn check_free_shared(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { LockError } {
+    try {
+        let held = FileLock.acquire_shared(path, 0)?
+        FileLock.release(move held)
+        true
+    } catch {
+        LockError.Timeout { .. } => false,
+        LockError.Io { path: at, detail } => fail LockError.Io { path: at, detail },
     }
 }
 
@@ -173,8 +174,8 @@ test "vein_sys shared locks coexist and exclude only exclusive holders" {
         defer std.test.TempDir.close_quiet(move t)
         let path = std.path.join(t.path(), "cache.lock")
         let first = FileLock.acquire_shared(path, 1000)?
-        let second = match (try FileLock.try_acquire_shared(path)) {
-            .Ok(found) => found,
+        let second = match (try FileLock.acquire_shared(path, 0)) {
+            .Ok(found) => Option<FileLock>.Some(found),
             .Err(_) => Option<FileLock>.None,
         }
         let third = check_free_shared(path) ?? false

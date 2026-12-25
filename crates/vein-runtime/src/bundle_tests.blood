@@ -95,7 +95,7 @@ test "vein_runtime only priming creates the library bundle root" {
                 let _ = prime_deps_bundle(other.duplicate(), Compiler { path: stock.clone() }, on.ws)?
                 "primed"
             } catch {
-                DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+                DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } | DriverError.Configuration { detail, .. } => detail.clone(),
                 StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => "store error",
             }
         }
@@ -183,7 +183,7 @@ priv fn check_child_sees(on: Rig, round: u64, set: Vec<(str, str)>, expected: st
         let direct: Vec<str> = ["run"]
         let _ = run_uncached(direct.view_of(), on.ws)?
         check_that(check_last_call(on.tools) == "run root=$expected", "uncached: ${check_last_call(on.tools)}")?
-        check_that(DaemonAction.Status.run()? == 0, "daemon command")?
+        check_that(DaemonAction.Status.run()?.exit_code == 0, "daemon command")?
         check_that(check_last_call(on.tools) == "daemon status root=$expected", "daemon: ${check_last_call(on.tools)}")?
     }
 }
@@ -214,7 +214,7 @@ priv fn check_priming_line(on: Rig, cwd: str) -> str needs { std.os.Libc, std.sy
         let primed = check_primed(on, cwd)?
         "${primed.exit_code} ${primed.coalesced} ${check_text(primed.stdout.clone()).trim()}"
     } catch {
-        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } | DriverError.Configuration { detail, .. } => detail.clone(),
         StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => "store error",
         std.Malformed { .. } => "bad environment",
     }
@@ -317,7 +317,7 @@ priv fn check_every_entry(on: Rig, compiler: str) -> Vec<str> needs { std.os.Lib
             let args = command.split(" ")
             run_blood(args.view_of(), on.ws, on.store.duplicate())?.disposition.name()
         } catch {
-            DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+            DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } | DriverError.Configuration { detail, .. } => detail.clone(),
         }
         found.push(said)
     }
@@ -325,13 +325,13 @@ priv fn check_every_entry(on: Rig, compiler: str) -> Vec<str> needs { std.os.Lib
         let args: Vec<str> = ["check"]
         run_uncached(args.view_of(), on.ws)?.disposition.name()
     } catch {
-        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } | DriverError.Configuration { detail, .. } => detail.clone(),
     }
     found.push(uncached)
     let daemon: str = try {
-        "exit ${DaemonAction.Status.run()?}"
+        "exit ${DaemonAction.Status.run()?.exit_code}"
     } catch {
-        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } | DriverError.Configuration { detail, .. } => detail.clone(),
     }
     found.push(daemon)
     let warmed: str = try {
@@ -353,7 +353,7 @@ priv fn check_every_entry(on: Rig, compiler: str) -> Vec<str> needs { std.os.Lib
     let primed: str = try {
         "primed ${prime_deps_bundle(on.store.duplicate(), Compiler { path: compiler.clone() }, on.ws)?.exit_code}"
     } catch {
-        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } | DriverError.Configuration { detail, .. } => detail.clone(),
         StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => "store error",
     }
     found.push(primed)
@@ -423,8 +423,8 @@ priv fn check_bundled_probe(on: Rig) -> vein_core.ProbeId needs { std.os.Libc, s
     let patch = check_bundle_patch(on.driver, [])?
     provide { std.sys.Env.Overlay(patch) } {
         let args: Vec<str> = ["build"]
-        let exec = with_bundle(ExecutionSpec.resolve(Compiler { path: on.driver.clone() }), on.store.root())
-        let job = Job { store: on.store.duplicate(), exec, args, cwd: on.ws.clone(), checkout: Checkout.discover(on.ws)? }
+        let exec = with_bundle(ExecutionSpec.resolve(Compiler { path: on.driver.clone() }), .Some(on.store.root()))
+        let job = Job { store: on.store.duplicate(), exec, args, cwd: on.ws.clone(), checkout: Checkout.discover(on.ws)?, os: host_link_os("host")?, settings: check_settings() }
         let index = DigestIndex.load(job.store.digest_cache(), "index", job.checkout.root)
         check_prepare(job, mut index)?.probe
     }

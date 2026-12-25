@@ -14,8 +14,16 @@ priv fn host_into(mut report: Report) needs { std.os.Libc, std.sys.Process, std.
     let profile = vein_sys.host_profile()
     report.line("host: ${vein_sys.target_triple_for(profile.os, profile.arch)}, ${profile.cpu_count} cpus")
     report.line(memory_line(vein_sys.memory_snapshot()))
+    try {
+        admission_into(vein_runtime.RunSettings.from_env()?, mut report)
+    } catch {
+        e => report.fail("settings: UNUSABLE, ${e.render()}"),
+    }
+}
+
+priv fn admission_into(settings: vein_runtime.RunSettings, mut report: Report) needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Env } {
     let slots = vein_runtime.host_cpu_slots()
-    let budget = vein_runtime.live_host_budget(slots)
+    let budget = vein_runtime.live_host_budget(slots, settings.mem_limit_bytes)
     let limit: str = match budget.limit_bytes {
         .Some(bytes) => ", VEIN_MEM_LIMIT ${vein_core.format_bytes(bytes)}",
         .None => "",
@@ -30,44 +38,45 @@ priv fn version_of(path: str) -> str needs { std.sys.Process, std.sys.Env, std.s
     text.trim().clone()
 }
 
-priv fn stock_reason() -> str needs { std.sys.Env } {
-    if !(std.sys.Env.var("VEIN_BLOOD_BIN") ?? "").is_empty() { return "chosen by VEIN_BLOOD_BIN" }
-    if std.sys.Env.var("VEIN_DRIVER") == .Some("0") { return "VEIN_DRIVER=0 skips vein-blood-driver" }
-    "no vein-blood-driver was found beside the executable or in ~/.local/bin"
-}
-
-priv fn bundle_into(spec: vein_runtime.ExecutionSpec, root: str, mut report: Report) needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
-    let named: str = std.sys.Env.var("VEIN_LIB_BUNDLE_ROOT") ?? ""
-    if named.is_empty() && std.sys.Env.var_bytes("VEIN_LIB_BUNDLE_ROOT") is .Some(raw) && !raw.view_of().is_empty() {
-        report.line("warning: VEIN_LIB_BUNDLE_ROOT is not valid UTF-8; no library bundle is used")
-        return
-    }
-    let usual = std.path.join(root, "lib")
-    let path: str = if named.is_empty() { usual.clone() } else { named.clone() }
-    let at: str = if named.is_empty() { path.clone() } else { "$path (VEIN_LIB_BUNDLE_ROOT)" }
-    if std.sys.Env.var("VEIN_LIB_BUNDLE") == .Some("0") {
-        report.line("library bundle: disabled by VEIN_LIB_BUNDLE=0: $at")
-    } else if !spec.vein_driver {
-        report.line("library bundle: unused, stock blood does not take one: $at")
-    } else if !vein_runtime.with_bundle(spec, root).lib_bundle.is_empty() {
-        report.line("library bundle: ready at $at")
-    } else if stands(path) {
-        report.line("warning: unsafe library bundle $at is ignored: it must be a real directory, yours, mode 0700")
-    } else {
-        let hint: str = if path == usual { "run vein toolchain prime --deps" } else { "vein toolchain prime --deps seals $usual, not this directory" }
-        report.line("library bundle: not created yet at $at; $hint")
+priv fn origin_reason(origin: vein_runtime.CompilerOrigin) -> str {
+    match origin {
+        .Named => "chosen by VEIN_BLOOD_BIN",
+        .Installed => "vein-blood-driver",
+        .PathDriverDisabled => "VEIN_DRIVER=0 skips vein-blood-driver",
+        .PathNoDriver => "no vein-blood-driver was found beside the executable or in ~/.local/bin",
     }
 }
 
-priv fn stands(path: str) -> bool needs { std.sys.Fs } {
-    try {
-        std.sys.Fs.exists(path)?
-    } catch {
-        std.sys.IoError { .. } => true,
+pub fn bundle_reason(selected: vein_runtime.BundleSelection) -> str {
+    match selected.status {
+        .InvalidEncoding => "VEIN_LIB_BUNDLE_ROOT is not valid UTF-8",
+        .Disabled => "VEIN_LIB_BUNDLE=0 disables it",
+        .StockCompiler => "stock blood does not take one",
+        .NoStoreRoot => NO_STORE_ROOT.clone(),
+        .Ready | .Unsafe | .Absent => if selected.is_default { "${selected.path} is not a usable bundle directory" } else { "VEIN_LIB_BUNDLE_ROOT names another directory" },
     }
 }
 
-priv fn execution_into(compiler: vein_runtime.Compiler, root: str, mut report: Report) needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
+priv fn bundle_into(spec: vein_runtime.ExecutionSpec, root: Option<str>, mut report: Report) needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
+    let selected = vein_runtime.select_bundle(spec.vein_driver, root)
+    let path: str = selected.path.clone()
+    let at: str = if selected.is_default { path.clone() } else { "$path (VEIN_LIB_BUNDLE_ROOT)" }
+    match selected.status {
+        .InvalidEncoding => report.line("warning: ${bundle_reason(selected)}; no library bundle is used"),
+        .NoStoreRoot => report.line("library bundle: unused, ${bundle_reason(selected)}"),
+        .Disabled => report.line("library bundle: disabled by VEIN_LIB_BUNDLE=0: $at"),
+        .StockCompiler => report.line("library bundle: unused, ${bundle_reason(selected)}: $at"),
+        .Ready => report.line("library bundle: ready at $at"),
+        .Unsafe => report.line("warning: unsafe library bundle $at is ignored: it must be a real directory, yours, mode 0700"),
+        .Absent => {
+            let usual: str = if root is .Some(store) { std.path.join(store, "lib") } else { "" }
+            let hint: str = if path == usual { "run vein toolchain prime --deps" } else { "vein toolchain prime --deps seals $usual, not this directory" }
+            report.line("library bundle: not created yet at $at; $hint")
+        }
+    }
+}
+
+priv fn execution_into(compiler: vein_runtime.Compiler, root: Option<str>, mut report: Report) needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
     let spec = vein_runtime.ExecutionSpec.resolve(compiler)
     report.line(spec.describe())
     if spec.refusal() is .Some(why) { report.fail("daemon: UNUSABLE, $why") }
@@ -77,19 +86,20 @@ priv fn execution_into(compiler: vein_runtime.Compiler, root: str, mut report: R
     bundle_into(spec, root, mut report)
 }
 
-priv fn compiler_into(root: str, mut report: Report) needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let compiler_opt = try {
-        Option.Some(vein_runtime.Compiler.locate()?)
+priv fn compiler_into(root: Option<str>, mut report: Report) needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let located = try {
+        Option.Some(vein_runtime.Compiler.locate_with_origin()?)
     } catch {
         e => {
             report.fail("compiler: UNUSABLE, ${e.render()}")
             return
         }
     }
-    let .Some(compiler) = compiler_opt else { return }
-    let path: str = compiler.path.clone()
-    let mode: str = if compiler.is_vein_driver() { " (vein-blood-driver)" } else { " (${stock_reason()})" }
-    report.line("compiler: $path$mode")
+    let .Some(found) = located else { return }
+    let path: str = found.compiler.path.clone()
+    let why: str = if found.compiler.is_vein_driver() { "vein-blood-driver" } else { origin_reason(found.origin) }
+    report.line("compiler: $path ($why)")
+    let compiler = vein_runtime.Compiler { path: path.clone() }
     execution_into(compiler, root, mut report)
     try {
         report.line("compiler version: ${version_of(path)?}")
@@ -111,7 +121,11 @@ priv fn probe_store(root: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys
     store.root()
 }
 
-priv fn store_into(root: str, mut report: Report) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+priv fn store_into(store_root: Option<str>, mut report: Report) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let .Some(root) = store_root else {
+        report.fail("store: UNUSABLE, $NO_STORE_ROOT")
+        return
+    }
     try {
         report.line("store: ${probe_store(root)?} (write, read, delete ok)")
     } catch {
@@ -146,7 +160,7 @@ priv fn remote_into(mut report: Report) needs { std.sys.Env, std.sys.Fs, std.sys
     }
 }
 
-pub fn run_doctor(root: str) -> Report needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+pub fn run_doctor(root: Option<str>) -> Report needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let report = Report.new()
     host_into(mut report)
     compiler_into(root, mut report)

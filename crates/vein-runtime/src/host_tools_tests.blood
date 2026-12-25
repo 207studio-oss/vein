@@ -1,0 +1,118 @@
+namespace vein_runtime
+
+const TOOL_BODY: str = "#!/bin/sh\n"
+const CHANGED_BODY: str = "#!/bin/sh\nexit 1\n"
+
+priv fn check_table_digest(cache: DigestCache, compiler: str, host: ToolHost) -> vein_core.Digest needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    let bin = parent_of(compiler)
+    let candidates = Candidates {
+        compiler: compiler.clone(),
+        dev_tool: std.path.join(bin, "blood-dev"),
+        share: std.path.join(bin, "share"),
+        std_inputs: [],
+        host: host_tools(host, bin),
+    }
+    let index = toolchain_index(cache, candidates)
+    measure_candidates(candidates, move index)?.digest
+}
+
+priv fn check_tool_counts(cache: DigestCache, compiler: str, host: ToolHost, path: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, PathError, CheckFailed } {
+    let before = check_table_digest(cache, compiler, host)?
+    if path_exists(path) {
+        check_program_text(path, CHANGED_BODY)?
+        check_that(check_table_digest(cache, compiler, host)? != before, "changing $path")?
+        std.sys.Fs.remove(path)?
+        check_that(check_table_digest(cache, compiler, host)? != before, "removing $path")?
+        check_program_text(path, TOOL_BODY)?
+    } else {
+        check_program_text(path, TOOL_BODY)?
+        let added = check_table_digest(cache, compiler, host)?
+        check_that(added != before, "adding $path")?
+        check_program_text(path, CHANGED_BODY)?
+        check_that(check_table_digest(cache, compiler, host)? != added, "changing $path")?
+        std.sys.Fs.remove(path)?
+    }
+    check_that(check_table_digest(cache, compiler, host)? == before, "restoring $path")?
+}
+
+priv fn check_every_tool(root: str, host: ToolHost, required: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, PathError, CheckFailed } {
+    let compiler = std.path.join(root, "compiler/blood")
+    check_program_text(compiler, TOOL_BODY)?
+    let cache = DigestCache.with_window(std.path.join(root, "cache"), 3_600_000_000_000)
+    let tools = host_tools(host, parent_of(compiler))
+    let slots: Vec<str> = [tool.slot.clone() for tool in tools]
+    for slot in required {
+        check_that(slots.contains(slot), "the table lacks $slot")?
+    }
+    for tool in tools {
+        check_that(!tool.path.contains("wasm-ld"), "an unreachable wasm linker is listed")?
+        check_tool_counts(cache, compiler, host, tool.path)?
+    }
+}
+
+priv fn check_tool_env(root: str) -> std.sys.EnvPatch needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let bin = std.path.join(root, "bin")
+    for name in ["clang", "clang-19", "ld", "ar", "llvm-ar", "llvm-ar-19", "objcopy", "llvm-objcopy"] {
+        check_program_text(std.path.join(bin, name), TOOL_BODY)?
+    }
+    let chosen = std.path.join(root, "chosen/cc")
+    check_program_text(chosen, TOOL_BODY)?
+    check_program_text(std.path.join(root, "chosen/llvm-objcopy"), TOOL_BODY)?
+    std.sys.EnvPatch.new().set("PATH", bin)?.set("CC", chosen)?.unset("BLOOD_CC").unset("BLOOD_RELEASE_CC").unset("BLOOD_DEV_CC").unset("BLOOD_LD")
+}
+
+test "vein_runtime every Linux table tool changes the toolchain digest when added, changed or removed" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-linux-tools")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        let patch = check_tool_env(root)?
+        provide { std.sys.Env.Overlay(patch) } {
+            let host = ToolHost { os: .Linux, root: std.path.join(root, "sys"), developer: std.path.join(root, "no-developer") }
+            check_every_tool(root, host, [
+                "env:CC", "path:ar", "path:llvm-ar", "path:llvm-ar-19", "path:objcopy", "path:llvm-objcopy", "path:newest-clang", "sibling:llvm-objcopy",
+                "/usr/bin/ar", "/bin/llvm-ar", "/usr/bin/objcopy", "/bin/llvm-objcopy", "/usr/lib/llvm-19/bin/ar", "/usr/lib/llvm-23/bin/llvm-objcopy", "/usr/bin/ld.bfd",
+                "/usr/lib/x86_64-linux-gnu/libLLVM.so.23.1", "/usr/lib/llvm-18/lib/libLLVM.so.18.1",
+            ])?
+        }
+    }
+}
+
+test "vein_runtime every Apple table tool changes the toolchain digest when added, changed or removed" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-apple-tools")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        let patch = check_tool_env(root)?
+        provide { std.sys.Env.Overlay(patch) } {
+            let developer = std.path.join(root, "developer")
+            std.sys.Fs.make_dir_all(developer)?
+            let host = ToolHost { os: .MacOs, root: std.path.join(root, "sys"), developer: developer.clone() }
+            check_every_tool(root, host, [
+                "env:CC", "developer:usr/bin/libtool", "developer:usr/lib/libLTO.dylib",
+                "developer:Toolchains/XcodeDefault.xctoolchain/usr/bin/libtool", "developer:Toolchains/XcodeDefault.xctoolchain/usr/lib/libLTO.dylib",
+                "/opt/homebrew/opt/llvm@23/lib/libLLVM.23.1.dylib", "/opt/homebrew/opt/llvm/lib/libLLVM.23.1.dylib", "/usr/local/opt/llvm@23/lib/libLLVM.23.1.dylib",
+                "/opt/homebrew/opt/llvm/lib/libLLVM.dylib", "/usr/local/opt/llvm/lib/libLLVM.dylib",
+            ])?
+        }
+    }
+}
+
+test "vein_runtime the Windows table lists every LLVM library the compiler probes" {
+    provide { std.sys.Host } {
+        let patch = std.sys.EnvPatch.new().set("USERPROFILE", "C:\\Users\\me")?.set("PATH", "")?
+        provide { std.sys.Env.Overlay(patch) } {
+            let host = ToolHost { os: .Windows, root: "", developer: "/vein/no-developer" }
+            let paths: Vec<str> = [tool.path.clone() for tool in host_tools(host, "/toolchain")]
+            for path in [
+                "/toolchain/LLVM-C.dll",
+                "C:\\Program Files\\LLVM\\bin\\LLVM-C.dll",
+                "C:\\Users\\me\\scoop\\apps\\llvm\\current\\bin\\LLVM-C.dll",
+                "C:\\Program Files (x86)\\Microsoft Visual Studio\\18\\BuildTools\\VC\\Tools\\Llvm\\x64\\bin\\LLVM-C.dll",
+                "C:\\Program Files\\Microsoft Visual Studio\\2022\\Insiders\\VC\\Tools\\Llvm\\ARM64\\bin\\LLVM-C.dll",
+            ] {
+                assert paths.contains(path)
+            }
+        }
+    }
+}

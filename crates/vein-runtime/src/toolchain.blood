@@ -44,7 +44,6 @@ priv fn resolved_compiler(path: str) -> Compiler needs { std.sys.Fs } fails { Dr
 }
 
 priv fn installed_driver(exe_dir: Option<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    if std.sys.Env.var("VEIN_DRIVER") == .Some("0") { return .None }
     if exe_dir is .Some(dir) && vein_sys.is_abs_path(dir) {
         for name in vein_sys.exe_candidates(DRIVER_NAME) {
             let beside = std.path.join(dir, name)
@@ -60,53 +59,41 @@ priv fn installed_driver(exe_dir: Option<str>) -> Option<str> needs { std.sys.En
     .None
 }
 
-priv fn search_dirs() -> Vec<str> needs { std.sys.Env } {
-    let dirs: Vec<str> = []
-    let .Some(raw) = std.sys.Env.var_bytes("PATH") else { return dirs }
-    let bytes = raw.view_of()
-    let sep = vein_sys.path_list_sep_byte()
-    let start: u64 = 0
-    for end in 0..=bytes.len() {
-        if end == bytes.len() || bytes[end] == sep {
-            let dir = std.text.from_utf8_slice(bytes[start..end]) ?? ""
-            if vein_sys.is_abs_path(dir) { dirs.push(dir.clone()) }
-            start = end + 1
-        }
-    }
-    dirs
+@derive(Copy, Eq, Show)
+pub enum CompilerOrigin { Named, Installed, PathDriverDisabled, PathNoDriver }
+
+pub struct LocatedCompiler {
+    pub compiler: Compiler
+    pub origin: CompilerOrigin
 }
 
-priv fn on_search_path(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    for dir in search_dirs() {
-        for probe in vein_sys.exe_candidates(name) {
-            let candidate = std.path.join(dir, probe)
-            if executable_at(candidate) { return .Some(candidate) }
-        }
-    }
-    .None
+priv fn located(path: str, origin: CompilerOrigin) -> LocatedCompiler needs { std.sys.Fs } fails { DriverError } {
+    LocatedCompiler { compiler: resolved_compiler(path)?, origin }
 }
 
-priv fn compiler_in(exe_dir: Option<str>) -> Compiler needs { std.sys.Env, std.sys.Fs } fails { DriverError } {
+priv fn compiler_in(exe_dir: Option<str>) -> LocatedCompiler needs { std.sys.Env, std.sys.Fs } fails { DriverError } {
     let named: str = std.sys.Env.var("VEIN_BLOOD_BIN") ?? ""
-    if named.is_empty() {
-        if installed_driver(exe_dir) is .Some(driver) { return resolved_compiler(driver)? }
-        let .Some(found) = on_search_path("blood") else { fail DriverError.CompilerNotFound { detail: "program not found: blood" } }
-        return resolved_compiler(found)?
+    let disabled = std.sys.Env.var("VEIN_DRIVER") == .Some("0")
+    if named.is_empty() && !disabled {
+        if installed_driver(exe_dir) is .Some(driver) { return located(driver, .Installed)? }
     }
-    if !vein_sys.has_path_sep(named) {
-        let .Some(found) = on_search_path(named) else { fail DriverError.CompilerNotFound { detail: "program not found: $named" } }
-        return resolved_compiler(found)?
-    }
+    let wanted: str = if named.is_empty() { "blood" } else { named.clone() }
     let found = try {
-        vein_sys.find_program(named)?
+        vein_sys.find_program(wanted)?
     } catch {
         e => fail DriverError.CompilerNotFound { detail: process_detail(e) },
     }
-    resolved_compiler(found)?
+    let origin: CompilerOrigin = if !named.is_empty() { .Named } else if disabled { .PathDriverDisabled } else { .PathNoDriver }
+    located(found, origin)?
+}
+
+pub fn Compiler.locate_with_origin() -> LocatedCompiler needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { DriverError } {
+    compiler_in(vein_sys.current_exe_dir())?
 }
 
 pub fn Compiler.locate() -> Compiler needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { DriverError } {
-    compiler_in(vein_sys.current_exe_dir())?
+    let found = Compiler.locate_with_origin()?
+    Compiler { path: found.compiler.path.clone() }
 }
 
 priv const VERSION_MAGIC: str = "VEIN-VERSION-1"
@@ -197,106 +184,6 @@ pub fn pin_matches(pin: str, version: Option<str>) -> bool {
     version == .Some(wanted)
 }
 
-priv fn program_path(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    match (try vein_sys.find_program(name)) {
-        .Ok(found) => .Some(found.clone()),
-        .Err(_) => .None,
-    }
-}
-
-priv fn clang_major(name: str) -> Option<u64> {
-    if !name.starts_with("clang-") || name.len() == 6 { return .None }
-    for i in 6..name.len() {
-        if name.byte(i) < '0' || name.byte(i) > '9' { return .None }
-    }
-    try {
-        .Some(std.num.parse_u64(name[6..name.len()])?)
-    } catch {
-        std.Malformed { .. } => .None,
-        std.Overflow { .. } => .None,
-    }
-}
-
-priv fn newest_versioned_clang() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    let major: u64 = 0
-    let best: Option<str> = .None
-    for dir in search_dirs() {
-        let entries = try {
-            std.sys.Fs.list(dir)?
-        } catch {
-            std.sys.IoError { .. } => continue,
-        }
-        for entry in entries {
-            let .Some(found) = clang_major(entry.name) else { continue }
-            let candidate = std.path.join(dir, entry.name)
-            if found > major && executable_at(candidate) {
-                major = found
-                best = .Some(candidate.clone())
-            }
-        }
-    }
-    best
-}
-
-priv fn linker_names() -> Vec<str> {
-    let names: Vec<str> = ["cc", "clang", "ld", "lld-link", "link", "wasm-ld", "mold", "ld.mold", "ld.lld"]
-    for version in OLDEST_LLD..=NEWEST_LLD {
-        names.push("ld.lld-$version")
-    }
-    names
-}
-
-priv fn path_toolchain_tools() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let paths: Vec<str> = []
-    for name in linker_names() {
-        if program_path(name) is .Some(found) { paths.push(found.clone()) }
-        for dir in ["/usr/bin", "/bin"] {
-            let fixed = std.path.join(dir, name)
-            if path_exists(fixed) && !paths.contains(fixed) { paths.push(fixed.clone()) }
-        }
-    }
-    for version in OLDEST_LLD..=NEWEST_LLD {
-        let keg = "/usr/lib/llvm-$version/bin/ld.lld"
-        if path_exists(keg) { paths.push(keg.clone()) }
-    }
-    if newest_versioned_clang() is .Some(clang) { paths.push(clang.clone()) }
-    paths
-}
-
-priv fn host_tool_paths_for(developer: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let paths: Vec<str> = []
-    for name in ["BLOOD_CC", "BLOOD_RELEASE_CC", "BLOOD_DEV_CC", "BLOOD_LD", "CC"] {
-        if std.sys.Env.var(name) is .Some(chosen) {
-            if program_path(chosen) is .Some(found) { paths.push(found.clone()) }
-        }
-    }
-    if path_exists(developer) {
-        for tool in ["usr/bin/clang", "usr/bin/ld", "Toolchains/XcodeDefault.xctoolchain/usr/bin/clang", "Toolchains/XcodeDefault.xctoolchain/usr/bin/ld", "SDKs/MacOSX.sdk/SDKSettings.json"] {
-            paths.push(std.path.join(developer, tool))
-        }
-        for name in ["clang", "ld", "wasm-ld"] {
-            if program_path(name) is .Some(found) { paths.push(found.clone()) }
-        }
-    } else {
-        for tool in path_toolchain_tools() {
-            paths.push(tool.clone())
-        }
-        if vein_sys.is_windows() {
-            for dll in ["LLVM-C.dll"] {
-                if program_path(dll) is .Some(found) && !paths.contains(found) { paths.push(found.clone()) }
-            }
-        }
-    }
-    paths
-}
-
-priv fn host_tool_paths() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let selected: str = std.sys.Env.var("DEVELOPER_DIR") ?? "/var/db/xcode_select_link"
-    host_tool_paths_for(if path_exists(selected) { selected } else { "/Library/Developer/CommandLineTools" })
-}
-
-priv const OLDEST_LLD: u64 = 16
-priv const NEWEST_LLD: u64 = 23
 priv const POINTER_LIMIT: u64 = 512
 
 priv struct StdInput {
@@ -310,7 +197,7 @@ priv struct Candidates {
     dev_tool: str
     share: str
     std_inputs: Vec<StdInput>
-    host: Vec<str>
+    host: Vec<HostTool>
 }
 
 priv fn exe_suffix(path: str) -> Option<str> {
@@ -391,7 +278,7 @@ priv fn toolchain_candidates(c: Compiler) -> Candidates needs { std.sys.Fs, std.
         dev_tool: std.path.join(bin, "blood-dev"),
         share: std.path.join(bin, "share"),
         std_inputs: std_inputs(c.path),
-        host: host_tool_paths(),
+        host: host_tools(live_tool_host(), bin),
     }
 }
 
@@ -490,7 +377,7 @@ priv fn candidate_name(candidates: Candidates) -> str {
         lines.push("${input.label}=${input.path}")
     }
     for tool in candidates.host {
-        lines.push("host=$tool")
+        lines.push("host=${tool.path}")
     }
     std.text.join(lines, "\n")
 }
@@ -517,9 +404,10 @@ priv fn measure_candidates(candidates: Candidates, move loaded: DigestIndex) -> 
     measure_share(mut index, candidates.share, mut measure)?
     measure_std_inputs(mut index, candidates.std_inputs, mut measure)?
     for tool in candidates.host {
-        let real = resolved_tool(tool)?
-        measure.marks.push("candidate|$tool|$real")
+        let real = resolved_tool(tool.path)?
+        measure.marks.push("candidate|${tool.path}|$real")
         if measure_file(mut index, real, mut measure)? is .Some(digest) {
+            measure.hasher.str(tool.slot)
             measure.hasher.str(leaf_name(real))
             measure.hasher.digest(digest)
         }
@@ -588,8 +476,8 @@ priv fn stamp_toolchain(cache: DigestCache, c: Compiler) -> ToolchainStamp needs
         }
     }
     for tool in candidates.host {
-        let real = resolved_tool(tool)?
-        stamp.marks.push("candidate|$tool|$real")
+        let real = resolved_tool(tool.path)?
+        stamp.marks.push("candidate|${tool.path}|$real")
         stamp_file(index, real, mut stamp)?
     }
     stamp
@@ -636,7 +524,7 @@ priv fn measure_toolchain_while(cache: DigestCache, c: Compiler, mut watch: Chil
         if input.pointer { hash_tool_watching(mut index, input.path, mut watch)? }
     }
     for tool in candidates.host {
-        hash_tool_watching(mut index, resolved_tool(tool)?, mut watch)?
+        hash_tool_watching(mut index, resolved_tool(tool.path)?, mut watch)?
     }
     let state = measure_candidates(candidates, move index)?
     note_child_exit(mut watch)

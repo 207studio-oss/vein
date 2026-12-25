@@ -17,7 +17,7 @@ priv fn check_quiet_patch(compiler: str) -> std.sys.EnvPatch fails { std.Malform
 priv fn check_job(store: CasStore, ws: str) -> Job needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { DriverError, Declined, CheckFailed } {
     let args: Vec<str> = ["build"]
     let exec = ExecutionSpec.resolve(Compiler.locate()?)
-    Job { store: store.duplicate(), exec, args, cwd: ws.clone(), checkout: Checkout.discover(ws)? }
+    Job { store: store.duplicate(), exec, args, cwd: ws.clone(), checkout: Checkout.discover(ws)?, os: host_link_os("host")?, settings: check_settings() }
 }
 
 priv fn check_prepare(job: Job, mut index: DigestIndex) -> Prepared needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Declined } {
@@ -137,8 +137,6 @@ priv fn check_complete_replays(root: str, variant: str) needs { std.os.Libc, std
 
         std.sys.Fs.remove(out)?
         let other_home = std.path.join(root, "other-home")
-        let other = check_store(std.path.join(root, "other-home-links"))?
-        let _ = other
         let remote = check_clean_patch([("VEIN_REMOTE_URL", url.clone()), ("VEIN_BLOOD_BIN", compiler.clone()), ("DEVELOPER_DIR", std.path.join(parent_of(compiler), "developer"))])?
         provide { std.sys.Env.Overlay(remote) } {
             let pulled = check_fake(other_home, ws, compiler, "build", "60000")

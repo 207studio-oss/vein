@@ -38,7 +38,7 @@ Flags take their value as `--flag value` or `--flag=value`; an empty value is an
 vein blood <blood arguments...>
 ```
 
-Runs the compiler with your arguments, serving the result from the cache when it can (see [Caching rules](#caching-rules-for-vein-blood)). Its standard output, standard error and exit code are the compiler's, or the replayed copies of them. If the store cannot be opened, VEIN prints `vein: warning: cache disabled, <reason>` and runs the compiler uncached.
+Runs the compiler with your arguments, serving the result from the cache when it can (see [Caching rules](#caching-rules-for-vein-blood)). Its standard output, standard error and exit code are the compiler's, or the replayed copies of them. If the store cannot be opened, or there is no [store root](#environment-variables), VEIN prints `vein: warning: cache disabled, <reason>` and runs the compiler uncached. An invalid `VEIN_MEM_LIMIT` or `VEIN_OUTPUT_LOCK_MS` exits 2 before the compiler starts. If VEIN cannot write the output it relays (for example, a full disk) and the compiler exited 0, the command exits 1; a non-zero compiler code is kept, and a closed pipe is not an error.
 
 ### `vein doctor`
 
@@ -48,15 +48,15 @@ Prints one line per check and exits 1 if any check is unusable. Warnings do not 
 | :--- | :--- |
 | `host: <triple>, <n> cpus` | Host triple and CPU count |
 | `memory: <available> available of <total>, swap <used>, pressure <normal\|warn\|critical>` | Live host memory; `(estimated: host memory could not be read)` when it falls back to defaults |
-| `admission: <n> cpu slots, <size> headroom[, VEIN_MEM_LIMIT <size>]` | The budget concurrent compiles are admitted against |
+| `admission: <n> cpu slots, <size> headroom[, VEIN_MEM_LIMIT <size>]` | The budget concurrent compiles are admitted against. An invalid `VEIN_MEM_LIMIT` or `VEIN_OUTPUT_LOCK_MS` replaces it with the failure `settings: UNUSABLE, invalid <name>: …` |
 | `compiler: <path> (<why>)` | The compiler VEIN will run: `(vein-blood-driver)`, `(chosen by VEIN_BLOOD_BIN)`, `(VEIN_DRIVER=0 skips vein-blood-driver)` or `(no vein-blood-driver was found beside the executable or in ~/.local/bin)` |
 | `daemon: <off\|worktree\|shared> (<reason>)` | The daemon mode and why it was chosen |
-| `library bundle: …` | `ready at`, `not created yet at … ; run vein toolchain prime --deps`, `unused, stock blood does not take one`, or `disabled by VEIN_LIB_BUNDLE=0` |
+| `library bundle: …` | `ready at`, `not created yet at … ; run vein toolchain prime --deps`, `unused, stock blood does not take one`, `unused, no store root; …`, or `disabled by VEIN_LIB_BUNDLE=0`; also `warning: unsafe library bundle …` and `warning: VEIN_LIB_BUNDLE_ROOT is not valid UTF-8; no library bundle is used` |
 | `compiler version: <banner>` | The compiler's own `--version` line, asked with `BLOOD_TOOLCHAIN=local` so a pinned workspace cannot redirect it |
 | `store: <root> (write, read, delete ok)` | A probe object was written, read back and deleted |
 | `remote: <endpoint> (read-only\|read-write, token set\|no token)` and `remote health: …` | Remote configuration and a `/v1/health` request (or a directory listing for `file://`). A `file://` remote uses no token. A failed request prints `warning: unreachable` without the transport error, which can repeat the URL |
 
-Failing lines read `compiler: UNUSABLE, …`, `daemon: UNUSABLE, …` (for example `VEIN_DAEMON=on` without `vein-blood-driver`) or `store: UNUSABLE at …`.
+Failing lines read `compiler: UNUSABLE, …`, `daemon: UNUSABLE, …` (for example `VEIN_DAEMON=on` without `vein-blood-driver`) `settings: UNUSABLE, …`, `store: UNUSABLE at …` or `store: UNUSABLE, no store root; set HOME or VEIN_HOME`.
 
 ### `vein status`
 
@@ -109,7 +109,7 @@ vein serve [--bind HOST:PORT] [--dir DIR] [--token TOKEN]
 | Option | Default |
 | :--- | :--- |
 | `--bind` | `127.0.0.1:7878`. The host must be `localhost` or an IPv4 address. |
-| `--dir` | `$VEIN_HOME/remote-server` |
+| `--dir` | `$VEIN_HOME/remote-server`. With `--dir`, the server needs no store root |
 | `--token` | `VEIN_SERVE_TOKEN`. `--token` is visible in `ps`; prefer the variable. |
 
 Starts the HTTP/1.1 cache server and prints `vein: serving <dir> on http://<host>:<port> (<auth>)`. With a token, every route, including `/v1/health`, needs `Authorization: Bearer <token>`. Set `VEIN_SERVE_WRITE_TOKEN` to require a separate token for uploads; reads then accept either token. If `VEIN_SERVE_TOKEN` or `VEIN_SERVE_WRITE_TOKEN` is not valid UTF-8, the server does not start: it prints `vein: <variable> is not valid UTF-8` and exits 2. With `--token`, `VEIN_SERVE_TOKEN` is not read. Binding to a non-loopback address without a token is refused: `refusing to listen on <addr> without a token; set VEIN_SERVE_TOKEN` (exit 2). The server runs until it receives `SIGINT` or `SIGTERM`. Routes and verification are described in [ARCHITECTURE.md](ARCHITECTURE.md#vein-serve).
@@ -130,7 +130,7 @@ time: <duration>
 
 It exits 1 with `not saved: …` when a toolchain file changed too recently to be trusted. A compile relinks the standard library's files, so the next lookup hashes them again: prime after building, not before.
 
-`--deps` first seals the locked packages of the workspace in the current directory into a library bundle at `$VEIN_HOME/lib` (needs `vein-blood-driver`), printing `library bundle: <path>`, `bundle time: …, coalesced: yes|no` and the driver's `lib-bundle:` lines, then primes the toolchain. If sealing fails it prints `library bundle: not sealed …`, still primes, and exits 1.
+`--deps` first seals the locked packages of the workspace in the current directory into a library bundle at `$VEIN_HOME/lib` (needs `vein-blood-driver`), printing `library bundle: <path>`, `bundle time: …, coalesced: yes|no` and the driver's `lib-bundle:` lines, then primes the toolchain. If sealing fails it prints `library bundle: not sealed …`, still primes, and exits 1. A `VEIN_LIB_BUNDLE_ROOT` that is not UTF-8 fails the same way, without running the compiler. Priming the bundle also fails when any other environment entry is not UTF-8.
 
 ### `vein daemon`
 
@@ -138,7 +138,7 @@ It exits 1 with `not saved: …` when a toolchain file changed too recently to b
 vein daemon start|stop|status
 ```
 
-Runs `<compiler> daemon <action>` with the daemon enabled, for this worktree or, with `VEIN_DAEMON=shared` and `vein-blood-driver`, for the shared daemon. Exit code is the compiler's.
+Runs `<compiler> daemon <action>` with the daemon enabled, for this worktree or, with `VEIN_DAEMON=shared` and `vein-blood-driver`, for the shared daemon. Exit code is the compiler's, or 1 if it exited 0 and its output could not be written (a closed pipe is not an error). It fails when an environment entry is not UTF-8.
 
 ### `vein watch`
 
@@ -146,11 +146,11 @@ Runs `<compiler> daemon <action>` with the daemon enabled, for this worktree or,
 vein watch [--poll-ms N] -- <blood args...>
 ```
 
-Polls the workspace's source and manifest stamps every `N` ms (default 200, range 1 to 60000). It runs the build once its first poll has settled, and again after each edit whose stamps stayed unchanged for one poll, skipping content it has already built. Each run is a real `vein blood <args>` in the workspace: it writes the `-o` file and uses CPU. It prints `vein watch: cycle <n>: <disposition>, exit <code>, <ms> ms` or `vein watch: cycle <n>: not run: <reason>`. The arguments must be cacheable (see [below](#what-is-cached)). Ctrl-C stops it; `vein watch` and `vein bench` run under a small supervisor that stops the whole process group and removes its temporary directory.
+Polls the workspace's source and manifest stamps every `N` ms (default 200, range 1 to 60000). It runs the build once its first poll has settled, and again after each edit whose stamps stayed unchanged for one poll, skipping content it has already built. Each run is a real `vein blood <args>` in the workspace: it writes the `-o` file and uses CPU. It prints `vein watch: cycle <n>: <disposition>, exit <code>, <ms> ms` or `vein watch: cycle <n>: not run: <reason>`. The arguments must be cacheable (see [below](#what-is-cached)). Ctrl-C stops it with exit 0. `vein watch` and `vein bench` run under a small supervisor that stops the whole process group. `vein watch` keeps your `TMPDIR`, so it uses the same compiler daemon as your own builds.
 
 ### `vein bench`
 
-Generates a 41-file, 361-function Blood project in a temporary directory and measures VEIN against plain `blood` with the compiler VEIN would use, 6 samples per row, alternating which goes first. Rows: warm hit, zero-cache misses into an empty store (with and without a primed toolchain), a hit from a second worktree, remote cache hits on an empty local store from a `file://` remote and from `vein serve`, a one-file edit, a `vein watch` pre-warmed edit, and fresh edited worktrees under each `VEIN_FORK` policy. It prints the load average (with a warning when it exceeds the CPU count), medians and ranges, per-pair differences and ratios, then either `checks: every hit and miss had the expected disposition; every hit was byte-identical` (exit 0) or one `FAILED …` line per problem (exit 1).
+Generates a 41-file, 361-function Blood project in a temporary directory and measures VEIN against plain `blood` with the compiler VEIN would use, 6 samples per row, alternating which goes first. Rows: warm hit, zero-cache misses into an empty store (with and without a primed toolchain), a hit from a second worktree, remote cache hits on an empty local store from a `file://` remote and from `vein serve`, a one-file edit, a `vein watch` pre-warmed edit, and fresh edited worktrees under each `VEIN_FORK` policy. It prints the load average (with a warning when it exceeds the CPU count), medians and ranges, per-pair differences and ratios, then either `checks: every hit and miss had the expected disposition; every hit was byte-identical` (exit 0) or one `FAILED …` line per problem (exit 1). It works in a private scratch `TMPDIR` that is removed afterwards. Interrupting it exits 128 plus the signal number (130 for `SIGINT`, 143 for `SIGTERM`).
 
 ## Caching rules for `vein blood`
 
@@ -160,12 +160,14 @@ Only these subcommands are cacheable. Global flags may come before the subcomman
 
 | Subcommand | Flags that take a value | Switches |
 | :--- | :--- | :--- |
-| `build` | `-o`, `--emit` (`exe`, `dylib`, `cdylib`, `staticlib`), `--opt`, `--lto`, `--pgo` (only `off`), `--emit-header`, `--rt-prefix`, `--state-type`, `--target` (Linux or Darwin, not Android) | `--dev`, `--release`, `--asan`, `--tsan`, `--ubsan` |
+| `build` | `-o`, `--emit` (`exe`, `dylib`, `cdylib`, `staticlib`), `--opt`, `--lto`, `--pgo` (only `off`), `--emit-header`, `--rt-prefix`, `--state-type`, `--target` (the host's OS only) | `--dev`, `--release`, `--asan`, `--tsan`, `--ubsan` |
 | `check` | none | none |
 | `test` | `-k`, `--tag`, `--skip-tag`, `--engine`, `--timeout`, `--slowest`, `--trials`, `--shrink-probes` | `--exact`, `-x`, `--fail-fast`, `--all-reaching`, `--list`, `--dev`, `--release`, `--guard` (also `--guard=…`), `--asan`, `--tsan`, `--ubsan`, `--show-output` |
 | `lint` | `--entry` | `--dead`, `--dry-run` |
 
 Positional arguments are allowed (one entry at most for `build`) and must stay inside the workspace. `build --json` needs `-o`, because the output name cannot be recovered from JSON output. Everything else, including `blood run`, `blood lint --fix`, `blood pkg …` and any unlisted flag, is a bypass.
+
+Only targets for the host OS are cacheable. A `--target` for any other OS (iOS, Android, WASM/WASI, another desktop OS) or a spelling that names no OS VEIN recognizes bypasses the cache.
 
 ### Dispositions and `VEIN_LOG`
 
@@ -194,7 +196,11 @@ The note on a `bypass` line is one of:
 | `not a cacheable subcommand` | Not `build`, `check`, `test` or `lint` |
 | `unsupported flag: <flag>`, `unsupported value for <flag>`, `flag is missing its value: <flag>` | See [What is cached](#what-is-cached) |
 | `more than one entry`, `output name is not recoverable from --json` | `build` restrictions |
-| `<NAME> points at inputs VEIN cannot trace` | One of `BLOOD_DB`, `BLOOD_STD_STORE`, `BLOOD_SYSROOT`, `BLOOD_STD_SNAPSHOT`, `BLOOD_REPO_ROOT`, `BLOOD_PGO_GENERATE`, `BLOOD_PGO_USE`, `BLOOD_MUSL_SYSROOT`, `BLOOD_UPDATE_TEST_CTRL`, `BLOOD_LIBLLVM`, `BLOOD_LLVM_BIN` is set |
+| `<NAME> points at inputs VEIN cannot trace` | One of `BLOOD_DB`, `BLOOD_STD_STORE`, `BLOOD_SYSROOT`, `BLOOD_STD_SNAPSHOT`, `BLOOD_REPO_ROOT`, `BLOOD_PGO_GENERATE`, `BLOOD_PGO_USE`, `BLOOD_MUSL_SYSROOT`, `BLOOD_UPDATE_TEST_CTRL`, `BLOOD_LIBLLVM`, `BLOOD_LLVM_BIN`, `BLOOD_LLVM_DLL` is set |
+| `the target is not this host's operating system: <target>` | See [What is cached](#what-is-cached) |
+| `BLOOD_NATIVE_TARGET retargets the host build` | A host build with `BLOOD_NATIVE_TARGET` set |
+| `BLOOD_CC does not name an executable file` | `BLOOD_CC` is a relative path, or resolves to no executable |
+| `environment entry <name> is not valid UTF-8` | VEIN cannot key it. The compiler still receives it byte for byte |
 | `not inside a Blood package`, `working directory is outside the workspace` | No `workspace.blood` or `package.blood` above the directory |
 | `operand is outside the workspace: <arg>`, `operand is another workspace: <arg>`, `output is outside the workspace: <path>` | Paths VEIN cannot trace or would write outside the checkout |
 | `native link inputs are not traced (<field>:)` | A manifest declares `c_sources`, `include_dirs`, `lib_dirs`, `ld_flags`, `c_flags`, `libs` or `frameworks` in `common` or in the target OS's `Link` block. Blocks for other OSes are ignored |
@@ -223,7 +229,7 @@ A `miss` whose note is one of these ran the compiler but stored nothing:
 
 | Variable | Effect |
 | :--- | :--- |
-| `VEIN_HOME` | Store directory (default `~/.cache/vein`) |
+| `VEIN_HOME` | Store directory (default `~/.cache/vein`; on Windows `%LOCALAPPDATA%\vein`, else `.cache\vein` in the home directory). The defaults need an absolute base directory. With none, there is no store root: `vein blood` runs uncached, `serve` needs `--dir`, and `status`, `du`, `verify`, `gc`, `toolchain prime` and `watch` exit 1 with `vein: no store root; set HOME or VEIN_HOME` |
 | `VEIN_BLOOD_BIN` | Compiler to run. Default: `vein-blood-driver` beside the `vein` executable, then in `~/.local/bin`, then `blood` on `PATH`. A bare name is looked up on `PATH`; the working directory is never searched |
 | `VEIN_DRIVER=0` | Skip `vein-blood-driver` in that default |
 | `VEIN_DAEMON` | `shared`, `on` (or `1`) or `off` (or `0`). Default: one daemon per worktree with `vein-blood-driver`, none with stock `blood`. `shared` serves all worktrees, one build at a time. `on` and `shared` need `vein-blood-driver` and fail without it. With it, `BLOOD_DAEMON=0` always wins |
@@ -236,9 +242,9 @@ A `miss` whose note is one of these ran the compiler but stored nothing:
 | `VEIN_AUTO_JOBS` | `0`, `off` or `false` disables automatic `BLOOD_JOBS` sizing. Otherwise, when `BLOOD_JOBS` is unset, VEIN sets `BLOOD_JOBS` to the host CPU slots divided by active compile leases |
 | `VEIN_OBJ_CACHE` | `0`, `off` or `false` disables automatic `BLOOD_OBJ_CACHE` wiring. Otherwise, when `BLOOD_OBJ_CACHE` is unset (and not `VEIN_EPHEMERAL`), VEIN points `BLOOD_OBJ_CACHE` at `$VEIN_HOME/objs` so cold worktrees and new commits reuse unchanged `.o` shards |
 | `VEIN_EPHEMERAL` | Set and not `0`: a throwaway run; no compiler state is restored or saved for reuse |
-| `VEIN_OUTPUT_LOCK_MS` | How long to wait for another build of the same output (default 1800000). If it stays locked, the build fails without running the compiler |
+| `VEIN_OUTPUT_LOCK_MS` | How long to wait for another build of the same output (default 1800000). If it stays locked, the build fails without running the compiler. A value that is not a whole number makes `vein blood` exit 2 |
 | `VEIN_CAP` | Default size cap for `vein gc` |
-| `VEIN_MEM_LIMIT` | Memory limit for admitting concurrent compiles (same size syntax as `--cap`) |
+| `VEIN_MEM_LIMIT` | Memory limit for admitting concurrent compiles (same size syntax as `--cap`). An invalid value makes `vein blood` exit 2 |
 | `VEIN_REMOTE_URL` | `file:///dir`, `http://host:port` or `https://…` remote cache |
 | `VEIN_REMOTE_WRITE=1` | Also upload to the remote cache |
 | `VEIN_REMOTE_TOKEN` | Bearer token for the remote cache; to upload to a server with a write token, use that one |
@@ -255,12 +261,12 @@ A `miss` whose note is one of these ran the compiler but stored nothing:
 | `BLOOD_JOBS` | Not part of the key. When unset (and `VEIN_AUTO_JOBS` is not disabled), VEIN sizes it from admission CPU slots and active compile leases |
 | `BLOOD_OBJ_CACHE` | Not part of the key. When unset (and neither `VEIN_OBJ_CACHE=0` nor `VEIN_EPHEMERAL` is set), VEIN points it at `$VEIN_HOME/objs` |
 | `BLOOD_TOOLCHAIN` | `local`: manifest pins are ignored, as Blood ignores them. `X.Y.Z`: must equal the compiler's version. Empty: same as unset |
-| `BLOOD_NATIVE_TARGET` | When set, VEIN does not assume which OS's `Link` block a host build reads and treats all of them as read |
+| `BLOOD_NATIVE_TARGET` | When set, a host build bypasses the cache |
 | `BLOOD_DAEMON` | Not part of the key. A value other than `1` turns the daemon off; VEIN sets it for the compiler from the daemon mode |
-| `BLOOD_CC`, `BLOOD_RELEASE_CC`, `BLOOD_DEV_CC`, `BLOOD_LD`, `CC` | The programs they name are hashed into the toolchain digest |
+| `BLOOD_CC`, `BLOOD_RELEASE_CC`, `BLOOD_DEV_CC`, `BLOOD_LD`, `CC` | The programs they name are hashed into the toolchain digest, along with the host's own compilers, linkers, archive and object tools and libLLVM (see [ARCHITECTURE.md](ARCHITECTURE.md#what-goes-into-a-probe)). A `BLOOD_CC` that names no executable bypasses the cache |
 | `DEVELOPER_DIR` | On macOS, selects the Xcode tools that are hashed |
 | `CCC_OVERRIDE_OPTIONS`, `AGENT`, `COLUMNS` | Turn the resident daemon off, because a daemon would not see them |
-| `TMPDIR` | Scratch space for child process output (default `/tmp`) |
+| `TMPDIR` | Scratch space for child process output (default `/tmp`). `vein bench` gives its children a private directory inside it |
 
 Other variables in the key include `CC`, `CFLAGS`, `LDFLAGS`, `CPATH`, `C_INCLUDE_PATH`, `LIBRARY_PATH`, `SDKROOT`, `SOURCE_DATE_EPOCH`, `TZ`, `TERM`, `NO_COLOR` and the Apple and Android SDK variables; see `FIXED_ENV` in `crates/vein-runtime/src/invocation.blood`.
 
@@ -268,11 +274,12 @@ Other variables in the key include `CC`, `CFLAGS`, `LDFLAGS`, `CPATH`, `C_INCLUD
 
 | Command | Exit code |
 | :--- | :--- |
-| `vein blood` | The compiler's exit code (or the replayed one); 127 if no compiler was found; 1 if it could not be run or VEIN failed around it (for example, admission or a held output lock) |
-| `vein doctor`, `status`, `du`, `verify`, `gc`, `toolchain prime` | 0, or 1 if a check failed |
+| `vein blood` | The compiler's exit code (or the replayed one); 127 if no compiler was found; 2 for an invalid `VEIN_MEM_LIMIT` or `VEIN_OUTPUT_LOCK_MS`; 1 if it could not be run, VEIN failed around it (for example, admission or a held output lock), or its output could not be written after it exited 0 |
+| `vein doctor`, `status`, `du`, `verify`, `gc`, `toolchain prime` | 0, or 1 if a check failed or there is no store root |
 | `vein serve` | 0 after `SIGINT`/`SIGTERM`; 2 for a refused configuration (no token on a non-loopback address, bad address, a token variable that is not UTF-8); 1 for runtime errors |
-| `vein daemon` | The compiler's exit code; 1 on error |
-| `vein watch`, `vein bench` | 0 on success, 1 on failure |
+| `vein daemon` | The compiler's exit code; 1 on error, or if its output could not be written after it exited 0 |
+| `vein watch` | 0 on success or when stopped by a signal, 1 on failure |
+| `vein bench` | 0 on success, 1 on failure, 128 plus the signal number when interrupted |
 | Any command | 2 for a usage error (unknown command or flag, missing value, bad size or address) |
 
 ## `scripts/sync-driver.sh`

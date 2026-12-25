@@ -24,7 +24,7 @@ priv fn check_command(argv: [str]) -> vein_sys.CommandSpec {
 
 priv fn check_gone(pid: u32) -> bool needs { std.sys.Process, std.sys.Clock } {
     for _ in 0..500 {
-        if !vein_sys.pid_alive(pid) { return true }
+        if !check_pid_alive(pid) { return true }
         std.sys.Clock.sleep(std.time.millis(10))
     }
     false
@@ -39,8 +39,8 @@ test "vein_cli stopping a supervised command kills its whole group and removes i
         let argv: Vec<str> = ["/bin/sh", "-c", CHECK_TREE, "sh", dir.clone()]
         let started = std.sys.Clock.now()
         let spec = check_command(argv.view_of())
-        let code = supervise(mut spec) { => check_written(ready) || std.sys.Clock.now() - started > 20_000_000_000 }?
-        assert code == 0
+        let outcome = supervise(mut spec, .Bench) { => check_stop_when(check_written(ready) || std.sys.Clock.now() - started > 20_000_000_000) }?
+        assert outcome is .Stopped { .. }
         assert check_gone(check_number(ready)?)
         assert check_gone(check_number(std.path.join(dir, "grandchild"))?)
         let scratch: str = std.sys.Fs.read_text(std.path.join(dir, "scratch"))?.trim().clone()
@@ -53,7 +53,7 @@ test "vein_cli supervise returns the status of a command that ends by itself" {
     provide { std.os.Libc, std.sys.Host } {
         let argv: Vec<str> = ["/bin/sh", "-c", "exit 7"]
         let spec = check_command(argv.view_of())
-        assert supervise(mut spec) { => false }? == 7
+        assert supervise(mut spec, .Watch) { => Option<std.sys.Signal>.None }? is .Exited { code: 7 }
     }
 }
 
@@ -70,7 +70,7 @@ test "vein_cli own_executable is the running program even when another vein is f
         let dir = std.sys.Fs.resolve(t.path())?
         let other = std.path.join(dir, "vein")
         std.sys.write_text(std.path.join(dir, "script"), "#!/bin/sh\n")?
-        vein_sys.atomic_install_file(std.path.join(dir, "script"), other, true)?
+        check_install(std.path.join(dir, "script"), other)?
         let running = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
         let report = std.path.join(dir, "report")
         let spec = vein_sys.CommandSpec.new("/bin/bash")
@@ -96,9 +96,9 @@ test "vein_cli supervise runs a program whose path contains an equals sign" {
         std.sys.Fs.make_dir_all(dir)?
         std.sys.write_text(std.path.join(dir, "script"), "#!/bin/sh\nexit 7\n")?
         let program = std.path.join(dir, "program")
-        vein_sys.atomic_install_file(std.path.join(dir, "script"), program, true)?
+        check_install(std.path.join(dir, "script"), program)?
         let spec = vein_sys.CommandSpec.new(program)
-        assert supervise(mut spec) { => false }? == 7
+        assert supervise(mut spec, .Watch) { => Option<std.sys.Signal>.None }? is .Exited { code: 7 }
     }
 }
 
@@ -116,7 +116,7 @@ test "vein_cli stops a child although TMPDIR is not writable" {
             let started = std.sys.Clock.now()
             stop_child(pid)?
             assert std.sys.Clock.now() - started < 4_000_000_000
-            assert !vein_sys.pid_alive(pid)
+            assert !check_pid_alive(pid)
         }
     }
 }
@@ -133,5 +133,39 @@ test "vein_cli reports a child it cannot kill instead of waiting for it" {
         assert refused.starts_with("cannot kill process $pid: ")
         assert !exited(pid)
         stop_child(pid)?
+    }
+}
+
+priv fn check_tmpdir_seen(command: SupervisedCommand, dir: str) -> str needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { SuperviseError, std.sys.IoError, std.Malformed } {
+    let seen = std.path.join(dir, "seen")
+    let argv: Vec<str> = ["/bin/sh", "-c", "printf %s \"$$TMPDIR\" > \"$$1\"", "sh", seen.clone()]
+    let spec = check_command(argv.view_of())
+    let patch = std.sys.EnvPatch.new().set("TMPDIR", dir)?
+    provide { std.sys.Env.Overlay(patch) } {
+        assert supervise(mut spec, command) { => Option<std.sys.Signal>.None }? is .Exited { code: 0 }
+    }
+    std.sys.Fs.read_text(seen)?
+}
+
+test "vein_cli watch keeps the caller's TMPDIR and bench gets a scratch one that is removed" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-tmpdir")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        assert check_tmpdir_seen(.Watch, dir)? == dir
+        let scratch = check_tmpdir_seen(.Bench, dir)?
+        assert scratch != dir && scratch.starts_with(dir)
+        assert !std.sys.Fs.exists(scratch)?
+    }
+}
+
+test "vein_cli a stopped bench fails with the signal and a stopped watch succeeds" {
+    provide { std.os.Libc, std.sys.Host } {
+        for (command, signal, expected) in [(SupervisedCommand.Watch, std.sys.Signal.Int, 0u8), (SupervisedCommand.Bench, std.sys.Signal.Int, 130u8), (SupervisedCommand.Bench, std.sys.Signal.Term, 143u8)] {
+            let argv: Vec<str> = ["/bin/sleep", "30"]
+            let spec = check_command(argv.view_of())
+            let outcome = supervise(mut spec, command) { => Option.Some(signal) }?
+            assert command.exit_code(outcome) == expected
+        }
     }
 }

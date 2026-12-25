@@ -87,6 +87,14 @@ pub fn RPath.root(p: RPath) -> Root { p.root }
 
 pub fn RPath.rel(p: RPath) -> str { p.rel.clone() }
 
+pub fn RPath.leaf(p: RPath) -> str {
+    let start: u64 = 0
+    for i in 0..p.rel.len() {
+        if is_separator(p.rel.byte(i)) { start = i + 1 }
+    }
+    p.rel[start..p.rel.len()]
+}
+
 pub fn RPath.render(p: RPath) -> str {
     "${p.root.name()}:${p.rel}"
 }

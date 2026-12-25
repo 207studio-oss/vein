@@ -113,7 +113,7 @@ test "vein_cli gc dry run lists what it would remove and keeps it" {
         let seeded = check_seed(std.path.join(t.path(), "home"))?
         let store = vein_runtime.CasStore.open(seeded.root)?
         for body in ["first artifact", "second artifact!"] {
-            vein_sys.set_mtime(store.blob_path(vein_core.Digest.hash_bytes(std.bytes.of_str(body).view_of())), 1_000)?
+            check_age(store.blob_path(vein_core.Digest.hash_bytes(std.bytes.of_str(body).view_of())), 1_000)?
         }
         let planned = gc_report(seeded.root, 1_024, true)
         assert planned.code == 0
@@ -144,7 +144,7 @@ priv fn check_compiler(dir: str, status: u64) -> str needs { std.sys.Fs, std.sys
     let script = std.path.join(dir, "script")
     std.sys.write_text(script, "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo 'blood 9.9.9'; exit 0; fi\necho run >> '$dir/runs'\nexit $status\n")?
     let program = std.path.join(dir, "blood")
-    vein_sys.atomic_install_file(script, program, true)?
+    check_install(script, program)?
     program
 }
 
@@ -159,7 +159,7 @@ priv fn check_runs(dir: str) -> u64 needs { std.sys.Fs } {
 
 priv fn check_passthrough(compiler: str, root: str, cwd: str) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { std.Malformed } {
     let patch = std.sys.EnvPatch.new().set("VEIN_BLOOD_BIN", compiler)?
-    provide { std.sys.Env.Overlay(patch) } { run_passthrough(["check"], root, cwd) }
+    provide { std.sys.Env.Overlay(patch) } { run_passthrough(["check"], .Some(root.clone()), cwd) }
 }
 
 test "vein_cli blood runs the compiler exactly once and returns its status" {
@@ -184,7 +184,7 @@ priv fn check_doctor(compiler: str, root: str, url: str) -> Report needs { std.o
         .set("VEIN_BLOOD_BIN", compiler)?
         .set("VEIN_REMOTE_URL", url)?
         .set("VEIN_REMOTE_TOKEN", "hunter2")?
-    provide { std.sys.Env.Overlay(patch) } { run_doctor(root) }
+    provide { std.sys.Env.Overlay(patch) } { run_doctor(.Some(root.clone())) }
 }
 
 test "vein_cli doctor warns on an unreachable remote without printing the token" {
@@ -219,5 +219,101 @@ test "vein_cli doctor fails when the compiler or the store is unusable" {
         let no_store = check_doctor(compiler, file, "")?
         assert no_store.code == 1
         assert no_store.text().contains("store: UNUSABLE")
+    }
+}
+
+priv fn check_without_home(set: [(str, str)]) -> std.sys.EnvPatch fails { std.Malformed } {
+    let patch = std.sys.EnvPatch.new()
+    for name in ["HOME", "USERPROFILE", "LOCALAPPDATA", "VEIN_HOME", "VEIN_SERVE_TOKEN", "VEIN_SERVE_WRITE_TOKEN", "VEIN_REMOTE_URL"] {
+        patch = patch.unset(name)
+    }
+    for setting in set {
+        patch = patch.set(setting.0, setting.1)?
+    }
+    patch
+}
+
+priv fn check_command_line(line: str) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } {
+    let args: Vec<str> = [word.clone() for word in line.split(" ")]
+    run(args.view_of())
+}
+
+test "vein_cli without a store root runs the compiler uncached and refuses store commands" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("vein-cli-homeless")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let compiler = check_compiler(dir, 7)?
+        provide { std.sys.Env.Overlay(check_without_home([("VEIN_BLOOD_BIN", compiler.clone())])?) } {
+            assert check_command_line("blood check") == 7
+            assert check_runs(dir) == 1
+            for line in ["status", "du", "verify", "gc", "toolchain prime", "toolchain prime --deps", "serve", "watch --supervised -- check"] {
+                std.test.assert_msg(check_command_line(line) == 1, line)
+            }
+            assert check_command_line("serve --bind 0.0.0.0:0 --dir ${std.path.join(dir, "served")}") == 2
+            assert run_doctor(.None).text().contains("\nstore: UNUSABLE, no store root; set HOME or VEIN_HOME\n")
+        }
+        assert check_runs(dir) == 1
+        assert !std.sys.Fs.exists(".cache")?
+    }
+}
+
+test "vein_cli an invalid setting exits 2 before the compiler starts and fails doctor" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-setting")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let compiler = check_compiler(dir, 0)?
+        let home = std.path.join(dir, "home")
+        for name in ["VEIN_MEM_LIMIT", "VEIN_OUTPUT_LOCK_MS"] {
+            let patch = std.sys.EnvPatch.new().set("VEIN_BLOOD_BIN", compiler)?.set(name, "lots")?
+            provide { std.sys.Env.Overlay(patch) } {
+                assert run_passthrough(["check"], .Some(home.clone()), dir) == 2
+                assert run_passthrough(["check"], .None, dir) == 2
+                let report = run_doctor(.Some(home.clone()))
+                assert report.code == 1
+                assert report.text().contains("\nsettings: UNUSABLE, invalid $name: ")
+            }
+        }
+        assert check_runs(dir) == 0
+    }
+}
+
+priv fn check_relay(exit_code: i32) -> u8 needs { std.sys.Stdio } {
+    relay(std.bytes.of_str("out").view_of(), std.bytes.of_str("err").view_of(), exit_code)
+}
+
+test "vein_cli lost compiler output is not a success unless the pipe was closed" {
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Full } {
+            assert check_relay(0) == 1
+            assert check_relay(7) == 7
+        }
+        provide { std.sys.Stdio.BrokenPipe } {
+            assert check_relay(0) == 0
+            assert check_relay(7) == 7
+        }
+    }
+}
+
+test "vein_cli daemon output that cannot be written fails the command" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("vein-cli-daemon-out")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let script = std.path.join(dir, "script")
+        std.sys.write_text(script, "#!/bin/sh\necho running\n")?
+        let compiler = std.path.join(dir, "blood")
+        check_install(script, compiler)?
+        let patch = std.sys.EnvPatch.new()
+            .set("VEIN_BLOOD_BIN", compiler)?
+            .set("VEIN_HOME", std.path.join(dir, "home"))?
+            .unset("VEIN_DAEMON")
+        provide { std.sys.Env.Overlay(patch) } {
+            assert check_command_line("daemon status") == 0
+            provide { std.sys.Stdio.Full } {
+                assert check_command_line("daemon status") == 1
+            }
+        }
     }
 }

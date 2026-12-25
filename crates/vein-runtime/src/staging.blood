@@ -105,60 +105,6 @@ priv fn file_name_of(shown: str) -> Option<str> {
     if last.is_empty() || last == "." || last == ".." { .None } else { .Some(last.clone()) }
 }
 
-priv fn target_is_windows(target: str) -> bool needs { std.sys.Env } {
-    let named: str = if target == "host" { std.sys.Env.var("BLOOD_NATIVE_TARGET") ?? "" } else { target.clone() }
-    let wanted: str = named.trim().clone()
-    if wanted.is_empty() { return vein_sys.is_windows() }
-    wanted.contains("windows")
-}
-
-priv fn library_suffix(target: str) -> Option<str> needs { std.sys.Env, std.os.Libc } {
-    let named: str = if target == "host" { std.sys.Env.var("BLOOD_NATIVE_TARGET") ?? "" } else { target.clone() }
-    let wanted: str = named.trim().clone()
-    if wanted.is_empty() {
-        return match std.os.target() {
-            .MacOs => .Some(".dylib"),
-            .Linux => .Some(".so"),
-            .Windows => .Some(".dll"),
-            .Wasm => .None,
-        }
-    }
-    if wanted.contains("android") { return .None }
-    if wanted.contains("darwin") || wanted.contains("macos") { return .Some(".dylib") }
-    if wanted.contains("linux") { return .Some(".so") }
-    if wanted.contains("windows") { return .Some(".dll") }
-    .None
-}
-
-priv fn exact_default_name(entry: str, emit: vein_core.EmitKind, target: str) -> Option<str> needs { std.sys.Env, std.os.Libc } {
-    let names = default_output_names(entry, emit)?
-    let win = target_is_windows(target)
-    match emit {
-        .Exe => {
-            for name in names {
-                if win && name.ends_with(".exe") { return .Some(name.clone()) }
-                if !win && !name.ends_with(".exe") { return .Some(name.clone()) }
-            }
-            .None
-        }
-        .Dylib | .Cdylib => {
-            let suffix = library_suffix(target)?
-            for name in names {
-                if name.ends_with(suffix) { return .Some(name.clone()) }
-            }
-            .None
-        }
-        .Staticlib => {
-            let suffix: str = if win { ".lib" } else { ".a" }
-            for name in names {
-                if name.ends_with(suffix) { return .Some(name.clone()) }
-            }
-            .None
-        }
-        .None => .None,
-    }
-}
-
 priv fn staged_args(args: [str], outputs: Vec<StagedOutput>, redirected: bool) -> Vec<str> {
     let rewritten: Vec<str> = []
     loop (at: u64 = 0) {

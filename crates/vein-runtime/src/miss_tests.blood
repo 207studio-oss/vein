@@ -34,7 +34,7 @@ priv fn check_fake(home: str, ws: str, compiler: str, command: str, lock_ms: str
             "${outcome.disposition.name()} exit=${outcome.exit_code} out=${check_text(outcome.stdout.clone()).trim()} err=${check_text(outcome.stderr.clone()).trim()} note=${outcome.note}"
         }
     } catch {
-        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => "driver error: $detail",
+        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } | DriverError.Configuration { detail, .. } => "driver error: $detail",
         StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => "store error",
         std.Malformed { .. } => "bad environment",
     }

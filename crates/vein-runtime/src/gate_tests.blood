@@ -1,0 +1,255 @@
+namespace vein_runtime
+
+const SUFFIXING_COMPILER: str = "#!/bin/sh\ntools=$$(cd \"$$(dirname \"$$0\")\" && pwd)\necho \"$$*\" >> \"$$tools/argv\"\nout=tiny.wasm\nprev=\nfor a in \"$$@\"; do\n  if [ \"$$prev\" = \"-o\" ]; then out=\"$$a\"; fi\n  prev=\"$$a\"\ndone\necho wasm > \"$$out\"\n"
+const RAW_ENV_COMPILER: str = "#!/bin/sh\ntools=$$(cd \"$$(dirname \"$$0\")\" && pwd)\necho \"$$*\" >> \"$$tools/argv\"\nif [ \"$$1\" = daemon ]; then echo running; echo warned >&2; exit 3; fi\nprintf '%s' \"$$VEIN_RAW_PROBE\" > \"$$tools/raw\"\nif [ -f \"$$tools/die\" ]; then kill -TERM $$$$; fi\nexit 7\n"
+
+priv fn check_under(on: Bench, set: Vec<(str, str)>, command: str) -> str needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { std.Malformed } {
+    let patch = std.sys.EnvPatch.new()
+    for (name, value) in set {
+        patch = patch.set(name, value)?
+    }
+    provide { std.sys.Env.Overlay(patch) } { check_in(on, command) }
+}
+
+priv fn check_foreign_targets(on: Bench) needs { std.os.Libc, std.sys.Host } fails { StoreError, std.Malformed, CheckFailed } {
+    let foreign: Vec<str> = ["aarch64-linux-android", "aarch64-apple-ios", "wasm32-wasi", "wasm32-unknown-unknown", "mystery-os"]
+    for (os, triple) in [(std.os.Os.MacOs, "x86_64-apple-darwin"), (std.os.Os.Linux, "x86_64-unknown-linux-gnu"), (std.os.Os.Windows, "x86_64-pc-windows-msvc")] {
+        if os != std.os.target() { foreign.push(triple.clone()) }
+    }
+    for target in foreign {
+        let result = check_in(on, "build --target $target")
+        check_that(result.starts_with("bypass exit=0") && result.ends_with("note=the target is not this host's operating system: $target"), "$target: $result")?
+    }
+    let patch = check_stage_patch(on.compiler)?.set("BLOOD_NATIVE_TARGET", "mystery-os")?
+    let retargeted = provide { std.sys.Env.Overlay(patch) } { check_fake(on.store.root(), on.ws, on.compiler, "build", "60000") }
+    check_that(retargeted.starts_with("bypass exit=0") && retargeted.ends_with("note=BLOOD_NATIVE_TARGET retargets the host build"), "a retargeted host build: $retargeted")?
+    check_that(check_generation_count(on.store)? == 0, "a foreign target was stored")?
+}
+
+test "vein_runtime only host-OS targets are cached and every other target bypasses and stores nothing" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-targets")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_bench(t.path(), true)?
+        check_foreign_targets(on)?
+        let host = vein_sys.target_triple_for(std.os.target(), .Aarch64)
+        let first = check_in(on, "build --target $host")
+        check_that(first.starts_with("miss exit=0"), "$host: $first")?
+        let again = check_in(on, "build --target $host")
+        check_that(again.starts_with("hit exit=0"), "$host: $again")?
+    }
+}
+
+test "vein_runtime a wasm build runs unstaged, keeps the native output and stores nothing" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-wasm")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_bench(t.path(), true)?
+        check_program_text(on.compiler, SUFFIXING_COMPILER)?
+        let native = std.path.join(on.ws, "tiny")
+        check_write(native, "native build")?
+        let result = check_in(on, "build --target wasm32-wasip1")
+        check_that(result.starts_with("bypass exit=0"), result)?
+        check_that(check_argv(on.tools) == ["build --target wasm32-wasip1"], "the arguments were rewritten")?
+        check_that(check_read(native)? == "native build", "the native output was replaced")?
+        check_that(check_read(std.path.join(on.ws, "tiny.wasm"))? == "wasm\n", "no wasm artifact")?
+        check_that(check_generation_count(on.store)? == 0, "stored")?
+    }
+}
+
+test "vein_runtime a Windows executable output without an extension names the exe the compiler writes" {
+    assert written_output("app", .Exe, .Windows) == "app.exe"
+    assert written_output("out.d\\app", .Exe, .Windows) == "out.d\\app.exe"
+    assert written_output("app.bin", .Exe, .Windows) == "app.bin"
+    assert written_output("out/", .Exe, .Windows) == "out/"
+    assert written_output("app", .Dylib, .Windows) == "app"
+    assert written_output("app", .Exe, .Linux) == "app"
+    assert written_output("app", .Exe, .MacOs) == "app"
+    assert exact_default_name("tiny.main", .Exe, .Windows) == .Some("tiny.exe")
+    assert exact_default_name("tiny.main", .Dylib, .Linux) == .Some("libtiny.so")
+    assert exact_default_name("tiny.main", .Cdylib, .MacOs) == .Some("libtiny.dylib")
+    assert exact_default_name("tiny.main", .Staticlib, .Windows) == .Some("tiny.lib")
+    let args: Vec<str> = ["build", "-o", "app", "--made-up-flag"]
+    let locked = bypass_outputs(args.view_of(), "/ws")
+    assert locked.contains("/ws/app") && locked.contains("/ws/app.exe")
+    for emit in [vein_core.EmitKind.Dylib, vein_core.EmitKind.Cdylib] {
+        assert default_output_names("tiny.main", emit) == .Some(["libtiny.dylib", "libtiny.so", "tiny.dll", "tiny.wasm"])
+    }
+}
+
+test "vein_runtime BLOOD_LLVM_DLL and a BLOOD_CC that is not an executable bypass the cache" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-untraced-cc")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_bench(t.path(), true)?
+        let dll = check_under(on, [("BLOOD_LLVM_DLL", "/elsewhere/libLLVM.so")], "build")?
+        check_that(dll.starts_with("bypass exit=0") && dll.ends_with("note=BLOOD_LLVM_DLL points at inputs VEIN cannot trace"), dll)?
+        let plain = std.path.join(on.tools, "not-executable")
+        check_write(plain, "text")?
+        for chosen in ["/no/such/clang", "vein-no-such-clang", "./fake-blood", plain] {
+            let result = check_under(on, [("BLOOD_CC", chosen.clone())], "build")?
+            check_that(result.starts_with("bypass exit=0") && result.ends_with("note=BLOOD_CC does not name an executable file"), "$chosen: $result")?
+        }
+        check_that(check_generation_count(on.store)? == 0, "stored")?
+        let usable = check_under(on, [("BLOOD_CC", on.compiler.clone())], "build")?
+        check_that(usable.starts_with("miss exit=0"), usable)?
+    }
+}
+
+priv fn check_refused_setting(on: Bench, name: str, value: [u8]) needs { std.os.Libc, std.sys.Host } fails { std.Malformed, CheckFailed } {
+    let patch = check_stage_patch(on.compiler)?.set_bytes(std.bytes.of_str(name).view_of(), value)?
+    provide { std.sys.Env.Overlay(patch) } {
+        let args: Vec<str> = ["build"]
+        let cached: str = try {
+            run_blood(args.view_of(), on.ws, on.store.duplicate())?.disposition.name()
+        } catch {
+            DriverError.Configuration { variable, .. } => variable.clone(),
+            DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+        }
+        check_that(cached == name, "cached $name: $cached")?
+        let uncached: str = try {
+            run_uncached(args.view_of(), on.ws)?.disposition.name()
+        } catch {
+            DriverError.Configuration { variable, .. } => variable.clone(),
+            DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+        }
+        check_that(uncached == name, "uncached $name: $uncached")?
+        let warmed: str = try {
+            prewarm_once(args.view_of(), on.ws, on.store.duplicate())?.disposition.name()
+        } catch {
+            e => e.render(),
+        }
+        check_that(warmed.starts_with("invalid $name: "), "pre-warm $name: $warmed")?
+    }
+}
+
+test "vein_runtime an invalid memory or lock setting fails before the compiler starts" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-settings")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_bench(t.path(), true)?
+        let undecodable: [u8; 2] = ['1', 255]
+        for name in ["VEIN_MEM_LIMIT", "VEIN_OUTPUT_LOCK_MS"] {
+            check_refused_setting(on, name, std.bytes.of_str("soon").view_of())?
+            check_refused_setting(on, name, undecodable)?
+        }
+        check_that(check_argv(on.tools).is_empty(), "the compiler started")?
+        let patch = std.sys.EnvPatch.new().set("VEIN_MEM_LIMIT", "2GiB")?.set("VEIN_OUTPUT_LOCK_MS", "25")?
+        provide { std.sys.Env.Overlay(patch) } {
+            let settings = RunSettings.from_env()?
+            check_that(settings.mem_limit_bytes == .Some(2_147_483_648) && settings.output_lock_ms == 25, "parsed")?
+        }
+        let unset = std.sys.EnvPatch.new().unset("VEIN_MEM_LIMIT").set("VEIN_OUTPUT_LOCK_MS", "")?
+        provide { std.sys.Env.Overlay(unset) } {
+            let settings = RunSettings.from_env()?
+            check_that(settings.mem_limit_bytes is .None && settings.output_lock_ms == DEFAULT_FLIGHT_TIMEOUT_MS, "defaults")?
+        }
+    }
+}
+
+priv fn check_raw_environment(on: Bench) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, DriverError, CheckFailed } {
+    let args: Vec<str> = ["build"]
+    let outcome = run_blood(args.view_of(), on.ws, on.store.duplicate())?
+    check_that(outcome.disposition == .Bypass && outcome.exit_code == 7, "bypass keeps the exit code: ${outcome.exit_code}")?
+    check_that(outcome.note == "environment entry VEIN_RAW_PROBE is not valid UTF-8", outcome.note)?
+    let expected: [u8; 3] = ['a', 255, 'b']
+    let got = std.sys.Fs.read(std.path.join(on.tools, "raw"))?
+    check_that(got.len() == 3 && got[0] == expected[0] && got[1] == expected[1] && got[2] == expected[2], "the byte changed")?
+    check_write(std.path.join(on.tools, "die"), "")?
+    check_that(run_uncached(args.view_of(), on.ws)?.exit_code == 143, "a signal maps to 128 plus its number")?
+    let daemon: str = try {
+        "exit ${DaemonAction.Status.run()?.exit_code}"
+    } catch {
+        e => e.render(),
+    }
+    check_that(daemon.contains("VEIN_RAW_PROBE is not valid UTF-8"), daemon)?
+    let primed: str = try {
+        "exit ${prime_deps_bundle(on.store.duplicate(), Compiler { path: on.compiler.clone() }, on.ws)?.exit_code}"
+    } catch {
+        DriverError.Execution { detail } => detail.clone(),
+        DriverError.CompilerNotFound { detail } => detail.clone(),
+        DriverError.Configuration { detail, .. } => detail.clone(),
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => "store error",
+    }
+    check_that(primed.contains("VEIN_RAW_PROBE is not valid UTF-8"), primed)?
+    check_that(check_argv(on.tools) == ["build", "build"], "the daemon or priming reached the compiler")?
+}
+
+test "vein_runtime a bypass hands the compiler an undecodable environment byte unchanged" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-raw-env")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_bench(t.path(), true)?
+        check_program_text(on.compiler, RAW_ENV_COMPILER)?
+        let raw: [u8; 3] = ['a', 255, 'b']
+        let patch = check_stage_patch(on.compiler)?.set_bytes(std.bytes.of_str("VEIN_RAW_PROBE").view_of(), raw)?
+        provide { std.sys.Env.Overlay(patch) } { check_raw_environment(on)? }
+    }
+}
+
+test "vein_runtime a daemon command returns what the compiler wrote and its exit code" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-daemon-output")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = check_bench(t.path(), true)?
+        check_program_text(on.compiler, RAW_ENV_COMPILER)?
+        let patch = check_stage_patch(on.compiler)?.unset("VEIN_DAEMON")
+        provide { std.sys.Env.Overlay(patch) } {
+            let out = DaemonAction.Status.run()?
+            check_that(out.exit_code == 3, "exit ${out.exit_code}")?
+            check_that(check_text(out.stdout) == "running\n" && check_text(out.stderr) == "warned\n", "captured output")?
+        }
+    }
+}
+
+priv fn check_store_roots(root: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.Malformed, CheckFailed } {
+    check_that(default_store_root() is .None, "no HOME still gave a store root")?
+    let unrooted = select_bundle(true, default_store_root())
+    check_that(unrooted.status == .NoStoreRoot && unrooted.path.is_empty(), "a bundle without a store root")?
+    let spec = with_bundle(ExecutionSpec.resolve(Compiler { path: std.path.join(root, "vein-blood-driver") }), .None)
+    check_that(spec.lib_bundle.is_empty(), "a bundle without a store root")?
+    let named = std.sys.EnvPatch.new().set("VEIN_HOME", root)?
+    provide { std.sys.Env.Overlay(named) } { check_that(default_store_root() == .Some(root.clone()), "VEIN_HOME wins")? }
+    let broken: [u8; 2] = ['/', 255]
+    let undecodable = std.sys.EnvPatch.new().set("HOME", root)?.set_bytes(std.bytes.of_str("VEIN_HOME").view_of(), broken)?
+    provide { std.sys.Env.Overlay(undecodable) } { check_that(default_store_root() is .None, "a non-UTF-8 VEIN_HOME")? }
+}
+
+test "vein_runtime without HOME there is no default store root and no library bundle" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-no-home")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        let patch = std.sys.EnvPatch.new().unset("VEIN_HOME").unset("HOME").unset("USERPROFILE").unset("LOCALAPPDATA").unset("VEIN_LIB_BUNDLE_ROOT")
+        provide { std.sys.Env.Overlay(patch) } { check_store_roots(root)? }
+    }
+}
+
+priv fn check_selections(root: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, CheckFailed } {
+    let usual = std.path.join(root, "lib")
+    let absent = select_bundle(true, .Some(root.clone()))
+    check_that(absent.status == .Absent && absent.path == usual && absent.is_default, "absent")?
+    check_write(usual, "a file")?
+    check_that(select_bundle(true, .Some(root.clone())).status == .Unsafe, "unsafe")?
+    std.sys.Fs.remove(usual)?
+    vein_sys.ensure_private_dir(usual)?
+    check_that(select_bundle(true, .Some(root.clone())).status == .Ready, "ready")?
+    check_that(select_bundle(false, .Some(root.clone())).status == .StockCompiler, "stock")?
+    let off = std.sys.EnvPatch.new().set("VEIN_LIB_BUNDLE", "0")?.set("VEIN_LIB_BUNDLE_ROOT", usual)?
+    provide { std.sys.Env.Overlay(off) } {
+        let disabled = select_bundle(true, .Some(root.clone()))
+        check_that(disabled.status == .Disabled && disabled.path == usual && !disabled.is_default, "disabled")?
+    }
+    let broken: [u8; 2] = ['/', 255]
+    let undecodable = std.sys.EnvPatch.new().set_bytes(std.bytes.of_str("VEIN_LIB_BUNDLE_ROOT").view_of(), broken)?
+    provide { std.sys.Env.Overlay(undecodable) } { check_that(select_bundle(true, .Some(root.clone())).status == .InvalidEncoding, "encoding")? }
+}
+
+test "vein_runtime the library bundle selection names its reason, path and origin" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-selection")?
+        defer std.test.TempDir.close_quiet(move t)
+        let patch = std.sys.EnvPatch.new().unset("VEIN_LIB_BUNDLE").unset("VEIN_LIB_BUNDLE_ROOT")
+        provide { std.sys.Env.Overlay(patch) } { check_selections(std.sys.Fs.resolve(t.path())?)? }
+    }
+}

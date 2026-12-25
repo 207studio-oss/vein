@@ -104,9 +104,14 @@ priv fn store_lock_error(e: vein_sys.LockError) -> StoreError {
     }
 }
 
-pub fn default_store_root() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("VEIN_HOME") is .Some(home) && !home.is_empty() { return home.clone() }
-    vein_sys.default_cache_base()
+pub fn default_store_root() -> Option<str> needs { std.sys.Env } {
+    let .Some(raw) = std.sys.Env.var_bytes("VEIN_HOME") else { return vein_sys.default_cache_base() }
+    if raw.view_of().is_empty() { return vein_sys.default_cache_base() }
+    try {
+        .Some(std.text.from_utf8_slice(raw.view_of())?.clone())
+    } catch {
+        std.Malformed { .. } => .None,
+    }
 }
 
 pub fn CasStore.open(root: str) -> CasStore needs { std.sys.Fs } fails { StoreError } {

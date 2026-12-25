@@ -85,7 +85,7 @@ priv fn check_script(dir: str, name: str, body: str) -> str needs { std.sys.Fs, 
     let script = std.path.join(dir, "$name.source")
     std.sys.write_text(script, "#!/bin/sh\n$body")?
     let program = std.path.join(dir, name)
-    vein_sys.atomic_install_file(script, program, true)?
+    check_install(script, program)?
     program
 }
 
@@ -200,7 +200,7 @@ test "vein_cli bench watch helper stops with its supervised parent" {
         parent.env("VEIN_CLI_BENCH_PARENT", dir)
         let ready = std.path.join(dir, "helper")
         let started = std.sys.Clock.now()
-        assert supervise(mut parent) { => check_written(ready) || std.sys.Clock.now() - started > 20_000_000_000 }? == 0
+        assert supervise(mut parent, .Bench) { => check_stop_when(check_written(ready) || std.sys.Clock.now() - started > 20_000_000_000) }? is .Stopped { .. }
         assert check_gone(check_number(ready)?)
     }
 }

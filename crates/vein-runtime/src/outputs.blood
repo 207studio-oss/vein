@@ -199,13 +199,36 @@ priv fn default_output_stem(entry: str) -> Option<str> {
     .None
 }
 
+priv fn artifact_name(stem: str, emit: vein_core.EmitKind, os: LinkOs) -> Option<str> {
+    match emit {
+        .Exe => .Some(if os == .Windows { "$stem.exe" } else { stem.clone() }),
+        .Dylib | .Cdylib => .Some(match os {
+            .Linux => "lib$stem.so",
+            .MacOs => "lib$stem.dylib",
+            .Windows => "$stem.dll",
+        }),
+        .Staticlib => .Some(if os == .Windows { "$stem.lib" } else { "lib$stem.a" }),
+        .None => .None,
+    }
+}
+
+priv fn exact_default_name(entry: str, emit: vein_core.EmitKind, os: LinkOs) -> Option<str> {
+    let stem = default_output_stem(entry)?
+    artifact_name(stem, emit, os)
+}
+
+priv fn written_output(value: str, emit: vein_core.EmitKind, os: LinkOs) -> str {
+    let leaf = vein_sys.leaf_segment_in(.Windows, value)
+    let bare = !leaf.is_empty() && leaf != "." && leaf != ".." && std.path.extension_view_in(.Windows, value) is .None
+    if os == .Windows && emit == .Exe && bare { "$value.exe" } else { value.clone() }
+}
+
 pub fn default_output_names(entry: str, emit: vein_core.EmitKind) -> Option<Vec<str>> {
     let stem = default_output_stem(entry)?
-    let names: Vec<str> = match emit {
-        .Exe => ["$stem", "$stem.exe", "$stem.wasm"],
-        .Dylib | .Cdylib => ["lib$stem.dylib", "lib$stem.so", "$stem.dll"],
-        .Staticlib => ["lib$stem.a", "$stem.lib"],
-        .None => [],
+    let names: Vec<str> = []
+    for os in [LinkOs.MacOs, LinkOs.Linux, LinkOs.Windows] {
+        if artifact_name(stem, emit, os) is .Some(name) && !names.contains(name) { names.push(name.clone()) }
     }
+    if emit == .Exe || emit == .Dylib || emit == .Cdylib { names.push("$stem.wasm") }
     .Some(names)
 }

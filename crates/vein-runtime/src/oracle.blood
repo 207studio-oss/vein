@@ -74,7 +74,7 @@ pub fn root_value_of(path: str) -> vein_core.Digest { digest_of_text(path) }
 pub fn env_value_digest(value: [u8]) -> vein_core.Digest { vein_core.Digest.hash_bytes(value) }
 
 pub fn is_source_name(name: str) -> bool {
-    name.ends_with(".blood") || name == "package.lock" || name == "blood-lint.json"
+    vein_core.FileRole.of_leaf(name) != .Other
 }
 
 priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {

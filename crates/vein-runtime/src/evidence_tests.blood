@@ -285,7 +285,7 @@ priv fn check_reference_probe(job: Job, found: Invocation) -> (vein_core.UnitId,
 priv fn check_identity_both_ways(home: str, ws: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, PathError, StoreError, Declined, DriverError, CheckFailed } {
     let store = check_store(home)?
     let args: Vec<str> = ["build"]
-    let job = Job { store, exec: ExecutionSpec.resolve(Compiler.locate()?), args, cwd: ws.clone(), checkout: Checkout.discover(ws)? }
+    let job = Job { store, exec: ExecutionSpec.resolve(Compiler.locate()?), args, cwd: ws.clone(), checkout: Checkout.discover(ws)?, os: host_link_os("host")?, settings: check_settings() }
     let found = match classify(job.args.view_of()) {
         .Cacheable(invocation) => invocation,
         .Bypass(why) => fail Declined { why: why.clone() },

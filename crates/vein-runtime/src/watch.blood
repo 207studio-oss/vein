@@ -39,30 +39,44 @@ priv fn cacheable(args: [str]) -> Invocation fails { WatchError } {
     }
 }
 
-pub fn prewarm_once(args: [str], cwd: str, store: CasStore) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { WatchError } {
+priv fn prewarm(args: [str], cwd: str, store: CasStore, settings: RunSettings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { WatchError } {
     let started = std.sys.Clock.now()
     let invocation = cacheable(args)?
     let outcome = try {
-        let exec = with_bundle(ExecutionSpec.resolve(Compiler.locate()?), store.root())
+        let exec = with_bundle(ExecutionSpec.resolve(Compiler.locate()?), .Some(store.root()))
         refuse_daemon(exec)?
-        cached_dispatch(invocation, args, cwd, store, exec)?
+        cached_dispatch(invocation, args, cwd, store, exec, settings)?
     } catch {
         Declined { why } => fail WatchError.Refused { why: why.clone() },
-        DriverError.CompilerNotFound { detail } => fail WatchError.Failed { detail: "cannot find the blood compiler: $detail" },
-        DriverError.Execution { detail } => fail WatchError.Failed { detail: "cannot run the blood compiler: $detail" },
+        e => fail watch_failure(e),
     }
     report_timed(mut outcome, started)
     outcome
 }
 
+priv fn watch_failure(e: DriverError) -> WatchError {
+    WatchError.Failed { detail: e.render() }
+}
+
+priv fn watch_settings() -> RunSettings needs { std.sys.Env } fails { WatchError } {
+    try {
+        RunSettings.from_env()?
+    } catch {
+        e => fail watch_failure(e),
+    }
+}
+
+pub fn prewarm_once(args: [str], cwd: str, store: CasStore) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { WatchError } {
+    prewarm(args, cwd, store, watch_settings()?)?
+}
+
 priv fn watched(args: [str], cwd: str, store: CasStore) -> Watched needs { std.sys.Fs, std.sys.Env } fails { WatchError } {
-    let invocation = cacheable(args)?
+    let found = cacheable(args)?
     try {
         let checkout = open_checkout(cwd)?
-        let job = Job { store: store.duplicate(), exec: idle_execution(), args: [], cwd: cwd.clone(), checkout }
-        let excluded_paths = exclusion_paths(job, invocation)?
-        let Job { store: held, exec: _, args: _, cwd: _, checkout: found } = move job
-        Watched { store: held, checkout: found, invocation, excluded_paths }
+        let (invocation, _) = host_targeted(found)?
+        let excluded_paths = exclusion_paths(store, checkout, invocation)?
+        Watched { store: store.duplicate(), checkout, invocation, excluded_paths }
     } catch {
         Declined { why } => fail WatchError.Refused { why: why.clone() },
     }
@@ -72,7 +86,7 @@ priv fn daemon_refusal() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys
     try {
         ExecutionSpec.resolve(Compiler.locate()?).refusal()
     } catch {
-        DriverError.CompilerNotFound { .. } | DriverError.Execution { .. } => .None,
+        DriverError.CompilerNotFound { .. } | DriverError.Execution { .. } | DriverError.Configuration { .. } => .None,
     }
 }
 
@@ -84,7 +98,7 @@ priv fn ancestor_stamps(root: str, mut marks: Vec<str>) needs { std.sys.Fs } fai
     loop (dir: str = root.clone()) {
         let up = parent_of(dir)
         if up == dir || up == "." { break }
-        for name in ANCESTOR_FILES.split(" ") {
+        for name in vein_core.PROJECT_FILE_NAMES {
             let path = std.path.join(up, name)
             if !path_exists(path) { continue }
             if follow_mark(path)? is .Some(mark) { marks.push(mark_line(path, mark)) }
@@ -123,15 +137,16 @@ priv fn source_content(on: Watched, stamps: str) -> vein_core.Digest needs { std
     }
 }
 
-priv fn prewarm_report(cycle: u64, args: [str], cwd: str, store: CasStore) -> WatchReport needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+priv fn prewarm_report(cycle: u64, args: [str], cwd: str, store: CasStore, settings: RunSettings) -> WatchReport needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
     try {
-        WatchReport { cycle, outcome: .Some(prewarm_once(args, cwd, store)?), refusal: "" }
+        WatchReport { cycle, outcome: .Some(prewarm(args, cwd, store, settings)?), refusal: "" }
     } catch {
         other => WatchReport { cycle, outcome: .None, refusal: other.render() },
     }
 }
 
 pub fn watch_workspace(args: [str], cwd: str, store: CasStore, poll_ms: u64, max_cycles: u64, report: WatchReport -> ()) -> WatchSummary needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { WatchError } {
+    let settings = watch_settings()?
     let on = watched(args, cwd, store)?
     if daemon_refusal() is .Some(why) { fail WatchError.Failed { detail: why.clone() } }
     let tried: Set<str> = Set.new()
@@ -148,7 +163,7 @@ pub fn watch_workspace(args: [str], cwd: str, store: CasStore, poll_ms: u64, max
         handled = stamps.clone()
         let content = source_content(on, stamps).to_hex()
         if tried.contains(content) { continue }
-        report(prewarm_report(cycle, args, cwd, store))
+        report(prewarm_report(cycle, args, cwd, store, settings))
         runs += 1
         if source_stamps(on) == stamps || !retried.insert(content.clone()) { let _ = tried.insert(content.clone()) }
     }

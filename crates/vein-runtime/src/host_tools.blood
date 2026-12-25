@@ -1,0 +1,240 @@
+namespace vein_runtime
+
+priv const OLDEST_LLVM: u64 = 16
+priv const NEWEST_LLVM: u64 = 23
+
+priv const ENV_COMPILERS: str = "BLOOD_CC BLOOD_RELEASE_CC BLOOD_DEV_CC BLOOD_LD CC"
+priv const LINKER_NAMES: str = "cc clang ld ld.bfd lld-link link mold ld.mold ld.lld"
+priv const BINUTILS_NAMES: str = "ar llvm-ar objcopy llvm-objcopy"
+priv const VERSIONED_NAMES: str = "ld.lld llvm-ar llvm-objcopy"
+priv const SIBLING_NAMES: str = "ld.lld llvm-ar llvm-objcopy"
+priv const KEG_NAMES: str = "clang ld.lld ar llvm-ar objcopy llvm-objcopy"
+priv const APPLE_TOOLS: str = "usr/bin/clang usr/bin/ld usr/bin/libtool usr/lib/libLTO.dylib Toolchains/XcodeDefault.xctoolchain/usr/bin/clang Toolchains/XcodeDefault.xctoolchain/usr/bin/ld Toolchains/XcodeDefault.xctoolchain/usr/bin/libtool Toolchains/XcodeDefault.xctoolchain/usr/lib/libLTO.dylib SDKs/MacOSX.sdk/SDKSettings.json"
+
+priv const LINUX_LIBLLVM: [str; 20] = [
+    "/usr/lib/x86_64-linux-gnu/libLLVM.so.23.1", "/usr/lib/aarch64-linux-gnu/libLLVM.so.23.1",
+    "/usr/lib/x86_64-linux-gnu/libLLVM-23.so", "/usr/lib/aarch64-linux-gnu/libLLVM-23.so",
+    "/usr/lib/llvm-23/lib/libLLVM.so.23.1",
+    "/usr/lib/x86_64-linux-gnu/libLLVM.so.22.1", "/usr/lib/aarch64-linux-gnu/libLLVM.so.22.1",
+    "/usr/lib/llvm-22/lib/libLLVM.so.22.1",
+    "/usr/lib/x86_64-linux-gnu/libLLVM.so.21.1", "/usr/lib/aarch64-linux-gnu/libLLVM.so.21.1",
+    "/usr/lib/llvm-21/lib/libLLVM.so.21.1",
+    "/usr/lib/x86_64-linux-gnu/libLLVM.so.20.1", "/usr/lib/aarch64-linux-gnu/libLLVM.so.20.1",
+    "/usr/lib/llvm-20/lib/libLLVM.so.20.1",
+    "/usr/lib/x86_64-linux-gnu/libLLVM.so.19.1", "/usr/lib/aarch64-linux-gnu/libLLVM.so.19.1",
+    "/usr/lib/llvm-19/lib/libLLVM.so.19.1",
+    "/usr/lib/x86_64-linux-gnu/libLLVM.so.18.1", "/usr/lib/aarch64-linux-gnu/libLLVM.so.18.1",
+    "/usr/lib/llvm-18/lib/libLLVM.so.18.1",
+]
+
+priv const MACOS_LIBLLVM: [str; 5] = [
+    "/opt/homebrew/opt/llvm@23/lib/libLLVM.23.1.dylib",
+    "/opt/homebrew/opt/llvm/lib/libLLVM.23.1.dylib",
+    "/usr/local/opt/llvm@23/lib/libLLVM.23.1.dylib",
+    "/opt/homebrew/opt/llvm/lib/libLLVM.dylib",
+    "/usr/local/opt/llvm/lib/libLLVM.dylib",
+]
+
+priv const WINDOWS_VS_VERSIONS: str = "18 2026 2022"
+priv const WINDOWS_VS_EDITIONS: str = "BuildTools Community Professional Enterprise Insiders"
+priv const WINDOWS_LLVM_NAMES: str = "LLVM-C.dll clang.exe lld-link.exe"
+
+priv struct HostTool {
+    slot: str
+    path: str
+}
+
+priv struct ToolHost {
+    os: std.os.Os
+    root: str
+    developer: str
+}
+
+priv fn program_path(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    match (try vein_sys.find_program(name)) {
+        .Ok(found) => .Some(found.clone()),
+        .Err(_) => .None,
+    }
+}
+
+priv fn add_tool(mut tools: Vec<HostTool>, slot: str, path: str) {
+    for tool in tools {
+        if tool.path == path { return }
+    }
+    tools.push(HostTool { slot: slot.clone(), path: path.clone() })
+}
+
+priv fn add_fixed(mut tools: Vec<HostTool>, host: ToolHost, path: str) {
+    add_tool(mut tools, path, "${host.root}$path")
+}
+
+priv fn versioned(names: str) -> Vec<str> {
+    let all: Vec<str> = []
+    for name in names.split(" ") {
+        for version in OLDEST_LLVM..=NEWEST_LLVM {
+            all.push("$name-$version")
+        }
+    }
+    all
+}
+
+priv fn clang_major(name: str) -> Option<u64> {
+    if !name.starts_with("clang-") || name.len() == 6 { return .None }
+    for i in 6..name.len() {
+        if name.byte(i) < '0' || name.byte(i) > '9' { return .None }
+    }
+    try {
+        .Some(std.num.parse_u64(name[6..name.len()])?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+priv fn newest_versioned_clang() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let major: u64 = 0
+    let best: Option<str> = .None
+    for dir in vein_sys.search_path_dirs() {
+        let entries = try {
+            std.sys.Fs.list(dir)?
+        } catch {
+            std.sys.IoError { .. } => continue,
+        }
+        for entry in entries {
+            let .Some(found) = clang_major(entry.name) else { continue }
+            let candidate = std.path.join(dir, entry.name)
+            if found > major && executable_at(candidate) {
+                major = found
+                best = .Some(candidate.clone())
+            }
+        }
+    }
+    best
+}
+
+priv fn add_chosen_tools(mut tools: Vec<HostTool>, mut compilers: Vec<str>) needs { std.sys.Env, std.sys.Fs } {
+    for name in ENV_COMPILERS.split(" ") {
+        let .Some(chosen) = std.sys.Env.var(name) else { continue }
+        let .Some(found) = program_path(chosen) else { continue }
+        add_tool(mut tools, "env:$name", found)
+        compilers.push(found.clone())
+    }
+}
+
+priv fn add_apple_tools(mut tools: Vec<HostTool>, developer: str) needs { std.sys.Env, std.sys.Fs } {
+    for tool in APPLE_TOOLS.split(" ") {
+        add_tool(mut tools, "developer:$tool", std.path.join(developer, tool))
+    }
+    for name in ["clang", "ld"] {
+        if program_path(name) is .Some(found) { add_tool(mut tools, "path:$name", found) }
+    }
+}
+
+priv fn add_unix_tools(mut tools: Vec<HostTool>, host: ToolHost, mut compilers: Vec<str>) needs { std.sys.Env, std.sys.Fs } {
+    let names: Vec<str> = [n.clone() for n in LINKER_NAMES.split(" ")]
+    for name in BINUTILS_NAMES.split(" ") {
+        names.push(name.clone())
+    }
+    for name in versioned(VERSIONED_NAMES) {
+        names.push(name.clone())
+    }
+    for name in names {
+        if program_path(name) is .Some(found) {
+            add_tool(mut tools, "path:$name", found)
+            if name == "cc" || name == "clang" { compilers.push(found.clone()) }
+        }
+    }
+    if newest_versioned_clang() is .Some(clang) {
+        add_tool(mut tools, "path:newest-clang", clang)
+        compilers.push(clang.clone())
+    }
+    for dir in ["/usr/bin", "/bin"] {
+        for name in names {
+            add_fixed(mut tools, host, "$dir/$name")
+        }
+    }
+    for version in OLDEST_LLVM..=NEWEST_LLVM {
+        for name in KEG_NAMES.split(" ") {
+            add_fixed(mut tools, host, "/usr/lib/llvm-$version/bin/$name")
+        }
+    }
+    let siblings: Vec<str> = [n.clone() for n in SIBLING_NAMES.split(" ")]
+    for name in versioned(SIBLING_NAMES) {
+        siblings.push(name.clone())
+    }
+    for compiler in compilers {
+        for name in siblings {
+            let beside = std.path.join(parent_of(compiler), name)
+            if path_exists(beside) { add_tool(mut tools, "sibling:$name", beside) }
+        }
+    }
+}
+
+priv fn windows_llvm_dirs(userprofile: str) -> Vec<str> {
+    let dirs: Vec<str> = ["C:\\Program Files\\LLVM\\bin", "C:\\Program Files (x86)\\LLVM\\bin"]
+    if !userprofile.is_empty() { dirs.push("$userprofile\\scoop\\apps\\llvm\\current\\bin") }
+    for version in WINDOWS_VS_VERSIONS.split(" ") {
+        let roots: Vec<str> = ["C:\\Program Files (x86)\\Microsoft Visual Studio\\$version\\BuildTools"]
+        for edition in WINDOWS_VS_EDITIONS.split(" ") {
+            roots.push("C:\\Program Files\\Microsoft Visual Studio\\$version\\$edition")
+        }
+        for root in roots {
+            for arch in ["x64", "ARM64"] {
+                dirs.push("$root\\VC\\Tools\\Llvm\\$arch\\bin")
+            }
+        }
+    }
+    dirs
+}
+
+priv fn add_libllvm(mut tools: Vec<HostTool>, host: ToolHost, compiler_dir: str, compilers: Vec<str>) needs { std.sys.Env } {
+    match host.os {
+        .Linux => {
+            for path in LINUX_LIBLLVM {
+                add_fixed(mut tools, host, path)
+            }
+        }
+        .MacOs => {
+            for path in MACOS_LIBLLVM {
+                add_fixed(mut tools, host, path)
+            }
+        }
+        .Windows => {
+            let beside: Vec<str> = [compiler_dir.clone()]
+            for compiler in compilers {
+                beside.push(parent_of(compiler))
+            }
+            for dir in vein_sys.search_path_dirs() {
+                beside.push(dir.clone())
+            }
+            for dir in beside {
+                add_tool(mut tools, "beside:LLVM-C.dll", std.path.join(dir, "LLVM-C.dll"))
+            }
+            for dir in windows_llvm_dirs(std.sys.Env.var("USERPROFILE") ?? "") {
+                for name in WINDOWS_LLVM_NAMES.split(" ") {
+                    add_fixed(mut tools, host, "$dir\\$name")
+                }
+            }
+        }
+        .Wasm => {}
+    }
+}
+
+priv fn host_tools(host: ToolHost, compiler_dir: str) -> Vec<HostTool> needs { std.sys.Env, std.sys.Fs } {
+    let tools: Vec<HostTool> = []
+    let compilers: Vec<str> = []
+    add_chosen_tools(mut tools, mut compilers)
+    if path_exists(host.developer) {
+        add_apple_tools(mut tools, host.developer)
+    } else {
+        add_unix_tools(mut tools, host, mut compilers)
+    }
+    add_libllvm(mut tools, host, compiler_dir, compilers)
+    tools
+}
+
+priv fn live_tool_host() -> ToolHost needs { std.sys.Env, std.sys.Fs } {
+    let selected: str = std.sys.Env.var("DEVELOPER_DIR") ?? "/var/db/xcode_select_link"
+    let developer: str = if path_exists(selected) { selected } else { "/Library/Developer/CommandLineTools" }
+    ToolHost { os: std.os.target(), root: "", developer }
+}

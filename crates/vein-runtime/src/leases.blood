@@ -234,18 +234,8 @@ pub fn budget_from(snapshot: vein_sys.MemorySnapshot, cpu_slots: u64, limit_byte
     }
 }
 
-priv fn configured_limit() -> Option<u64> needs { std.sys.Env } {
-    let text = std.sys.Env.var("VEIN_MEM_LIMIT")?
-    try {
-        .Some(vein_core.parse_byte_size(text)?)
-    } catch {
-        vein_core.SizeError.Empty | vein_core.SizeError.Negative | vein_core.SizeError.InvalidNumber => .None,
-        vein_core.SizeError.UnknownSuffix(_) | vein_core.SizeError.Overflow => .None,
-    }
-}
-
-pub fn live_host_budget(cpu_slots: u64) -> vein_core.Budget needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
-    budget_from(vein_sys.memory_snapshot(), cpu_slots, configured_limit())
+pub fn live_host_budget(cpu_slots: u64, limit_bytes: Option<u64>) -> vein_core.Budget needs { std.sys.Process, std.sys.Fs } {
+    budget_from(vein_sys.memory_snapshot(), cpu_slots, limit_bytes)
 }
 
 pub fn host_cpu_slots() -> u64 needs { std.os.Libc, std.sys.Process, std.sys.Env } {

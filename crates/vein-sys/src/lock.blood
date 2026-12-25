@@ -89,10 +89,6 @@ pub fn FileLock.try_acquire(path: str) -> Option<FileLock> needs { std.sys.Fs } 
     try_lock(path, .ExclusiveNonBlocking)?
 }
 
-pub fn FileLock.try_acquire_shared(path: str) -> Option<FileLock> needs { std.sys.Fs } fails { LockError } {
-    try_lock(path, .SharedNonBlocking)?
-}
-
 pub fn FileLock.acquire(path: str, timeout_ms: u64) -> FileLock needs { std.sys.Fs, std.sys.Clock } fails { LockError } {
     lock_within(path, .ExclusiveNonBlocking, timeout_ms)?
 }

@@ -54,15 +54,15 @@ priv fn bundle_output(out: [u8], err: [u8]) -> Vec<str> {
     lines
 }
 
-priv fn unused_reason() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("VEIN_LIB_BUNDLE") == .Some("0") { return "VEIN_LIB_BUNDLE=0 disables it" }
-    "VEIN_LIB_BUNDLE_ROOT names another directory"
-}
-
 priv fn seal_into(root: str, cwd: str, mut report: Report) needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { vein_runtime.StoreError, vein_runtime.DriverError } {
     let store = open_store(root)?
     let compiler = vein_runtime.Compiler.locate()?
     let spec = vein_runtime.ExecutionSpec.resolve(compiler)
+    let wanted = vein_runtime.select_bundle(spec.vein_driver, .Some(store.root()))
+    if wanted.status == .InvalidEncoding {
+        report.fail("library bundle: not sealed: ${bundle_reason(wanted)}")
+        return
+    }
     let sealed = vein_runtime.prime_deps_bundle(store, compiler, cwd)?
     let output = bundle_output(sealed.stdout.view_of(), sealed.stderr.view_of())
     if sealed.exit_code != 0 {
@@ -78,8 +78,9 @@ priv fn seal_into(root: str, cwd: str, mut report: Report) needs { std.os.Libc, 
     for line in output {
         if line.starts_with("lib-bundle:") { report.line(line) }
     }
-    if vein_runtime.with_bundle(spec, store.root()).lib_bundle != sealed.path {
-        report.line("warning: builds will not use this bundle: ${unused_reason()}")
+    if vein_runtime.with_bundle(spec, .Some(store.root())).lib_bundle != sealed.path {
+        let selected = vein_runtime.select_bundle(spec.vein_driver, .Some(store.root()))
+        report.line("warning: builds will not use this bundle: ${bundle_reason(selected)}")
     }
 }
 
@@ -90,6 +91,7 @@ pub fn prime_deps_report(root: str, cwd: str) -> Report needs { std.os.Libc, std
     } catch {
         vein_runtime.DriverError.CompilerNotFound { detail } => report.fail("library bundle: not sealed: ${vein_runtime.DriverError.CompilerNotFound { detail }.render()}"),
         vein_runtime.DriverError.Execution { detail } => report.fail("library bundle: not sealed: ${vein_runtime.DriverError.Execution { detail }.render()}"),
+        vein_runtime.DriverError.Configuration { variable, detail } => report.fail("library bundle: not sealed: ${vein_runtime.DriverError.Configuration { variable, detail }.render()}"),
         e => report.fail("library bundle: not sealed: ${e.render()}"),
     }
     let summary = prime_report(root)

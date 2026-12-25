@@ -340,6 +340,14 @@ pub fn parse(args: [str]) -> Command fails { UsageError } {
     }
 }
 
+@derive(Copy)
+pub enum StoreRootError { Missing }
+
+priv fn required(root: Option<str>) -> str fails { StoreRootError } {
+    let .Some(at) = root else { fail StoreRootError.Missing }
+    at.clone()
+}
+
 pub fn run(args: [str]) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } {
     try {
         execute(parse(args)?)?
@@ -349,6 +357,10 @@ pub fn run(args: [str]) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env,
             complain("no command given")
             2
         }
+        StoreRootError.Missing => {
+            complain(NO_STORE_ROOT)
+            1
+        }
         e => {
             complain(e.render())
             2
@@ -356,7 +368,7 @@ pub fn run(args: [str]) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env,
     }
 }
 
-priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } fails { UsageError } {
+priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } fails { UsageError, StoreRootError } {
     let root = vein_runtime.default_store_root()
     match command {
         .Help => {
@@ -368,12 +380,15 @@ priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, st
             0
         }
         .Doctor => run_doctor(root).emit(),
-        .Status => status_report(root).emit(),
-        .Du => du_report(root).emit(),
-        .Verify => verify_report(root).emit(),
-        .Gc { cap, dry_run } => gc_report(root, resolve_cap(cap, std.sys.Env.var("VEIN_CAP"))?, dry_run).emit(),
+        .Status => status_report(required(root)?).emit(),
+        .Du => du_report(required(root)?).emit(),
+        .Verify => verify_report(required(root)?).emit(),
+        .Gc { cap, dry_run } => gc_report(required(root)?, resolve_cap(cap, std.sys.Env.var("VEIN_CAP"))?, dry_run).emit(),
         .Serve { bind, dir, token } => {
-            let served: str = dir ?? std.path.join(root, "remote-server")
+            let served: str = match dir {
+                .Some(named) => named.clone(),
+                .None => std.path.join(required(root)?, "remote-server"),
+            }
             try {
                 run_serve(bind, served, serve_tokens(token)?)
             } catch {
@@ -384,11 +399,11 @@ priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, st
             }
         }
         .Blood { args } => run_passthrough(args.view_of(), root, "."),
-        .Prime { deps } => if deps { prime_deps_report(root, ".").emit() } else { prime_report(root).emit() },
+        .Prime { deps } => if deps { prime_deps_report(required(root)?, ".").emit() } else { prime_report(required(root)?).emit() },
         .Daemon { action } => {
             try {
-                let code = action.run()?
-                if code < 0 { 1 } else if code > 255 { 1 } else { code.to_u8() }
+                let output = action.run()?
+                relay(output.stdout.view_of(), output.stderr.view_of(), output.exit_code)
             } catch {
                 e => {
                     complain(e.render())
@@ -398,15 +413,15 @@ priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, st
         }
         .Watch { poll_ms, args, supervised } => {
             if supervised {
-                run_watch(args.view_of(), ".", root, poll_ms)
+                run_watch(args.view_of(), ".", required(root)?, poll_ms)
             } else {
                 let again: Vec<str> = ["watch", SUPERVISED_FLAG, "--poll-ms", "$poll_ms", "--"]
                 for arg in args {
                     again.push(arg.clone())
                 }
-                run_supervised(again.view_of())
+                run_supervised(.Watch, again.view_of())
             }
         }
-        .Bench { supervised } => if supervised { run_bench() } else { run_supervised(["bench", SUPERVISED_FLAG]) },
+        .Bench { supervised } => if supervised { run_bench() } else { run_supervised(.Bench, ["bench", SUPERVISED_FLAG]) },
     }
 }

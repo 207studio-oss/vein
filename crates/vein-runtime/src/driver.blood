@@ -41,12 +41,14 @@ pub struct RunOutcome {
 pub enum DriverError {
     CompilerNotFound { detail: str }
     Execution { detail: str }
+    Configuration { variable: str, detail: str }
 }
 
 pub fn DriverError.render(e: DriverError) -> str {
     match e {
         .CompilerNotFound { detail } => "cannot find the blood compiler: $detail",
         .Execution { detail } => "cannot run the blood compiler: $detail",
+        .Configuration { variable, detail } => "invalid $variable: $detail",
     }
 }
 
@@ -84,6 +86,8 @@ struct Job {
     args: Vec<str>
     cwd: str
     checkout: Checkout
+    os: LinkOs
+    settings: RunSettings
 }
 
 priv fn elapsed_ms(since: u64) -> u64 needs { std.sys.Clock } {
@@ -186,12 +190,19 @@ struct Identity {
     probe: vein_core.ProbeId
 }
 
-priv fn exclusion_paths(job: Job, invocation: Invocation) -> Vec<str> fails { Declined } {
-    let here = working_dir(job.checkout)
-    let excluded_paths: Vec<str> = [job.store.root()]
+priv fn host_targeted(found: Invocation) -> (Invocation, LinkOs) needs { std.sys.Env } fails { Declined } {
+    let os = host_link_os(found.target)?
+    let written = invocation_copy(found)
+    if found.output is .Some(value) { written.output = .Some(written_output(value, found.emit, os)) }
+    (written, os)
+}
+
+priv fn exclusion_paths(store: CasStore, checkout: Checkout, invocation: Invocation) -> Vec<str> fails { Declined } {
+    let here = working_dir(checkout)
+    let excluded_paths: Vec<str> = [store.root()]
     for named in [invocation.output.clone(), invocation.header.clone()] {
         if named is .Some(value) {
-            let target = output_path(job.checkout.root, here, value)?
+            let target = output_path(checkout.root, here, value)?
             excluded_paths.push(target)
         }
     }
@@ -209,7 +220,7 @@ priv fn gather_facts(job: Job, invocation: Invocation, excluded_paths: Vec<str>,
         PathError { .. } => fail Declined { why: "cannot trace inputs" },
     }
     refuse_outside_operands(checkout.root, here, job.args.view_of())?
-    refuse_manifests(checkout.root, snapshot.manifests, job.exec.compiler, job.store.digest_cache(), invocation_link_os(invocation))?
+    refuse_manifests(checkout.root, snapshot.manifests, job.exec.compiler, job.store.digest_cache(), job.os)?
     let family = package_family(snapshot.manifests)
     let lineage = session_lineage(checkout.root, snapshot.manifests)?
     let env = compile_env()
@@ -270,7 +281,7 @@ priv fn assemble(checkout: Checkout, invocation: Invocation, identity: Identity,
 }
 
 priv fn prepare(job: Job, invocation: Invocation, mut index: DigestIndex, mut timings: Timings) -> Prepared needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Declined } {
-    let excluded_paths = exclusion_paths(job, invocation)?
+    let excluded_paths = exclusion_paths(job.store, job.checkout, invocation)?
     try {
         let hashing = std.sys.Clock.now()
         let toolchain = measure_toolchain(job.store.digest_cache(), job.exec.compiler)?
@@ -343,16 +354,6 @@ priv fn stage_outputs(store: CasStore, prepared: Prepared, outputs: Vec<vein_cor
     true
 }
 
-priv fn output_timeout_ms() -> u64 needs { std.sys.Env } {
-    let text = std.sys.Env.var("VEIN_OUTPUT_LOCK_MS") ?? return DEFAULT_FLIGHT_TIMEOUT_MS
-    try {
-        std.num.parse_u64(text)?
-    } catch {
-        std.Malformed { .. } => DEFAULT_FLIGHT_TIMEOUT_MS,
-        std.Overflow { .. } => DEFAULT_FLIGHT_TIMEOUT_MS,
-    }
-}
-
 priv fn contract_for(prepared: Prepared) -> Option<vein_core.ReplayContract> {
     let slots = planned_slots(prepared)?
     let roots = roots_for(prepared)
@@ -407,7 +408,7 @@ priv fn replay_generation(job: Job, prepared: Prepared, digest: vein_core.Digest
         let stdout = store.get_blob(generation.stdout)?
         let stderr = store.get_blob(generation.stderr)?
         let .Some(dests) = replayed_destinations(prepared, generation.outputs) else { return .Absent }
-        match locks.ensure([p.clone() for p in dests], output_timeout_ms()) {
+        match locks.ensure([p.clone() for p in dests], job.settings.output_lock_ms) {
             .Waited => return .Stale,
             .TimedOut => return .Blocked(output_held(dests).render()),
             .Ready => {}
@@ -480,7 +481,12 @@ pub fn DaemonAction.name(action: DaemonAction) -> str {
     }
 }
 
-pub fn DaemonAction.run(action: DaemonAction) -> i32 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { DriverError } {
+priv fn refuse_undecodable_env() needs { std.sys.Env } fails { DriverError } {
+    if vein_sys.non_utf8_env_name() is .Some(name) { fail DriverError.Execution { detail: "environment entry $name is not valid UTF-8" } }
+}
+
+pub fn DaemonAction.run(action: DaemonAction) -> vein_sys.ProcessOutput needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+    refuse_undecodable_env()?
     let exec = with_bundle(ExecutionSpec.resolve(Compiler.locate()?), default_store_root())
     refuse_daemon(exec)?
     let spec = vein_sys.CommandSpec.new(exec.compiler.path)
@@ -488,27 +494,28 @@ pub fn DaemonAction.run(action: DaemonAction) -> i32 needs { std.os.Libc, std.sy
     spec.arg(action.name())
     apply_daemon_env(mut spec, "1", exec.vein_driver && shared_requested().is_some())
     apply_bundle_env(mut spec, exec.lib_bundle)
-    let out = try {
+    try {
         vein_sys.run_command(spec)?
     } catch {
         e => fail DriverError.Execution { detail: process_detail(e) },
     }
-    let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(out.stdout.view_of())
-    if !out.stderr.is_empty() {
-        let err_text = std.text.from_utf8_slice(out.stderr.view_of()) ?? ""
-        std.sys.Stdio.eprintln(err_text.trim())
-    }
-    out.exit_code
+}
+
+priv fn raw_word(word: str) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(word)
+    bytes
 }
 
 priv fn inherit_child(exec: ExecutionSpec, args: [str], cwd: str) -> i32 needs { std.sys.Process, std.sys.Env } fails { DriverError } {
-    let cmd = std.sys.command(exec.compiler.path)
+    let argv: Vec<std.bytes.Bytes> = [raw_word(exec.compiler.path)]
     for arg in args {
-        std.sys.arg(mut cmd, arg)
+        argv.push(raw_word(arg))
     }
+    let cmd = std.sys.RawCommand.new(move argv)
     cmd.cwd = cwd.clone()
     cmd.env = .Some(try {
-        vein_sys.child_environment(compiler_command(exec, args, cwd, .None, .None))?
+        vein_sys.raw_child_environment(compiler_command(exec, args, cwd, .None, .None))?
     } catch {
         e => fail DriverError.Execution { detail: process_detail(e) },
     })
@@ -519,34 +526,10 @@ priv fn inherit_child(exec: ExecutionSpec, args: [str], cwd: str) -> i32 needs {
         own_group: false,
         reset_sigpipe: true,
     }
-    let status = if vein_sys.is_windows() {
-        try {
-            let child = std.sys.spawn_io(cmd, options)?
-            std.sys.IoChild.wait(move child)?
-        } catch {
-            std.sys.IoError { kind, path } => fail DriverError.Execution { detail: "${std.sys.IoKind.message(kind)}: $path" },
-        }
-    } else {
-        let pid = try {
-            let child = std.sys.spawn_io(cmd, options)?
-            let pid = child.pid()
-            match std.sys.IoChild.detach(move child) {
-                .Ok(_) => pid,
-                .Err(refused) => {
-                    let std.sys.IoDetachError { child: orphan, error } = move refused
-                    std.sys.IoChild.abort(move orphan)
-                    fail error
-                },
-            }
-        } catch {
-            std.sys.IoError { kind, path } => fail DriverError.Execution { detail: "${std.sys.IoKind.message(kind)}: $path" },
-        }
-        try {
-            let (status, _) = std.perf.wait4_rusage(pid.to_i32())?
-            status
-        } catch {
-            std.os.Errno { code } => fail DriverError.Execution { detail: "wait4 failed with errno $code" },
-        }
+    let status = try {
+        std.sys.run_raw_inherit(cmd, options)?
+    } catch {
+        std.sys.IoError { kind, path } => fail DriverError.Execution { detail: "${std.sys.IoKind.message(kind)}: $path" },
     }
     match status {
         .Code { code } => code.to_i32(),
@@ -559,7 +542,7 @@ priv fn output_held(paths: Vec<str>) -> DriverError needs { std.sys.Env } {
     DriverError.Execution { detail: "another build holds the output ${std.text.join(paths, ", ")} or its lock under ${output_lock_location()} is unusable; the compiler was not started" }
 }
 
-priv fn bypass(exec: ExecutionSpec, args: [str], cwd: str, why: str) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+priv fn bypass(exec: ExecutionSpec, args: [str], cwd: str, why: str, settings: RunSettings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
     let started = std.sys.Clock.now()
     let here: str = try {
         std.sys.Fs.resolve(cwd)?
@@ -569,7 +552,7 @@ priv fn bypass(exec: ExecutionSpec, args: [str], cwd: str, why: str) -> RunOutco
     let outputs = bypass_outputs(args, here)
     let locks = OutputLocks.none()
     defer OutputLocks.release(move locks)
-    if !outputs.is_empty() && locks.ensure([p.clone() for p in outputs], output_timeout_ms()) == .TimedOut {
+    if !outputs.is_empty() && locks.ensure([p.clone() for p in outputs], settings.output_lock_ms) == .TimedOut {
         fail output_held(outputs)
     }
     let exit_code = inherit_child(exec, args, cwd)?
@@ -658,14 +641,14 @@ priv fn compile_disturbance(job: Job, prepared: Prepared, staging: Staging, base
     }
 }
 
-priv fn plan_staging(job: Job, prepared: Prepared, locks: OutputLocks) -> Staging needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+priv fn plan_staging(job: Job, prepared: Prepared, locks: OutputLocks) -> Staging needs { std.sys.Fs, std.os.Libc } {
     if prepared.invocation.kind != .Build { return unstaged(job.args.view_of(), "") }
     let unknown = "not stored: the output name cannot be determined"
     let here = working_dir(prepared.checkout)
     let main: str = match prepared.invocation.output {
         .Some(value) => value.clone(),
         .None => {
-            let .Some(name) = default_name_for(prepared, prepared.invocation.entry) else { return unstaged(job.args.view_of(), unknown) }
+            let .Some(name) = default_name_for(job, prepared, prepared.invocation.entry) else { return unstaged(job.args.view_of(), unknown) }
             name.clone()
         }
     }
@@ -692,21 +675,21 @@ priv fn plan_staging(job: Job, prepared: Prepared, locks: OutputLocks) -> Stagin
     }
 }
 
-priv fn default_name_for(prepared: Prepared, named: str) -> Option<str> needs { std.sys.Env, std.os.Libc } {
+priv fn default_name_for(job: Job, prepared: Prepared, named: str) -> Option<str> {
     let here = working_dir(prepared.checkout)
     let entry: str = if named.is_empty() {
         declared_entry(prepared.evidence.snapshot.manifests, prepared.checkout.root, here)?.clone()
     } else {
         named.clone()
     }
-    exact_default_name(entry, prepared.invocation.emit, prepared.invocation.target)
+    exact_default_name(entry, prepared.invocation.emit, job.os)
 }
 
 priv fn settle_compile(job: Job, prepared: Prepared, mut staging: Staging, mut out: vein_sys.ProcessOutput, mut timings: Timings) needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
     if staging.root.is_empty() { return }
-    if out.exit_code == 0 && staging.defaulted && reported_entry(out.stdout.view_of()) is .Some(entry) && default_name_for(prepared, entry) != file_name_of(staging.outputs[0].at) {
+    if out.exit_code == 0 && staging.defaulted && reported_entry(out.stdout.view_of()) is .Some(entry) && default_name_for(job, prepared, entry) != file_name_of(staging.outputs[0].at) {
         staging = unstaged(job.args.view_of(), "not stored: the output name cannot be determined")
-        let admitted = admit(job.store, prepared)?
+        let admitted = admit(job.store, prepared, job.settings.mem_limit_bytes)?
         let Admitted { guard, waited: _, blood_jobs } = move admitted
         let running = start_compile(compiler_command(job.exec, job.args.view_of(), job.cwd, blood_jobs, resolve_obj_cache(job.store)), .Some(move guard))?
         out = finish_compile(move running, mut timings)?
@@ -889,10 +872,10 @@ priv fn admission_failed(reason: str) -> DriverError {
     DriverError.Execution { detail: "memory admission failed, so the compiler was not started: $reason" }
 }
 
-priv fn admit(store: CasStore, prepared: Prepared) -> Admitted needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+priv fn admit(store: CasStore, prepared: Prepared, mem_limit_bytes: Option<u64>) -> Admitted needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
     let request = admission_request(store, prepared)
     try {
-        let (guard, admission) = LeaseTable.open(store).admit(request, ADMISSION_TIMEOUT_MS) { live_host_budget(host_cpu_slots()) }?
+        let (guard, admission) = LeaseTable.open(store).admit(request, ADMISSION_TIMEOUT_MS) { live_host_budget(host_cpu_slots(), mem_limit_bytes) }?
         let slots: u64 = if admission.cpu_slots == 0 { host_cpu_slots() } else { admission.cpu_slots }
         Admitted { guard, waited: admission.oversized.is_some(), blood_jobs: resolve_auto_jobs(slots, admission.active_leases) }
     } catch {
@@ -967,7 +950,7 @@ priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locke
     let forked = policy != .Never && hydrate_quietly(store, prepared, prepared.evidence.snapshot.sources)
     timings.hydrate_ms = elapsed_ms(hydrating)
     let admitting = std.sys.Clock.now()
-    let admitted = admit(store, prepared)?
+    let admitted = admit(store, prepared, job.settings.mem_limit_bytes)?
     let Admitted { guard, waited, blood_jobs } = move admitted
     timings.admit_ms = elapsed_ms(admitting)
     if waited {
@@ -1095,7 +1078,7 @@ priv fn serve_or_execute(job: Job, mut prepared: Prepared, followed_first: bool,
     }
     let locked = loop {
         let .Some(planned) = planned_outputs(prepared) else { break false }
-        match locks.ensure([p.clone() for p in planned], output_timeout_ms()) {
+        match locks.ensure([p.clone() for p in planned], job.settings.output_lock_ms) {
             .Ready => break true,
             .TimedOut => fail output_held(planned),
             .Waited => {
@@ -1152,7 +1135,7 @@ priv fn cold_stamps(job: Job) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.En
 }
 
 priv fn cold_facts(job: Job, invocation: Invocation, mut index: DigestIndex) -> Gathered needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Declined } {
-    let excluded_paths = exclusion_paths(job, invocation)?
+    let excluded_paths = exclusion_paths(job.store, job.checkout, invocation)?
     try {
         gather_facts(job, invocation, excluded_paths, mut index)?
     } catch {
@@ -1213,7 +1196,7 @@ priv fn bootstrap(job: Job, invocation: Invocation, mut index: DigestIndex) -> B
     defer OutputLocks.release(move locks)
     let locked = match planned_outputs(prepared) {
         .None => false,
-        .Some(planned) => match locks.ensure([p.clone() for p in planned], output_timeout_ms()) {
+        .Some(planned) => match locks.ensure([p.clone() for p in planned], job.settings.output_lock_ms) {
             .Ready => true,
             .Waited => return .Ordinary(true),
             .TimedOut => fail output_held(planned),
@@ -1334,7 +1317,9 @@ priv fn release_lease(move lease: Option<StoreLease>) needs { std.sys.Fs } {
 }
 
 priv fn open_checkout(cwd: str) -> Checkout needs { std.sys.Fs, std.sys.Env } fails { Declined } {
+    if vein_sys.non_utf8_env_name() is .Some(name) { fail Declined { why: "environment entry $name is not valid UTF-8" } }
     if untrackable_env() is .Some(name) { fail Declined { why: "$name points at inputs VEIN cannot trace" } }
+    if unrunnable_cc() { fail Declined { why: "BLOOD_CC does not name an executable file" } }
     Checkout.discover(cwd)?
 }
 
@@ -1371,7 +1356,7 @@ priv fn cached_run(job: Job, invocation: Invocation, mut timings: Timings) -> Ru
     outcome
 }
 
-priv fn cached_dispatch(invocation: Invocation, args: [str], cwd: str, store: CasStore, exec: ExecutionSpec) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, Declined } {
+priv fn cached_dispatch(invocation: Invocation, args: [str], cwd: str, store: CasStore, exec: ExecutionSpec, settings: RunSettings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, Declined } {
     let lease = try {
         Option.Some(store.lease_build()?)
     } catch {
@@ -1383,21 +1368,22 @@ priv fn cached_dispatch(invocation: Invocation, args: [str], cwd: str, store: Ca
     }
     defer release_lease(move lease)
     let checkout = open_checkout(cwd)?
+    let (targeted, os) = host_targeted(invocation)?
     refuse_store_inside(store, checkout.root)?
-    let job = Job { store: store.duplicate(), exec: spec_copy(exec), args: [a.clone() for a in args], cwd: cwd.clone(), checkout }
+    let job = Job { store: store.duplicate(), exec: spec_copy(exec), args: [a.clone() for a in args], cwd: cwd.clone(), checkout, os, settings }
     let timings = Timings {}
-    cached_run(job, invocation, mut timings)?
+    cached_run(job, targeted, mut timings)?
 }
 
-priv fn dispatch(args: [str], cwd: str, store: CasStore, exec: ExecutionSpec) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
+priv fn dispatch(args: [str], cwd: str, store: CasStore, exec: ExecutionSpec, settings: RunSettings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
     let invocation = match classify(args) {
-        .Bypass(why) => return bypass(exec, args, cwd, why)?,
+        .Bypass(why) => return bypass(exec, args, cwd, why, settings)?,
         .Cacheable(found) => found,
     }
     try {
-        cached_dispatch(invocation, args, cwd, store, exec)?
+        cached_dispatch(invocation, args, cwd, store, exec, settings)?
     } catch {
-        Declined { why } => bypass(exec, args, cwd, why)?,
+        Declined { why } => bypass(exec, args, cwd, why, settings)?,
         _ => ?,
     }
 }
@@ -1415,16 +1401,18 @@ priv fn report_timed(mut outcome: RunOutcome, started: u64) needs { std.sys.Env,
 }
 
 pub fn run_uncached(args: [str], cwd: str) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+    let settings = RunSettings.from_env()?
     let exec = with_bundle(ExecutionSpec.resolve(Compiler.locate()?), default_store_root())
     refuse_daemon(exec)?
-    bypass(exec, args, cwd, "uncached on request")?
+    bypass(exec, args, cwd, "uncached on request", settings)?
 }
 
 pub fn run_blood(args: [str], cwd: str, store: CasStore) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { DriverError } {
     let started = std.sys.Clock.now()
-    let exec = with_bundle(ExecutionSpec.resolve(Compiler.locate()?), store.root())
+    let settings = RunSettings.from_env()?
+    let exec = with_bundle(ExecutionSpec.resolve(Compiler.locate()?), .Some(store.root()))
     refuse_daemon(exec)?
-    let outcome = dispatch(args, cwd, store, exec)?
+    let outcome = dispatch(args, cwd, store, exec, settings)?
     report_timed(mut outcome, started)
     outcome
 }

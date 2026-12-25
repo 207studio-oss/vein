@@ -53,6 +53,15 @@ priv fn check_stored_generation(store: CasStore) -> vein_core.Generation needs {
     store.load_generation(digest_from_name(entries[0].name))?
 }
 
+priv fn check_alive(pid: u64) -> bool needs { std.sys.Process } {
+    try {
+        std.sys.Process.kill(pid, 0)?
+        true
+    } catch {
+        std.os.Errno { code } => code == std.os.EPERM,
+    }
+}
+
 test "vein_runtime bootstrap stores the ids of the normal path and the next run hits" {
     provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-boot-ids")?
@@ -81,7 +90,7 @@ test "vein_runtime bootstrap stores the ids of the normal path and the next run 
 
         provide { std.sys.Env.Overlay(patch) } {
             let args: Vec<str> = ["build"]
-            let job = Job { store: store.duplicate(), exec: ExecutionSpec.resolve(Compiler.locate()?), args, cwd: ws.clone(), checkout: Checkout.discover(ws)? }
+            let job = Job { store: store.duplicate(), exec: ExecutionSpec.resolve(Compiler.locate()?), args, cwd: ws.clone(), checkout: Checkout.discover(ws)?, os: host_link_os("host")?, settings: check_settings() }
             let found = match classify(job.args.view_of()) {
                 .Cacheable(invocation) => invocation,
                 .Bypass(why) => fail Declined { why: why.clone() },
@@ -179,7 +188,7 @@ test "vein_runtime bootstrap reaps the compiler and keeps its exit code when has
         check_that(check_text(outcome.stderr.clone()) == "error: broken\n", "output is the compiler's")?
         check_that(outcome.note.starts_with("not stored: cannot hash the toolchain"), outcome.note)?
         let pid = std.num.parse_u64(check_read(std.path.join(tools, "pid"))?.trim())?
-        check_that(!vein_sys.pid_alive(pid.to_u32()), "compiler was reaped")?
+        check_that(!check_alive(pid), "compiler was reaped")?
         check_that(check_generations(store)? == 0 && check_calls(tools) == 1, "ran once, stored nothing")?
     }
 }
@@ -229,7 +238,7 @@ priv fn check_report_of(store: CasStore, ws: str, compiler: str, mode: str) -> s
         }
         "${outcome.disposition.name()} exit=${outcome.exit_code} note=${outcome.note}"
     } catch {
-        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
+        DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } | DriverError.Configuration { detail, .. } => detail.clone(),
         WatchError.NotCacheable { why } | WatchError.Refused { why } => why.clone(),
         WatchError.Failed { detail } => detail.clone(),
         std.Malformed { .. } => "bad environment",
@@ -250,7 +259,7 @@ priv fn check_two_processes(mode: str, summary: str) needs { std.os.Libc, std.sy
     check_fixture(ws)?
     let compiler = check_probe_compiler(tools)?
     if summary == "never-saved" {
-        vein_sys.set_mtime(std.path.join(tools, "blood-dev"), vein_sys.now_unix().to_i64() + 3600)?
+        check_age(std.path.join(tools, "blood-dev"), vein_sys.now_unix().to_i64() + 3600)?
     }
     let store = CasStore.open(std.path.join(t.path(), "home"))?
     check_settle()
