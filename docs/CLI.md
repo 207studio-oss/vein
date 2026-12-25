@@ -228,6 +228,7 @@ A `miss` whose note is one of these ran the compiler but stored nothing:
 | `VEIN_LOG=1` | Print the [one-line summary](#dispositions-and-vein_log) on standard error |
 | `VEIN_FORK` | `0` never, `1` always reuse another worktree's `.blood`; unset: saves after cold compiles of 1.5 s or more, and refreshes an existing session only after compiles of 10 s or more |
 | `VEIN_AUTO_JOBS` | `0`, `off` or `false` disables automatic `BLOOD_JOBS` sizing. Otherwise, when `BLOOD_JOBS` is unset, VEIN sets `BLOOD_JOBS` to the host CPU slots divided by active compile leases |
+| `VEIN_OBJ_CACHE` | `0`, `off` or `false` disables automatic `BLOOD_OBJ_CACHE` wiring. Otherwise, when `BLOOD_OBJ_CACHE` is unset (and not `VEIN_EPHEMERAL`), VEIN points `BLOOD_OBJ_CACHE` at `$VEIN_HOME/objs` so cold worktrees and new commits reuse unchanged `.o` shards |
 | `VEIN_EPHEMERAL` | Set and not `0`: a throwaway run; no compiler state is restored or saved for reuse |
 | `VEIN_OUTPUT_LOCK_MS` | How long to wait for another build of the same output (default 1800000). If it stays locked, the build fails without running the compiler |
 | `VEIN_CAP` | Default size cap for `vein gc` |
@@ -244,8 +245,9 @@ A `miss` whose note is one of these ran the compiler but stored nothing:
 
 | Variable | Effect |
 | :--- | :--- |
-| `BLOOD_*` | Every `BLOOD_*` variable except `BLOOD_DAEMON` and `BLOOD_JOBS` is part of the cache key. The untraceable ones listed under [Bypass reasons](#bypass-reasons) force a bypass |
+| `BLOOD_*` | Every `BLOOD_*` variable except `BLOOD_DAEMON`, `BLOOD_JOBS` and `BLOOD_OBJ_CACHE` is part of the cache key. The untraceable ones listed under [Bypass reasons](#bypass-reasons) force a bypass |
 | `BLOOD_JOBS` | Not part of the key. When unset (and `VEIN_AUTO_JOBS` is not disabled), VEIN sizes it from admission CPU slots and active compile leases |
+| `BLOOD_OBJ_CACHE` | Not part of the key. When unset (and neither `VEIN_OBJ_CACHE=0` nor `VEIN_EPHEMERAL` is set), VEIN points it at `$VEIN_HOME/objs` |
 | `BLOOD_TOOLCHAIN` | `local`: manifest pins are ignored, as Blood ignores them. `X.Y.Z`: must equal the compiler's version. Empty: same as unset |
 | `BLOOD_NATIVE_TARGET` | When set, VEIN does not assume which OS's `Link` block a host build reads and treats all of them as read |
 | `BLOOD_DAEMON` | Not part of the key. A value other than `1` turns the daemon off; VEIN sets it for the compiler from the daemon mode |
