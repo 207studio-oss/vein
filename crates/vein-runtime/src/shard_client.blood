@@ -163,7 +163,7 @@ priv fn try_remote_shard(call: ParsedShardCall, workers: Vec<str>, token: str, l
     let bucket = h % total_weight
     if bucket < local_weight { return false }
     let pick: u64 = ((bucket - local_weight) / 4) % workers.len()
-    let payload = encode_shard_request(call.flags.view_of(), ir.view_of())
+    let payload = encode_shard_request(call.ll_path, call.flags.view_of(), ir.view_of())
     let .Some(obj) = post_remote_shard(workers[pick], token, payload.view_of()) else { return false }
     try {
         vein_sys.atomic_write(call.out_path, obj.view_of())?

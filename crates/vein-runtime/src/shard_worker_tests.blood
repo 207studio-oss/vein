@@ -88,12 +88,12 @@ test "vein_runtime shard worker serves worker-info and compiles + caches identic
             assert info_body.starts_with("vein-worker-1|")
 
             let good_flags: [str; 1] = ["-O2"]
-            let payload = encode_shard_request(good_flags, std.bytes.of_str(TINY_IR).view_of())
+            let payload = encode_shard_request("unit.ll", good_flags, std.bytes.of_str(TINY_IR).view_of())
             let (unauth_status, _) = check_post_shard("$base/v1/compile-shard", "", payload.view_of())
             assert unauth_status == 401
 
             let bad_flags: [str; 1] = ["-Xclang"]
-            let bad_payload = encode_shard_request(bad_flags, std.bytes.of_str(TINY_IR).view_of())
+            let bad_payload = encode_shard_request("unit.ll", bad_flags, std.bytes.of_str(TINY_IR).view_of())
             let (bad_status, _) = check_post_shard("$base/v1/compile-shard", "sesame", bad_payload.view_of())
             assert bad_status == 400
 

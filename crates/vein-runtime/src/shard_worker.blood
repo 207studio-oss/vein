@@ -51,7 +51,10 @@ priv fn probe_clang_version(clang_path: str) -> str needs { std.sys.Process, std
 pub fn probe_worker_identity(store: CasStore) -> Option<WorkerIdentity> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let clang_path = match (try vein_sys.find_program("clang")) {
         .Ok(found) => found,
-        .Err(_) => return .None,
+        .Err(_) => match newest_versioned_clang() {
+            .Some(found) => found,
+            .None => return .None,
+        },
     }
     let clang_version = probe_clang_version(clang_path)
     if clang_version.is_empty() { return .None }
@@ -142,9 +145,18 @@ priv fn find_separator(body: [u8]) -> Option<u64> {
     .None
 }
 
-priv fn shard_cache_key(clang_digest: str, flags: Vec<str>, ir: [u8]) -> vein_core.Digest {
+priv fn safe_ll_basename(name: str) -> str {
+    let leaf = vein_sys.leaf_segment(name)
+    if leaf.is_empty() || leaf.len() > 128 || !leaf.ends_with(".ll") || !safe_flag_value(leaf) {
+        return "in.ll"
+    }
+    leaf
+}
+
+priv fn shard_cache_key(clang_digest: str, ll_name: str, flags: Vec<str>, ir: [u8]) -> vein_core.Digest {
     let hasher = vein_core.CanonicalHasher.new("vein-shard-v1")
     hasher.str(clang_digest)
+    hasher.str(ll_name)
     for flag in flags {
         hasher.str(flag)
     }
@@ -178,9 +190,10 @@ priv fn save_cached_shard(store: CasStore, key: vein_core.Digest, obj: [u8]) nee
     }
 }
 
-pub fn encode_shard_request(flags: [str], ir: [u8]) -> Vec<u8> {
+pub fn encode_shard_request(ll_name: str, flags: [str], ir: [u8]) -> Vec<u8> {
+    let safe_name = safe_ll_basename(ll_name)
     let joined: str = if flags.is_empty() { "" } else { std.text.join([f.clone() for f in flags], " ") }
-    let header = "$SHARD_WIRE_MAGIC\n$joined$SHARD_WIRE_SEP"
+    let header = "$SHARD_WIRE_MAGIC\n$safe_name\n$joined$SHARD_WIRE_SEP"
     let hbytes = std.bytes.of_str(header)
     let out: Vec<u8> = Vec.with_capacity(hbytes.len() + ir.len())
     for i in 0..hbytes.len() { out.push(hbytes[i]) }
@@ -197,12 +210,13 @@ priv fn compile_shard_request(store: CasStore, worker: Option<WorkerIdentity>, b
         std.Malformed { .. } => return answer(400, "shard request header is not UTF-8"),
     }
     let lines = header_text.split("\n")
-    if lines.len() != 2 || lines[0] != SHARD_WIRE_MAGIC { return answer(400, "bad shard request magic") }
-    let .Some(flags) = parse_safe_flags(lines[1]) else { return answer(400, "rejected unsafe compiler flag") }
+    if lines.len() != 3 || lines[0] != SHARD_WIRE_MAGIC { return answer(400, "bad shard request magic") }
+    let ll_name = safe_ll_basename(lines[1])
+    let .Some(flags) = parse_safe_flags(lines[2]) else { return answer(400, "rejected unsafe compiler flag") }
     let ir_start = sep_at + std.bytes.of_str(SHARD_WIRE_SEP).len()
     let ir = body[ir_start..body.len()]
     if ir.is_empty() { return answer(400, "empty IR payload") }
-    let key = shard_cache_key(w.clang_digest, flags, ir)
+    let key = shard_cache_key(w.clang_digest, ll_name, flags, ir)
     if load_cached_shard(store, key) is .Some(cached_obj) {
         return Answer { status: 200, body: cached_obj }
     }
@@ -213,7 +227,7 @@ priv fn compile_shard_request(store: CasStore, worker: Option<WorkerIdentity>, b
         std.sys.IoError { .. } => return answer(500, "cannot create shard scratch dir"),
     }
     defer remove_tree_quiet(scratch)
-    let ll_path = std.path.join(scratch, "in.ll")
+    let ll_path = std.path.join(scratch, ll_name)
     let obj_path = std.path.join(scratch, "out.o")
     try {
         vein_sys.atomic_write(ll_path, ir)?
