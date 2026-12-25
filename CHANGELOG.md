@@ -4,6 +4,10 @@ All notable changes to VEIN are documented here. The format follows [Keep a Chan
 
 ## Unreleased
 
+### Added
+
+- **Windows runtime support (`vein-sys`, `vein-runtime`).** Implemented Windows path handling (`\` separators, drive-letter absolute paths, `parent_dir`, `;`-delimited `PATH`), `.exe` discovery without POSIX execute bits, `LOCALAPPDATA`/`USERPROFILE`/`TEMP` defaults, `IoChild.wait`/`abort` child process waiting in place of `wait4_rusage`, Windows lock/private-directory paths, `.exe`/`.dll`/`.lib` default output naming, and `LIB` in `FIXED_ENV`. Cross-compiled `vein.exe` and verified live cache `miss` → `hit` replay and `vein doctor` on Windows x64 (`207_Studio`).
+
 ### Changed
 
 - **VEIN auto-sizes `BLOOD_JOBS` from admission CPU slots and active leases.** When `BLOOD_JOBS` is unset (and `VEIN_AUTO_JOBS` is not `0`/`off`/`false`), VEIN sets `BLOOD_JOBS` to `max(1, slots / active_leases)` so solo true first builds use all cores while concurrent compiles share capacity without oversubscribing. `BLOOD_JOBS` is excluded from the cache key because it only changes parallelism, not output bytes.
