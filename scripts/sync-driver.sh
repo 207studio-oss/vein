@@ -34,9 +34,40 @@ TMP_BIN="$INSTALL_DIR/.vein-blood-driver.tmp.$$"
 TMP_STD="$INSTALL_DIR/.std-store.tmp.$$"
 rm -rf "$TMP_BIN" "$TMP_STD"
 
+PGO_DEFAULT=0
+if [ "$(uname -s)" = Darwin ]; then PGO_DEFAULT=1; fi
+PGO="${VEIN_DRIVER_PGO:-$PGO_DEFAULT}"
+PROFDATA_TOOL=""
+if [ "$PGO" != 0 ]; then
+  if [ "$(uname -s)" = Darwin ]; then
+    PROFDATA_TOOL="$(xcrun --find llvm-profdata 2>/dev/null || true)"
+  else
+    PROFDATA_TOOL="$(command -v "$("${BLOOD_CC:-clang}" -print-prog-name=llvm-profdata 2>/dev/null)" || true)"
+  fi
+  if [ -z "$PROFDATA_TOOL" ]; then
+    echo "vein driver sync: llvm-profdata not found; building without PGO, the driver will compile slower than stock blood" >&2
+  fi
+fi
+
 (
   cd "$WORK_DIR/blood"
-  "$BLOOD_BIN" build --release blood.drive.main -o "$TMP_BIN"
+  if [ -z "$PROFDATA_TOOL" ]; then
+    "$BLOOD_BIN" build --release blood.drive.main -o "$TMP_BIN"
+  else
+    unset BLOOD_LTO BLOOD_NO_LTO BLOOD_PGO_GENERATE BLOOD_PGO_USE LLVM_PROFILE_FILE
+    export BLOOD_STD_STORE=0 BLOOD_DAEMON=0
+    BOOT="$WORK_DIR/bootstrap-ws"
+    mkdir -p "$WORK_DIR/profraw"
+    sh tools/stage-bootstrap-ws.sh "$BOOT"
+    cd "$BOOT"
+    BLOOD_LTO=thin BLOOD_PGO_GENERATE="$WORK_DIR/profraw" "$BLOOD_BIN" --db "$WORK_DIR/build-db" build --release blood.drive.main -o "$WORK_DIR/pgo-gen"
+    BLOOD_CALLS=off LLVM_PROFILE_FILE="$WORK_DIR/profraw/blood-%p-%m.profraw" "$WORK_DIR/pgo-gen" --db "$WORK_DIR/train-db" check .
+    "$PROFDATA_TOOL" merge -o "$WORK_DIR/blood.profdata" "$WORK_DIR/profraw"/*.profraw
+    BLOOD_LTO=thin BLOOD_PGO_USE="$WORK_DIR/blood.profdata" "$BLOOD_BIN" --db "$WORK_DIR/build-db" build --release blood.drive.main -o "$TMP_BIN"
+  fi
+)
+(
+  cd "$WORK_DIR/blood"
   "$TMP_BIN" build --std-store "$TMP_STD"
 )
 
