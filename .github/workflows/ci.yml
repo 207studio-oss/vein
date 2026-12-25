@@ -123,13 +123,18 @@ jobs:
         run: shellcheck scripts/*.sh
 
   blood:
-    name: Blood 0.0.19 check, test & build (linux-x86_64)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    name: Blood 0.0.19 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Clang and LLD 19
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang-19 lld-19
@@ -159,3 +164,7 @@ jobs:
           blood build --release vein_cli.main -o vein
           ./vein --version
           ./vein --help > /dev/null
+
+      - name: Windows cross-compile gate (emit IR)
+        if: matrix.os == 'ubuntu-latest'
+        run: blood build vein_cli.main --emit=ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir-win"
