@@ -12,19 +12,6 @@ priv fn unit_spec(package: str) -> UnitSpec {
     UnitSpec { package: package.clone(), kind: .Build, emit: .Exe, entry: "app.main", target: "arm64-apple-darwin", toolchain: d("tc") }
 }
 
-test "kind and emit tags round trip and reject unknown tags" {
-    for tag in 0..5 {
-        let .Some(kind) = UnitKind.from_tag(tag.to_u8()) else { fail ViewError.EmptyName }
-        assert kind.tag() == tag.to_u8()
-    }
-    for tag in 0..6 {
-        let .Some(emit) = EmitKind.from_tag(tag.to_u8()) else { fail ViewError.EmptyName }
-        assert emit.tag() == tag.to_u8()
-    }
-    assert UnitKind.from_tag(5) is .None
-    assert EmitKind.from_tag(6) is .None
-}
-
 test "every unit field changes the unit id" {
     let base = unit_spec("app").id()
     assert base == unit_spec("app").id()
@@ -95,6 +82,12 @@ test "reads, outputs and exit code affect the generation digest" {
     let code = generation()?
     code.exit_code = -1
     assert code.digest() != base
+    let stdout = generation()?
+    stdout.stdout = d("other")
+    assert stdout.digest() != base
+    let stderr = generation()?
+    stderr.stderr = d("warning")
+    assert stderr.digest() != base
 }
 
 test "recording order of reads and outputs does not change digests" {
@@ -103,18 +96,6 @@ test "recording order of reads and outputs does not change digests" {
     swapped.reads.reverse()
     swapped.outputs.reverse()
     assert base.digest() == swapped.digest()
-    assert base.body_digest() == swapped.body_digest()
-}
-
-test "generations with different reads and equal products share a body" {
-    let base = generation()?
-    let other = generation()?
-    other.reads.clear()
-    other.probe = ProbeId { digest: d("other") }
-    assert base.digest() != other.digest()
-    assert base.body_digest() == other.body_digest()
-    other.stderr = d("warning")
-    assert base.body_digest() != other.body_digest()
 }
 
 test "required blobs are deduplicated and sorted" {

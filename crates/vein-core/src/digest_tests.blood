@@ -11,10 +11,11 @@ test "hash_bytes is BLAKE3 and renders as 64 lowercase hex" {
     assert Digest.hash_bytes("").to_hex() == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
 }
 
-test "hex round trips and accepts uppercase input" {
+test "from_hex accepts only the lowercase form to_hex emits" {
     let d = Digest.hash_bytes("abc")
     assert Digest.from_hex(d.to_hex())? == d
-    assert Digest.from_hex("AF1349B9F5F9A1A6A0404DEA36DCC9499BCB25C9ADC112B7CC9A93CAE41F3262")? == Digest.hash_bytes("")
+    assert try { Digest.from_hex("AF1349B9F5F9A1A6A0404DEA36DCC9499BCB25C9ADC112B7CC9A93CAE41F3262")? } is .Err(.InvalidHexByte(65))
+    assert try { Digest.from_hex("aF1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262")? } is .Err(.InvalidHexByte(70))
 }
 
 test "from_hex rejects wrong lengths and non-hex bytes" {

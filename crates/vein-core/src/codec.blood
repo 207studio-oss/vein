@@ -261,7 +261,6 @@ priv fn take_path(input: [u8], mut c: Cursor) -> RPath fails { CodecError } {
     try { RPath.new(root, rel)? } catch { e => fail CodecError.InvalidPath(e) }
 }
 
-priv const MIN_PATH_BYTES: u64 = 9
 priv const MIN_ARTIFACT_BYTES: u64 = 50
 priv const MIN_SOURCE_BYTES: u64 = 41
 priv const MIN_READ_BYTES: u64 = 10

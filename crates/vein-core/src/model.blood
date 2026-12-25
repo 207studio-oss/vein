@@ -9,34 +9,11 @@ pub fn UnitKind.tag(k: UnitKind) -> u8 {
     match k { .Build => 0, .Check => 1, .Test => 2, .Run => 3, .Lint => 4 }
 }
 
-pub fn UnitKind.from_tag(tag: u8) -> Option<UnitKind> {
-    match tag {
-        0 => .Some(.Build),
-        1 => .Some(.Check),
-        2 => .Some(.Test),
-        3 => .Some(.Run),
-        4 => .Some(.Lint),
-        _ => .None,
-    }
-}
-
 @derive(Copy, Eq, Ord, Hash, Show)
 pub enum EmitKind { Exe, Dylib, Cdylib, Staticlib, Ir, None }
 
 pub fn EmitKind.tag(k: EmitKind) -> u8 {
     match k { .Exe => 0, .Dylib => 1, .Cdylib => 2, .Staticlib => 3, .Ir => 4, .None => 5 }
-}
-
-pub fn EmitKind.from_tag(tag: u8) -> Option<EmitKind> {
-    match tag {
-        0 => .Some(EmitKind.Exe),
-        1 => .Some(EmitKind.Dylib),
-        2 => .Some(EmitKind.Cdylib),
-        3 => .Some(EmitKind.Staticlib),
-        4 => .Some(EmitKind.Ir),
-        5 => .Some(EmitKind.None),
-        _ => Option<EmitKind>.None,
-    }
 }
 
 @derive(Copy, Eq, Ord, Hash, Show)
@@ -179,12 +156,6 @@ priv fn hash_body(g: Generation, mut h: CanonicalHasher) {
     h.digest(g.stdout)
     h.digest(g.stderr)
     h.str("${g.exit_code}")
-}
-
-pub fn Generation.body_digest(g: Generation) -> Digest {
-    let h = CanonicalHasher.new("body")
-    hash_body(g, mut h)
-    h.finish()
 }
 
 pub fn Generation.digest(g: Generation) -> Digest {

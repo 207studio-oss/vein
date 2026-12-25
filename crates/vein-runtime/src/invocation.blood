@@ -78,7 +78,7 @@ priv fn apply_value(mut found: Invocation, flag: str, value: str) -> bool {
             found.emit = kind
         }
         "--target" => {
-            if value.contains("android") || (!value.contains("apple-darwin") && !value.contains("linux") && !value.contains("windows")) { return false }
+            if value.is_empty() { return false }
             found.target = value.clone()
         }
         "--pgo" => return value == "off",
@@ -145,7 +145,7 @@ pub fn classify(args: [str]) -> Classification {
     .Cacheable(found)
 }
 
-priv const FIXED_ENV: str = "SDKROOT MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET DEVELOPER_DIR TOOLCHAINS CC CFLAGS LDFLAGS CPATH C_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX CCC_OVERRIDE_OPTIONS SOURCE_DATE_EPOCH NO_COLOR CLICOLOR CLICOLOR_FORCE FORCE_COLOR TERM COLORTERM COLUMNS CI AGENT TZ VEIN_EPHEMERAL LD_RUN_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH INCLUDE LIB ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_ROOT NDK_HOME TVOS_DEPLOYMENT_TARGET WATCHOS_DEPLOYMENT_TARGET XROS_DEPLOYMENT_TARGET VEIN_DAEMON_PROFILE"
+priv const FIXED_ENV: str = "SDKROOT MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET DEVELOPER_DIR TOOLCHAINS CC CFLAGS LDFLAGS CPATH C_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX CCC_OVERRIDE_OPTIONS SOURCE_DATE_EPOCH NO_COLOR CLICOLOR CLICOLOR_FORCE FORCE_COLOR TERM COLORTERM COLUMNS CI AGENT TZ VEIN_EPHEMERAL LD_RUN_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH INCLUDE LIB VCToolsInstallDir WindowsSdkDir WindowsSDKVersion WASI_SYSROOT ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_ROOT NDK_HOME TVOS_DEPLOYMENT_TARGET WATCHOS_DEPLOYMENT_TARGET XROS_DEPLOYMENT_TARGET VEIN_DAEMON_PROFILE"
 
 priv const UNTRACKABLE_ENV: str = "BLOOD_DB BLOOD_STD_STORE BLOOD_SYSROOT BLOOD_STD_SNAPSHOT BLOOD_REPO_ROOT BLOOD_PGO_GENERATE BLOOD_PGO_USE BLOOD_MUSL_SYSROOT BLOOD_UPDATE_TEST_CTRL BLOOD_LIBLLVM BLOOD_LLVM_BIN"
 
@@ -191,15 +191,15 @@ priv fn resolve_auto_jobs(budget_slots: u64, active_leases: u64) -> Option<u64> 
     .Some(compute_auto_jobs(budget_slots, active_leases))
 }
 
-priv fn obj_cache_disabled() -> bool needs { std.sys.Env } {
-    if ephemeral_run() { return true }
-    if std.sys.Env.var_bytes("BLOOD_OBJ_CACHE") is .Some(value) && !value.is_empty() { return true }
+priv fn obj_cache_enabled() -> bool needs { std.sys.Env } {
+    if ephemeral_run() { return false }
+    if std.sys.Env.var_bytes("BLOOD_OBJ_CACHE") is .Some(value) && !value.is_empty() { return false }
     let setting: str = (std.sys.Env.var("VEIN_OBJ_CACHE") ?? "").trim().clone()
-    setting == "0" || lowered(setting) == "off" || lowered(setting) == "false"
+    setting == "1" || lowered(setting) == "on" || lowered(setting) == "true"
 }
 
 priv fn resolve_obj_cache(store: CasStore) -> Option<str> needs { std.sys.Env } {
-    if obj_cache_disabled() { return .None }
+    if !obj_cache_enabled() { return .None }
     let dir = store.obj_cache_dir()
     if dir.is_empty() { .None } else { .Some(dir) }
 }

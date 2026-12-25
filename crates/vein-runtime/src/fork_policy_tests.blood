@@ -9,8 +9,8 @@ test "vein_runtime fork policy reads VEIN_FORK and gates automatic snapshots on 
     provide { std.sys.Host } {
         assert check_policy("0")? == .Never
         assert check_policy("1")? == .Always
-        assert check_policy("")? == .Automatic
-        assert check_policy("yes")? == .Automatic
+        assert check_policy("")? == .Never
+        assert check_policy("auto")? == .Automatic
         assert !snapshot_due(.Never, FORK_REFRESH_THRESHOLD_MS * 10, false, false)
         assert snapshot_due(.Always, 0, true, true)
         assert !snapshot_due(.Automatic, FORK_SNAPSHOT_THRESHOLD_MS - 1, false, false)
@@ -57,9 +57,13 @@ test "vein_runtime auto BLOOD_OBJ_CACHE targets store objs, honors overrides and
         assert path_exists(expected)
         let clear = std.sys.EnvPatch.new().unset("BLOOD_OBJ_CACHE").unset("VEIN_OBJ_CACHE").unset("VEIN_EPHEMERAL")
         provide { std.sys.Env.Overlay(clear) } {
+            assert resolve_obj_cache(store) == .None
+        }
+        let opted_in = std.sys.EnvPatch.new().unset("BLOOD_OBJ_CACHE").set("VEIN_OBJ_CACHE", "1")?.unset("VEIN_EPHEMERAL")
+        provide { std.sys.Env.Overlay(opted_in) } {
             assert resolve_obj_cache(store) == .Some(expected.clone())
         }
-        let user_set = std.sys.EnvPatch.new().set("BLOOD_OBJ_CACHE", "/custom/objs")?.unset("VEIN_OBJ_CACHE").unset("VEIN_EPHEMERAL")
+        let user_set = std.sys.EnvPatch.new().set("BLOOD_OBJ_CACHE", "/custom/objs")?.set("VEIN_OBJ_CACHE", "1")?.unset("VEIN_EPHEMERAL")
         provide { std.sys.Env.Overlay(user_set) } {
             assert resolve_obj_cache(store) == .None
             let env = compile_env()
@@ -71,7 +75,7 @@ test "vein_runtime auto BLOOD_OBJ_CACHE targets store objs, honors overrides and
         provide { std.sys.Env.Overlay(disabled) } {
             assert resolve_obj_cache(store) == .None
         }
-        let ephemeral = std.sys.EnvPatch.new().unset("BLOOD_OBJ_CACHE").unset("VEIN_OBJ_CACHE").set("VEIN_EPHEMERAL", "1")?
+        let ephemeral = std.sys.EnvPatch.new().unset("BLOOD_OBJ_CACHE").set("VEIN_OBJ_CACHE", "1")?.set("VEIN_EPHEMERAL", "1")?
         provide { std.sys.Env.Overlay(ephemeral) } {
             assert resolve_obj_cache(store) == .None
         }

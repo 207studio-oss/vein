@@ -31,8 +31,6 @@ pub fn ValidationError.render(e: ValidationError) -> str {
 
 pub struct ValidatedGeneration { priv inner: Generation }
 
-pub fn ValidatedGeneration.generation(v: ValidatedGeneration) -> view Generation { v.inner }
-
 pub fn ValidatedGeneration.into_inner(move v: ValidatedGeneration) -> Generation {
     let ValidatedGeneration { inner } = v
     inner

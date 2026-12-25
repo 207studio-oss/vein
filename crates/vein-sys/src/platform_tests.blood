@@ -50,7 +50,6 @@ test "vein_sys platform reports the live host in agreement with uname" {
         assert profile.arch == expected
         assert profile.cpu_count >= 1
         assert profile.os == std.os.target()
-        assert host_triple() == target_triple_for(profile.os, profile.arch)
     }
 }
 

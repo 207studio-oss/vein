@@ -163,13 +163,19 @@ test "vein_runtime probe ids follow the compiler role, the daemon mode and every
     }
 }
 
-test "vein_runtime android targets are not cached" {
-    for command in ["build --target aarch64-linux-android", "build --target=x86_64-linux-android -o app"] {
+test "vein_runtime universal targets are cached" {
+    for command in [
+        "build --target aarch64-linux-android",
+        "build --target=x86_64-linux-android -o app",
+        "build --target aarch64-apple-ios",
+        "build --target wasm32-wasi",
+        "build --target wasm32-unknown-unknown",
+        "build --target x86_64-pc-windows-msvc",
+        "build --target x86_64-unknown-linux-gnu",
+    ] {
         let args = command.split(" ")
-        assert classify(args.view_of()) is .Bypass(_)
+        assert classify(args.view_of()) is .Cacheable(_)
     }
-    let linux: Vec<str> = ["build", "--target", "x86_64-unknown-linux-gnu"]
-    assert classify(linux.view_of()) is .Cacheable(_)
 }
 
 test "vein_runtime host tools without Xcode include the linkers and newest clang on PATH" {

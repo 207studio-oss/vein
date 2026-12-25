@@ -202,15 +202,7 @@ test "keys are separated by phase and warmth and survive huge samples" {
     p.record(key("a", .Front), std.u64.MAX)
     assert p.predict(key("a", .Front)) == std.u64.MAX
     assert p.predict(key("a", .Link)) == 2_147_483_648
-    assert p.predict(RssKey { unit: unit("a"), phase: .Front, warmth: Warmth.warm(1) }) == 536_870_912
-}
-
-test "dirty counts bucket monotonically" {
-    assert Warmth.warm(0) == .Warm { dirty_bucket: 0 }
-    assert Warmth.warm(2) == .Warm { dirty_bucket: 1 }
-    assert Warmth.warm(3) == .Warm { dirty_bucket: 2 }
-    assert Warmth.warm(32) == .Warm { dirty_bucket: 3 }
-    assert Warmth.warm(33) == .Warm { dirty_bucket: 4 }
+    assert p.predict(RssKey { unit: unit("a"), phase: .Front, warmth: .Warm { dirty_bucket: 1 } }) == 536_870_912
 }
 
 test "without leases every budget admits, split only at the effective limit" {

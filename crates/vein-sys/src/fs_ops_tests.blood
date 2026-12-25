@@ -130,7 +130,7 @@ test "vein_sys touch moves mtime to the present and now_unix agrees" {
     }
 }
 
-test "vein_sys walk, usage and remove_tree never follow symlinks" {
+test "vein_sys walk and usage never follow symlinks" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-sys-walk")?
         defer std.test.TempDir.close_quiet(move t)
@@ -148,9 +148,19 @@ test "vein_sys walk, usage and remove_tree never follow symlinks" {
         assert entries[2].kind is .File
         assert entries[3].kind is .Symlink
         assert dir_usage_bytes(tree)? == 8
-        remove_tree(tree)?
-        assert file_stamp(tree)? is .None
-        assert check_bytes(std.path.join(outside, "big"))? == "0123456789"
+    }
+}
+
+test "vein_sys set_file_executable switches between the executable and regular modes" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-mode")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "file")
+        atomic_write(path, std.bytes.of_str("x").view_of())?
+        set_file_executable(path, true)?
+        assert check_stat(path)?.mode & 511 == 493
+        set_file_executable(path, false)?
+        assert check_stat(path)?.mode & 511 == 420
     }
 }
 

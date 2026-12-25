@@ -39,7 +39,6 @@ pub fn Digest.to_hex(d: Digest) -> str {
 priv fn nibble(b: u8) -> u8 fails { DigestError } {
     if b >= '0' && b <= '9' { b - '0' }
     else if b >= 'a' && b <= 'f' { b - 'a' + 10 }
-    else if b >= 'A' && b <= 'F' { b - 'A' + 10 }
     else { fail DigestError.InvalidHexByte(b) }
 }
 
@@ -80,11 +79,6 @@ pub fn CanonicalHasher.bool(mut h: CanonicalHasher, v: bool) {
     h.u8(if v { 1 } else { 0 })
 }
 
-pub fn CanonicalHasher.bytes(mut h: CanonicalHasher, data: [u8]) {
-    h.u64(data.len())
-    h.inner.update(data)
-}
-
 pub fn CanonicalHasher.str(mut h: CanonicalHasher, s: str) {
     h.u64(s.len())
     h.inner.update(std.bytes.of_str(s))
@@ -102,10 +96,6 @@ pub fn CanonicalHasher.opt_digest(mut h: CanonicalHasher, d: Option<Digest>) {
 }
 
 pub fn CanonicalHasher.count(mut h: CanonicalHasher, n: u64) { h.u64(n) }
-
-pub fn CanonicalHasher.u32(mut h: CanonicalHasher, v: u32) {
-    h.u64(v.to_u64())
-}
 
 pub fn CanonicalHasher.finish(h: CanonicalHasher) -> Digest { Digest.from_bytes(h.inner.finish()) }
 

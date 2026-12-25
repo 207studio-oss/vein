@@ -61,7 +61,7 @@ The snapshot walks the workspace root, skipping `.git`, `.blood`, `.swarm-logs` 
 `classify` in `invocation.blood` decides whether a command is cacheable before anything is hashed:
 
 - Only `build`, `check`, `test` and `lint` are cacheable.
-- Each verb accepts a fixed set of flags. Any other flag, a missing flag value, `--pgo` other than `off`, an Android `--target` or one that names neither Linux nor Darwin, more than one build entry, or `build --json` without `-o` makes the run a bypass.
+- Each verb accepts a fixed set of flags. Any other flag, a missing flag value, `--pgo` other than `off`, an empty `--target`, more than one build entry, or `build --json` without `-o` makes the run a bypass. All valid `--target` triples (Linux, macOS, Windows, iOS, WASM/WASI, Android) are cacheable.
 
 After classification, `cached_dispatch` declines (and so bypasses) when:
 

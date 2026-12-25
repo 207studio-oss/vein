@@ -17,15 +17,6 @@ pub enum Warmth {
     Warm { dirty_bucket: u8 },
 }
 
-pub fn Warmth.warm(dirty_units: u64) -> Warmth {
-    let dirty_bucket: u8 = if dirty_units == 0 { 0 }
-        else if dirty_units <= 2 { 1 }
-        else if dirty_units <= 8 { 2 }
-        else if dirty_units <= 32 { 3 }
-        else { 4 }
-    .Warm { dirty_bucket }
-}
-
 @derive(Copy, Eq, Ord, Hash, Show)
 pub enum MemoryPressure { Normal, Warn, Critical }
 

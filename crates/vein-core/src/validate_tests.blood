@@ -133,7 +133,7 @@ priv fn verdict() -> str needs { InputOracle } fails { RPathError } {
     let g = sample_generation()?
     try {
         let v = validate(move g)?
-        "valid ${v.generation().outputs.len()}"
+        "valid ${v.into_inner().outputs.len()}"
     } catch {
         e => e.render()
     }
@@ -145,7 +145,6 @@ test "a matching world validates and yields the generation" {
         let g = sample_generation()?
         let expected = g.digest()
         let v = validate(move g)?
-        assert v.generation().digest() == expected
         let inner = v.into_inner()
         assert inner.digest() == expected
         assert FakeDisk.queries() == 9

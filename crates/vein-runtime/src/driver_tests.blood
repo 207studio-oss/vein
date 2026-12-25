@@ -263,7 +263,7 @@ test "vein_runtime driver replays the first run of a worktree hydrated with verd
         check_shared_sources(commented)?
         check_write(std.path.join(commented, "src/main.blood"), "${FIXTURE_MAIN}// note\n")?
         check_that(!has_live_store(commented), "!has_live_store(commented)")?
-        let reused = check_run_with_policy(store, commented, "test", "")?
+        let reused = check_run_with_policy(store, commented, "test", "auto")?
         check_that(reused.forked && reused.disposition == .Miss && reused.note == "", "reused.forked && reused.disposition == .Miss && reused.note == ")?
         check_that(has_live_store(commented), "has_live_store(commented)")?
         check_that(reused.timings.snapshot_ms == 0 && store.usage()?.sessions.count == 1, "a cheap forked run does not snapshot again")?
@@ -296,25 +296,25 @@ test "vein_runtime driver snapshots automatically only after an expensive compil
 
         let cheap = std.path.join(t.path(), "cheap")
         check_project(cheap, "cheap")?
-        check_that(check_run_automatic(store, cheap, "check", compiler, "")?.disposition == .Miss, "check_run_automatic(store, cheap, check, compiler, )?.disposition == .Miss")?
+        check_that(check_run_automatic(store, cheap, "check", compiler, "auto")?.disposition == .Miss, "check_run_automatic(store, cheap, check, compiler, auto)?.disposition == .Miss")?
         check_that(store.usage()?.sessions.count == 0, "store.usage()?.sessions.count == 0")?
 
         let never = std.path.join(t.path(), "never")
         check_project(never, "never")?
         check_write(std.path.join(never, "slow"), "")?
-        check_that(check_run_automatic(store, never, "check", compiler, "0")?.disposition == .Miss, "check_run_automatic(store, never, check, compiler, 0)?.disposition == .Miss")?
+        check_that(check_run_automatic(store, never, "check", compiler, "")?.disposition == .Miss, "check_run_automatic(store, never, check, compiler, )?.disposition == .Miss")?
         check_that(store.usage()?.sessions.count == 0, "store.usage()?.sessions.count == 0")?
 
         let costly = std.path.join(t.path(), "costly")
         check_project(costly, "costly")?
         check_write(std.path.join(costly, "slow"), "")?
-        let expensive = check_run_automatic(store, costly, "check", compiler, "")?
+        let expensive = check_run_automatic(store, costly, "check", compiler, "auto")?
         check_that(expensive.disposition == .Miss && !expensive.forked, "expensive.disposition == .Miss && !expensive.forked")?
         check_that(store.usage()?.sessions.count == 1, "store.usage()?.sessions.count == 1")?
 
         let next = std.path.join(t.path(), "next")
         check_project(next, "next")?
-        let forked = check_run_automatic(store, next, "check", compiler, "")?
+        let forked = check_run_automatic(store, next, "check", compiler, "auto")?
         check_that(forked.disposition == .Miss && forked.forked, "forked.disposition == .Miss && forked.forked")?
         check_that(store.usage()?.sessions.count == 1, "store.usage()?.sessions.count == 1")?
 

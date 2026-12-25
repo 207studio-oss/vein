@@ -16,7 +16,17 @@ HOST_DEPENDENT = {
 
 
 def main():
-    run = subprocess.run(["blood", "test", "--json", *sys.argv[1:]], capture_output=True, text=True)
+    run = subprocess.run(
+        [
+            "blood",
+            "test",
+            "--json",
+            "--timeout=vein_runtime.vein_runtime driver replays the first run of a worktree hydrated with verdicts=60",
+            *sys.argv[1:],
+        ],
+        capture_output=True,
+        text=True,
+    )
     sys.stderr.write(run.stderr)
     start = run.stdout.find("{")
     try:

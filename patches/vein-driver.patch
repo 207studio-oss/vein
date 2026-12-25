@@ -1,143 +1,3 @@
-diff --git a/compiler/asm/native.blood b/compiler/asm/native.blood
-index 65286b7..45150e7 100644
---- a/compiler/asm/native.blood
-+++ b/compiler/asm/native.blood
-@@ -795,11 +795,22 @@ fn NativeCode.instruction(mut c: NativeCode, b: NativeBody, op: BirOp) fails { N
-         }
-         .LaneOp { dst, ty, kind, args, place, bounds } => c.lane_op(b, dst, ty, kind, args, place, bounds)?
-         .CryptoSha256Blocks { state, blocks, bounds } => c.sha256(b, state, blocks, bounds)?
--        .Crc32Ieee { .. } => fail NativeGap.Op(.Crc32Ieee)
--        .CryptoAesCtrXor { .. } => fail NativeGap.Op(.CryptoAesCtrXor)
--        .CryptoGhashBlocks { .. } => fail NativeGap.Op(.CryptoGhashBlocks)
--        .CryptoSha512Blocks { .. } => fail NativeGap.Op(.CryptoSha512Blocks)
--        .CryptoSha1Blocks { .. } => fail NativeGap.Op(.CryptoSha1Blocks)
-+        .Crc32Ieee { dst, crc, data } => c.crc32(b, dst, crc, data)?
-+        .CryptoAesCtrXor { dst_ok, dst, rk, iv_ctr, src, bounds } => c.aes_declined(b, dst_ok, dst, rk, iv_ctr, src, bounds)?
-+        .CryptoGhashBlocks { dst_ok, tag, h, bounds, .. } => {
-+            c.min_len(b, tag, 16, bounds)?
-+            c.seq_reg(b, h)?
-+            c.at_least(b, 16, bounds)
-+            c.declined(b, dst_ok)?
-+        }
-+        .CryptoSha512Blocks { dst_ok, state, bounds, .. } => {
-+            c.min_len(b, state, 8, bounds)?
-+            c.declined(b, dst_ok)?
-+        }
-+        .CryptoSha1Blocks { dst_ok, state, bounds, .. } => {
-+            c.min_len(b, state, 5, bounds)?
-+            c.declined(b, dst_ok)?
-+        }
-         .HostIo => fail NativeGap.Op(.HostIo)
-     }
- }
-diff --git a/compiler/asm/native/gap.blood b/compiler/asm/native/gap.blood
-index 7323ab8..dd37ce4 100644
---- a/compiler/asm/native/gap.blood
-+++ b/compiler/asm/native/gap.blood
-@@ -4,7 +4,7 @@ namespace compiler;
- 
- @derive(Copy, Eq)
- pub enum NativeOpGap {
--    ArenaRestore, ArenaSave, BitcastWidth, BufStrView, CellRuntime, Crc32Ieee, CryptoAesCtrXor, CryptoGhashBlocks, CryptoSha1Blocks, CryptoSha512Blocks, FloatBinary, FloatCast, FloatSwitch,
-+    ArenaRestore, ArenaSave, BitcastWidth, BufStrView, CellRuntime, FloatBinary, FloatCast, FloatSwitch,
-     FloatToIntCast, HostIo, IntBinary, IntCast, IntClmul, IntFloatNeg, IntToFloatCast, MonotonicNs, NoTlsProvider,
-     PerfCounter, QuoteDef, RecursiveFieldRuntime, RtFreeGuarded, RtTrap, SiteHere, StrConcat, StrFromChar,
-     BufPushWithinCap, StrFromUtf8Unchecked, StrPush, StrSlice, TestCheckRuntime, VolatileZero, WallNs
-@@ -76,11 +76,6 @@ pub fn NativeOpGap.text(r: NativeOpGap) -> str {
-         .BufPushWithinCap => "BufPushWithinCap"
-         .BufStrView => "BufStrView needs ownership and runtime"
-         .CellRuntime => "cell runtime"
--        .Crc32Ieee => "crc32_ieee_update"
--        .CryptoAesCtrXor => "try_crypto_aes_ctr_xor"
--        .CryptoGhashBlocks => "try_crypto_ghash_blocks"
--        .CryptoSha1Blocks => "try_crypto_sha1_blocks"
--        .CryptoSha512Blocks => "try_crypto_sha512_blocks"
-         .FloatBinary => "float binary"
-         .FloatCast => "float cast"
-         .FloatSwitch => "float switch"
-diff --git a/compiler/asm/native/intrinsics.blood b/compiler/asm/native/intrinsics.blood
-index f730b1b..c329c80 100644
---- a/compiler/asm/native/intrinsics.blood
-+++ b/compiler/asm/native/intrinsics.blood
-@@ -584,6 +584,78 @@ fn NativeCode.lane_op(mut c: NativeCode, b: NativeBody, dst: Option<u32>, ty: u3
-     }
- }
- 
-+fn NativeCode.at_least(mut c: NativeCode, b: NativeBody, n: u64, bounds: Bounds) {
-+    if bounds is .Proved { return }
-+    c.imm(.Tmp, n)
-+    c.cmp(.A3, .Tmp)
-+    c.guard(b, .Lo, .Kind(.BoundsCheck))
-+}
-+fn NativeCode.min_len(mut c: NativeCode, b: NativeBody, p: BirPlace, n: u64, bounds: Bounds) fails { NativeGap } {
-+    c.sequence(b, p)?
-+    c.at_least(b, n, bounds)
-+}
-+fn NativeCode.declined(mut c: NativeCode, b: NativeBody, dst_ok: u32) fails { NativeGap } {
-+    c.imm(.Acc, 0)
-+    c.put(b, dst_ok, .Acc)?
-+}
-+fn NativeCode.aes_declined(mut c: NativeCode, b: NativeBody, dst_ok: u32, dst: BirPlace, rk: u32, iv_ctr: u32, src: u32, bounds: Bounds) fails { NativeGap } {
-+    c.sequence(b, dst)?
-+    c.mov(.A4, .A3)
-+    c.seq_reg(b, rk)?
-+    let sized = c.label()
-+    for n in [176u64, 208u64] {
-+        c.imm(.Tmp, n)
-+        c.cmp(.A3, .Tmp)
-+        c.branch(.Eq, sized)
-+    }
-+    c.imm(.Tmp, 240)
-+    c.cmp(.A3, .Tmp)
-+    c.guard(b, .Ne, .Kind(.BoundsCheck))
-+    c.bind(sized)
-+    if !(bounds is .Proved) {
-+        c.seq_reg(b, iv_ctr)?
-+        c.at_least(b, 16, bounds)
-+        c.seq_reg(b, src)?
-+        c.cmp(.A4, .A3)
-+        c.guard(b, .Lo, .Kind(.BoundsCheck))
-+    }
-+    c.declined(b, dst_ok)?
-+}
-+fn NativeCode.crc32(mut c: NativeCode, b: NativeBody, dst: u32, crc: u32, data: u32) fails { NativeGap } {
-+    c.seq_reg(b, data)?
-+    c.get(b, .A2, crc)?
-+    c.imm(.Tmp, 0xffff_ffff)
-+    c.xor_bits(.A2, .Tmp)
-+    c.imm(.A4, 0xedb8_8320)
-+    let byte = c.label()
-+    let bit = c.label()
-+    let done = c.label()
-+    c.bind(byte)
-+    c.zero_flags(.A3)
-+    c.branch(.Eq, done)
-+    c.read(.Ptr, .Acc, 0, 1)
-+    c.xor_bits(.A2, .Ptr)
-+    c.imm(.A5, 8)
-+    c.bind(bit)
-+    c.mov(.Ptr, .A2)
-+    c.mask(.Ptr, 1)
-+    c.imm(.Tmp, 0)
-+    c.sub(.Tmp, .Ptr)
-+    c.and_bits(.Tmp, .A4)
-+    c.shr(.A2, .A2, 1)
-+    c.xor_bits(.A2, .Tmp)
-+    c.imm(.Ptr, 1)
-+    c.sub(.A5, .Ptr)
-+    c.branch(.Ne, bit)
-+    c.addr(.Acc, .Acc, 1)
-+    c.sub(.A3, .Ptr)
-+    c.jump(byte)
-+    c.bind(done)
-+    c.imm(.Tmp, 0xffff_ffff)
-+    c.xor_bits(.A2, .Tmp)
-+    c.put(b, dst, .A2)?
-+}
-+
- /// Emits literal [[SHA256_K]] data (not a host instruction stencil) into the constant pool or
- /// inline table and points `.A5` at it.
- priv fn NativeCode.sha_k(mut c: NativeCode) {
 diff --git a/compiler/diag/perf_alarms.blood b/compiler/diag/perf_alarms.blood
 index 959c877..2e57df5 100644
 --- a/compiler/diag/perf_alarms.blood
@@ -613,7 +473,7 @@ index 17d94ff..83508fe 100644
              key: seal, row_key: key, image, packages: std_pkgs, paths, files: 1u64, rows, rows_digest,
              pack_digest, catalog, sources: sources_digest,
 diff --git a/compiler/drive/qv2/artifacts.blood b/compiler/drive/qv2/artifacts.blood
-index b4db3fe..0ac610c 100644
+index b4db3fe..f5491a4 100644
 --- a/compiler/drive/qv2/artifacts.blood
 +++ b/compiler/drive/qv2/artifacts.blood
 @@ -190,7 +190,7 @@ fn qv2_scope(cmd: Command, program: blood.drive_core.PkgProgram, mounted: Vec<bl
@@ -625,15 +485,6 @@ index b4db3fe..0ac610c 100644
      }
      .Default(skipped)
  }
-@@ -458,7 +458,7 @@ priv fn qv2_binary_archived(mut disk: blood.drive_core.Disk, move prog: blood.qu
-     // and Wasm stay per-DB (ld64 would prune its shared directory unsynchronized).
-     let (shared_thinlto, used_host_thinlto) = qv2_plan_thinlto_cache_dir(purpose, kind, target, cc, dir, host_cache.clone(), host_cache_access)
-     let plan_knobs = blood.drive_core.LinkKnobs { thinlto_cache_shared: used_host_thinlto }
--    let plan = blood.drive_core.LinkPlan { objects: link_objs, out_path: dest.clone(), purpose, target, keep_syms, generate_dsym: symbols, kind, export_symbols: export_symbols.clone(), state_abi, rt_prefix: rt_prefix.clone(), thinlto_cache_dir: shared_thinlto, knobs: plan_knobs }
-+    let plan = blood.drive_core.LinkPlan { objects: link_objs, out_path: dest.clone(), purpose, target, keep_syms, generate_dsym: symbols, kind, export_symbols: export_symbols.clone(), state_abi, rt_prefix: rt_prefix.clone(), thinlto_cache_dir: shared_thinlto, knobs: plan_knobs, strip_unreached: purpose is .Dev && result.std_archive is .Some(_) }
-     build_product_link(mut product, root, plan, dir, cc_path, cc, mut disk)?
-     build_product_pgo_report(mut product, pgo_report)
-     if symbols && target.is_apple() && blood.drive_core.link_is_image(kind) {
 @@ -508,7 +508,7 @@ priv struct Qv2LazySites {
  
  priv fn qv2_lazy_sites_for(move dir: str, slot: CatalogSlot, policy: blood_core.ContentDigest, catalog: blood_core.ContentDigest, move changed: Set<str>, lib: QueryStd) -> Qv2LazySites {
@@ -643,23 +494,6 @@ index b4db3fe..0ac610c 100644
      Qv2LazySites { active: true, dir, slot, policy, catalog, changed, mounted }
  }
  
-@@ -619,6 +619,7 @@ priv struct Qv2ArtifactsEnv {
-     std_cache: view Option<str>
-     host_cache: view Option<str>
-     cache: ArtifactsCache
-+    ephemeral: bool = false
-     shape: view V2BuildShape
-     program: view blood.drive_core.PkgProgram
-     checkout: view str
-@@ -994,7 +995,7 @@ fn qv2_artifacts(
-         } else {
-             .None
-         }
--        qv2_binary_archived(mut disk, library, built, env.identity.emitter, dir, out, env.cmd, sources, nominal_labels, env.host_cache.clone(), qv2_host_cache_access(env.inv.frozen), cold_oracle, state, export_symbols, header, mut prof, mut phase, mut product, move backing_objs, move std_archive)?
-+        qv2_binary_archived(mut disk, library, built, env.identity.emitter, dir, out, env.cmd, sources, nominal_labels, env.host_cache.clone(), qv2_host_cache_access(env.inv.frozen || env.ephemeral), cold_oracle, state, export_symbols, header, mut prof, mut phase, mut product, move backing_objs, move std_archive)?
-         build_product_replay_warnings(product.dbg_warnings.view_of())
-         return .Built { text: "ok: built ${root.name} -> $out\n" }
-     }
 diff --git a/compiler/drive/qv2/capture.blood b/compiler/drive/qv2/capture.blood
 index 161d520..23caf60 100644
 --- a/compiler/drive/qv2/capture.blood
@@ -687,7 +521,7 @@ index 447acb3..6d4d8a3 100644
      let write_all = sites.reuse is .None
      let keys = sites.names.keys_view()
 diff --git a/compiler/drive/session/execute.blood b/compiler/drive/session/execute.blood
-index b4b4b4f..cdf0ea5 100644
+index b4b4b4f..96457d0 100644
 --- a/compiler/drive/session/execute.blood
 +++ b/compiler/drive/session/execute.blood
 @@ -350,10 +350,34 @@ priv fn qv2_run_in_with(raw_inv: CliInvocation, root: str, mut lib: QueryStd, id
@@ -746,18 +580,17 @@ index b4b4b4f..cdf0ea5 100644
      let pre_discovery: Option<Vec<u8>> = .None
      let probed_key_set = false
      let probed_key: Option<blood.Hash> = Option<blood.Hash>.None
-@@ -547,7 +571,10 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
+@@ -547,7 +571,9 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
      } else { (blood.query.K2_WRITER, branch.clone()) }
      let oracle = blood.drive.admit.OracleMode.from_cache(request.mode)
      let accept_head = qv2_accepts_checkout(cmd)
 +    let vein_ephemeral = blood.drive_core.env_is_one("VEIN_EPHEMERAL")
-+    request.discard = vein_ephemeral && daemon is .None
      let policy = if inv.frozen { blood.drive.admit.AdmitPolicy.frozen_with(oracle) }
 +        else if vein_ephemeral { blood.drive.admit.AdmitPolicy.ephemeral(oracle) }
          else if accept_head { blood.drive.admit.AdmitPolicy.certify_policy(oracle) }
          else { blood.drive.admit.AdmitPolicy.stage(oracle) }
      let (res_db, res_branch, res_store) = if daemon is .Some(_) {
-@@ -601,6 +628,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
+@@ -601,6 +627,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
  
      if lib.mount(mut program) is .Some(reason) {
          qv2_put_resident_opt_session(mut resident, move frozen_owner)
@@ -765,7 +598,7 @@ index b4b4b4f..cdf0ea5 100644
          return qv2_host_refused(HostRefusal { text: reason, reason: .Workspace }, fmt, 1u8)
      }
      // Warm discovery hits drop `program.root` to avoid parsing `package.blood`, so reload only
-@@ -731,6 +759,10 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
+@@ -731,6 +758,10 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
      if patch is .None {
          patch = lib.overlay(mut disk, root, std_cache, cmd, mut owner, capture.delta, workers, program.names, mut decls, mut sites)
          if patch is .Some { admit_path = "overlay" }
@@ -776,7 +609,7 @@ index b4b4b4f..cdf0ea5 100644
      }
      let imported = if patch is .Some(edits) { edits } else {
          lib.load(mut disk, std_cache)?
-@@ -998,13 +1030,20 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
+@@ -998,13 +1029,20 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
          if checkout is .Some && !can_stage_catalog { request.catalog = .Some(table.key) }
          catalog = .Some(move table)
      }
@@ -798,7 +631,7 @@ index b4b4b4f..cdf0ea5 100644
      let evaluated = match std.mem.replace<Option<blood.query.ResidentState>>(mut resident, .None) {
          .Some(st) => {
              let r = move st
-@@ -1037,6 +1076,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
+@@ -1037,6 +1075,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
          Result.Err { error } => {
              if error is .Cache(_) { blood.drive_core.RunProfile.add_receipt_stats(mut prof, 0, 1, 1) }
              blood.drive_core.advance_span(mut prof, mut phase, .Render)
@@ -806,15 +639,7 @@ index b4b4b4f..cdf0ea5 100644
              return blood.diag.Rendered { text: "error: ${qv2_query_fault_text(error)}\n", code: 2u8 }
          }
      }
-@@ -1163,6 +1203,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
-         if fmt is .Json { cs.retain_evidence_on_release() }
-         let host_cache = qv2_host_obj_cache_dir(inv.frozen, cache is ArtifactsCache.Scratch)
-         let artifacts_env = Qv2ArtifactsEnv {
-+            ephemeral: vein_ephemeral
-             cmd
-             roots: selected
-             identity
-@@ -1265,7 +1306,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
+@@ -1265,7 +1304,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
  /// already-decoded reused catalog, releasing `BindKey` / `ImplTypeKey` storage before check runs.
  priv fn qv2_lazy_paths_from_decls(move decls: Vec<V2Decl>, changed: Set<str>, lib: QueryStd) -> Map<blood_core.DefName, str> {
      let mounted = Set.new<str>()
@@ -824,7 +649,7 @@ index b4b4b4f..cdf0ea5 100644
      for d in decls.view_of() {
          if d.path != "" && !changed.contains(d.path) && !mounted.contains(d.name.pkg) { keep += 1u64 }
 diff --git a/compiler/drive/std_sysroot/archive.blood b/compiler/drive/std_sysroot/archive.blood
-index 4f7db36..06956e1 100644
+index 4f7db36..4f06811 100644
 --- a/compiler/drive/std_sysroot/archive.blood
 +++ b/compiler/drive/std_sysroot/archive.blood
 @@ -56,12 +56,14 @@ priv fn k2_std_archive_at_fd(
@@ -833,7 +658,7 @@ index 4f7db36..06956e1 100644
      let .Some(os_bit) = k2_target_os_bit(llvm_target) else { return .Ok(.Unclosed) }
 -    let closed = match k2_std_close_at_fd(lib, bundle_fd, work_root, base_request, runtime, triple, os_bit, true) {
 +    let packages = Set.new<str>()
-+    for pkg in lib.packages { if lib.base is .None || !(pkg.trust is .Std) { let _ = packages.insert(query_std_pkg_name(pkg)) } }
++    for pkg in lib.packages { if !(pkg.trust is .Std) { let _ = packages.insert(query_std_pkg_name(pkg)) } }
 +    let closed = match k2_std_close_at_fd(lib, bundle_fd, work_root, base_request, runtime, triple, os_bit, true, packages) {
          .Ok(.Some(c)) => c
          .Ok(.None) => return .Ok(.Minimal)
@@ -844,28 +669,6 @@ index 4f7db36..06956e1 100644
          K2StdCloseReuse.Closed { bundle: closed.bundle.clone() }
      } else {
          K2StdCloseReuse.Unclosed
-diff --git a/compiler/drive/std_sysroot/archive_tests.blood b/compiler/drive/std_sysroot/archive_tests.blood
-index 5d46da4..861df6c 100644
---- a/compiler/drive/std_sysroot/archive_tests.blood
-+++ b/compiler/drive/std_sysroot/archive_tests.blood
-@@ -152,7 +152,7 @@ test "k2 std archive: minimal synthetic std fixture skips std-archive with manif
-         let env = CliEnv { branch: "main", fmt: .Compact, identity: identity.clone() }
-         sat_drive_expect_ok(build_query_std_in(mut disk, src, "$dir/sysroot", env)?)
-         let manifest = (k2_std_manifest(mut disk, "$dir/sysroot")?) ?? fail NotFound {}
--        assert manifest.format_version == 4u8
-+        assert manifest.format_version == K2_MANIFEST_VERSION
-         let bundle = std_bundle("$dir/sysroot", manifest.row_key)
-         assert !(std.sys.Fs.exists("$bundle/${blood.emit.STD_ARCHIVE_SUBDIR}") ?? true)
-         let lib = query_std(mut disk, "$dir/sysroot", identity.image)?
-@@ -334,7 +334,7 @@ test "k2 std archive: complete std-store seals O1 and O3, leaves host cache unto
-         assert lc_tree(seal_cache).len() == 0u64
- 
-         let manifest = (k2_std_manifest(mut disk, sysroot)?) ?? fail NotFound {}
--        assert manifest.format_version == 4u8
-+        assert manifest.format_version == K2_MANIFEST_VERSION
-         let base_lib = query_std(mut disk, sysroot, identity.image)?
-         assert base_lib.k2
-         let aref = k2_std_archive_root(base_lib) ?? fail NotFound {}
 diff --git a/compiler/drive/std_sysroot/bundle.blood b/compiler/drive/std_sysroot/bundle.blood
 new file mode 100644
 index 0000000..30f0738
@@ -1278,10 +1081,10 @@ index 0000000..30f0738
 +}
 diff --git a/compiler/drive/std_sysroot/bundle_tests.blood b/compiler/drive/std_sysroot/bundle_tests.blood
 new file mode 100644
-index 0000000..e38925c
+index 0000000..ef98bff
 --- /dev/null
 +++ b/compiler/drive/std_sysroot/bundle_tests.blood
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,229 @@
 +namespace blood.drive;
 +
 +priv fn lbt_hex(digit: str) -> str {
@@ -1466,8 +1269,6 @@ index 0000000..e38925c
 +        assert add_code == 0u32
 +
 +        let bundles = "$dir/bundles"
-+        std.sys.Fs.make_dir_all(bundles)?
-+        checkout_fs_chmod(bundles, 0o700u32)?
 +        let (seal_code, seal_text) = sse_run(bin, app, env, ["build", "--lib-bundle", bundles.clone()])?
 +        assert seal_code == 0u32 && seal_text.contains(" sealed at ") && seal_text.contains("(kit;")
 +        let (again_code, again_text) = sse_run(bin, app, env, ["build", "--lib-bundle", bundles.clone()])?
@@ -2046,188 +1847,10 @@ index a316686..92f690b 100644
  
          // Valid dev_runtime is accepted and copied onto QueryStd on mount.
          let good_dr = K2DevRuntime {
-diff --git a/compiler/drive_core/link_policy.blood b/compiler/drive_core/link_policy.blood
-index cab078e..a32fb21 100644
---- a/compiler/drive_core/link_policy.blood
-+++ b/compiler/drive_core/link_policy.blood
-@@ -18,7 +18,7 @@ namespace blood.drive_core;
- /// `<rt_prefix>_*` ([[cdylib_host_hooks_for]]); empty keeps the `blood_*` spellings.
- /// `generate_dsym` asks macOS linked images to run `dsymutil` into a staged `.dSYM` bundle and
- /// publish it atomically beside `out_path` (set only for `--symbols`, never plain `--dev`).
--pub struct LinkPlan { objects: Vec<str>, out_path: str, purpose: EmitPurpose = EmitPurpose.Test, target: Target, keep_syms: bool = false, generate_dsym: bool = false, kind: LinkKind = LinkKind.Executable, export_symbols: Option<Vec<str>> = Option.None, state_abi: Option<compiler.StateAbiHash> = Option.None, thinlto_cache_dir: Option<str> = Option.None, wasm_lto_features: str = "", lto_cpu: str = "", lto_features: str = "", knobs: LinkKnobs = LinkKnobs {}, rt_prefix: str = "" }
-+pub struct LinkPlan { objects: Vec<str>, out_path: str, purpose: EmitPurpose = EmitPurpose.Test, target: Target, keep_syms: bool = false, generate_dsym: bool = false, kind: LinkKind = LinkKind.Executable, export_symbols: Option<Vec<str>> = Option.None, state_abi: Option<compiler.StateAbiHash> = Option.None, thinlto_cache_dir: Option<str> = Option.None, wasm_lto_features: str = "", lto_cpu: str = "", lto_features: str = "", knobs: LinkKnobs = LinkKnobs {}, rt_prefix: str = "", strip_unreached: bool = false }
- 
- @derive(Eq, bind.Pack, Copy)
- pub enum LinkKind { Executable, HostExport, Dylib, CDylib, StaticLib }
-@@ -1534,6 +1534,7 @@ pub fn link_argv_with_ver(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str
-         if drop_strip && a == "-Wl,-s" { continue }
-         out.push(a.clone())
-     }
-+    if plan.strip_unreached && fmt is compiler.ObjFormat.MachO && plan.kind is LinkKind.Executable && !(plan.purpose is EmitPurpose.Release) { out.push("-Wl,-dead_strip") }
-     let lto_plan = LinkPlan { thinlto_cache_dir: link_thinlto_cache_dir(plan, lld, knobs), knobs: knobs.clone(), ..plan.clone() }
-     for a in link_lto_args_for(lto_plan, lld, knobs.lto) { out.push(a.clone()) }
-     for a in link_tls_args_for(plan, lld, knobs) { out.push(a.clone()) }
-diff --git a/compiler/drive_core/link_policy_tests.blood b/compiler/drive_core/link_policy_tests.blood
-index 449c2a5..d7ec150 100644
---- a/compiler/drive_core/link_policy_tests.blood
-+++ b/compiler/drive_core/link_policy_tests.blood
-@@ -119,6 +119,24 @@ test "drive test_runner: a release diet on Windows uses /OPT:REF + /OPT:SAFEICF
-     assert rkargv.contains("-Wl,/DEBUG") && rkargv.contains("-Wl,/pdbaltpath:%_PDB%") && !rkargv.contains("-Wl,/DEBUG:NONE")
- }
- 
-+test "strip_unreached dead-strips a macOS dev executable and changes no other link" {
-+    for target in [MACOS_ARM64, WINDOWS_X64] {
-+        for purpose in [EmitPurpose.Dev, EmitPurpose.Test, EmitPurpose.Release] {
-+            for kind in [LinkKind.Executable, LinkKind.HostExport, LinkKind.Dylib, LinkKind.CDylib] {
-+                let plan = LinkPlan { objects: ["/o/a.o"], out_path: "out/app", purpose, kind, target }
-+                let plain = link_argv(plan, LinkInputs {}, "r.rsp", "r.tmp", LinkLld.Absent)
-+                let asked = link_argv(LinkPlan { strip_unreached: true, ..plan.clone() }, LinkInputs {}, "r.rsp", "r.tmp", LinkLld.Absent)
-+                if target.is_apple() && kind is LinkKind.Executable && !(purpose is EmitPurpose.Release) {
-+                    assert asked.contains("-Wl,-dead_strip") && !plain.contains("-Wl,-dead_strip")
-+                    assert [a.clone() for a in asked if a != "-Wl,-dead_strip"] == plain
-+                } else {
-+                    assert asked == plain
-+                }
-+            }
-+        }
-+    }
-+}
-+
- test "drive test_runner: macOS links keep LC_UUID (dyld requirement), disable dedup on Dev/Test, and dead-strip only on Release" {
-     for purpose in [EmitPurpose.Dev, EmitPurpose.Test] {
-         for kind in [LinkKind.Executable, LinkKind.CDylib] {
-diff --git a/compiler/emit/cc.blood b/compiler/emit/cc.blood
-index ed2aa58..121072d 100644
---- a/compiler/emit/cc.blood
-+++ b/compiler/emit/cc.blood
-@@ -534,6 +534,7 @@ pub fn link_plan_for(plan: blood.drive_core.LinkPlan, cc: CcIdentity, objs_dir:
-         lto_features,
-         knobs,
-         rt_prefix: plan.rt_prefix.clone(),
-+        strip_unreached: plan.strip_unreached,
-     }
- }
- 
-diff --git a/compiler/emit/cc_tests.blood b/compiler/emit/cc_tests.blood
-index 0d8b2ce..64938d1 100644
---- a/compiler/emit/cc_tests.blood
-+++ b/compiler/emit/cc_tests.blood
-@@ -56,6 +56,10 @@ test "a cross-target Release LTO link drops the host identity's CPU" {
-         let lld = blood.drive_core.LinkLld.Versioned { ver: 23 }
-         let same = link_plan_for(blood.drive_core.LinkPlan { objects: ["a.o"], out_path: "out/app", purpose: rel, target: blood.drive_core.LINUX_X64 }, x64.clone(), "/objs", false)
-         assert same.lto_cpu == "x86-64-v3" && same.knobs.lto is blood.drive_core.LtoMode.Thin
-+        for asked in [false, true] {
-+            let kept = link_plan_for(blood.drive_core.LinkPlan { objects: ["a.o"], out_path: "out/app", purpose: rel, target: blood.drive_core.LINUX_X64, strip_unreached: asked }, x64, "/objs", false)
-+            assert kept.strip_unreached == asked
-+        }
-         let cross = link_plan_for(blood.drive_core.LinkPlan { objects: ["a.o"], out_path: "out/app", purpose: rel, target: blood.drive_core.LINUX_ARM64 }, x64.clone(), "/objs", false)
-         assert cross.lto_cpu == "generic" && cross.knobs.lto is blood.drive_core.LtoMode.Thin
-         assert cross.thinlto_cache_dir != same.thinlto_cache_dir
-diff --git a/compiler/emit/dev/routes.blood b/compiler/emit/dev/routes.blood
-index 8662505..bd69c5e 100644
---- a/compiler/emit/dev/routes.blood
-+++ b/compiler/emit/dev/routes.blood
-@@ -4,14 +4,14 @@
- namespace blood.emit;
- 
- @derive(Copy, Eq)
--priv enum DevRoute { Direct, Unresolved, UnsupportedOp }
-+priv enum DevRoute { Direct, Unresolved }
- 
- /// Both targets and both image kinds share one exhaustive dispatch.
- priv fn dev_route(op: compiler.BirOp) -> DevRoute {
-     match op {
-         .LaneBinary | .LaneSplat | .LaneGet | .LaneOp | .CryptoSha256Blocks => .Direct
-+        .Crc32Ieee | .CryptoAesCtrXor | .CryptoGhashBlocks | .CryptoSha512Blocks | .CryptoSha1Blocks => .Direct
-         .HostIo => .Unresolved
--        .Crc32Ieee | .CryptoAesCtrXor | .CryptoGhashBlocks | .CryptoSha512Blocks | .CryptoSha1Blocks => .UnsupportedOp
-         .ArenaSave | .ArenaRestore | .ArenaAllocSlice | .ArenaEmptySlice => .Direct
-         .RtAtomicLoadU64 | .RtAtomicStoreU64
-         | .RtAtomicAddI64 | .RtStateGet | .RtStateSet
-@@ -63,7 +63,6 @@ priv fn dev_route_gap(f: compiler.BirFunction) -> Option<str> {
-             match dev_route(inst.op) {
-                 .Direct => ()
-                 .Unresolved => return .Some("unresolved host I/O")
--                .UnsupportedOp => return .Some("unsupported native op: ${compiler.bir_op_name(inst.op)}")
-             }
-         }
-     }
-diff --git a/compiler/emit/direct.blood b/compiler/emit/direct.blood
-index 527cd45..d0b033c 100644
---- a/compiler/emit/direct.blood
-+++ b/compiler/emit/direct.blood
-@@ -18,6 +18,7 @@ pub struct DirectFnUnit {
-     uses_frame_cone: bool = true
-     elide_heap_deadline: bool = false
-     content_digest: blood.Hash = blood.zero_hash()
-+    sink_base: Option<SinkBase> = Option<SinkBase>.None
- }
- 
- /// What the shard emitter works over: the roots and reachable graph a close walked
-@@ -774,7 +775,7 @@ priv fn emit_closed_shards_in_place(move plan: ShardPlan, mut inp: DirectEmitInp
-     // The last plan of this program and scope, to say why a function shard missed. Bypassed
-     // (oracle, remarks, profile) builds neither read nor write it, exactly like their receipts.
-     let history = if bypass { "" } else { shard_history_path(inp.objs_dir, scope, folded.roots) }
--    let hist_save = if bypass { ShardHistorySave.Skip } else { ShardHistorySave.IfAbsent }
-+    let hist_save = if bypass || inp.host_cache_access is HostCacheAccess.ReadOnly { ShardHistorySave.Skip } else { ShardHistorySave.IfAbsent }
-     let host_corrupt = false
-     if !bypass {
-         match emit_receipt_prepare_partial_with(folded, mut inp, receipts, scope, mut release_leaves, history, mut hist_save, mut bd, mut host_corrupt, sources)? {
-diff --git a/compiler/emit/direct/receipt/compile.blood b/compiler/emit/direct/receipt/compile.blood
-index a4e6129..990a1ce 100644
---- a/compiler/emit/direct/receipt/compile.blood
-+++ b/compiler/emit/direct/receipt/compile.blood
-@@ -228,6 +228,7 @@ priv fn emit_receipt_cold(folded: ShardPlan, mut inp: DirectEmitInput, receipts:
-     defer { std.os.remove_all(scratch) ?? () }
-     let eff_cold_host = if keep_evidence && !remarks && !cc_is_profile(cc) { emit_receipt_host_cache_real(inp.host_cache, objs_dir) } else { Option<str>.None }
-     let cold_host_cache = if host_corrupt { Option<str>.None } else { eff_cold_host.clone() }
-+    let persist = keep_evidence && inp.host_cache_access is HostCacheAccess.ReadWrite
-     let cold_host_pub: Option<str> = if inp.host_cache_access is HostCacheAccess.ReadWrite { eff_cold_host } else { Option<str>.None }
-     let cold_backing = if keep_evidence && !sanitized { emit_receipt_host_cache(inp.backing_objs, objs_dir) } else { Option<str>.None }
-     let cfg = EmitConfig { purpose, emitter: emitter.clone(), cc: cc.clone(), cc_path, host_cache: cold_host_cache, host_cache_access: inp.host_cache_access, remarks }
-@@ -265,7 +266,7 @@ priv fn emit_receipt_cold(folded: ShardPlan, mut inp: DirectEmitInput, receipts:
-     // runs keep no ordinary evidence, so they write no bundle.
-     let written_glue = Set.new<blood.Hash>()
-     let verified_glue = Map.new<blood.Hash, str>()
--    let glue_keys: Vec<Option<blood.Hash>> = if keep_evidence {
-+    let glue_keys: Vec<Option<blood.Hash>> = if persist {
-         let _ = receipts.ensure_dir()
-         emit_receipt_publish_glue(receipts, mut built, mut written_glue, mut verified_glue, workers)
-     } else {
-@@ -281,7 +282,7 @@ priv fn emit_receipt_cold(folded: ShardPlan, mut inp: DirectEmitInput, receipts:
-     }
-     let (objects, fence_receipts, host_pending, pub_pgo_notes) = emit_receipt_publish_batch(
-         receipts, scratch, objs_dir, scope,
--        ReceiptPublishPolicy { cc, plain_cc: rt_cc, workers, sanitized, keep_evidence, remarks },
-+        ReceiptPublishPolicy { cc, plain_cc: rt_cc, workers, sanitized, keep_evidence: persist, remarks },
-         ReceiptPublishBatch { units: rendered_out.units, kinds, specs: spec_of, obj_digests: run.obj_digests, backing_paths: run.backing_paths },
-         ReceiptPublishGlue { built_at, glue_keys, written_glue },
-         host_pub_dir != "",
-diff --git a/compiler/emit/link_proof.blood b/compiler/emit/link_proof.blood
-index 9b7f2de..48707c8 100644
---- a/compiler/emit/link_proof.blood
-+++ b/compiler/emit/link_proof.blood
-@@ -591,6 +591,7 @@ priv fn lp_stage_and_publish_output(
-         lto_features: plan.lto_features.clone(),
-         knobs: plan.knobs.clone(),
-         rt_prefix: plan.rt_prefix.clone(),
-+        strip_unreached: plan.strip_unreached,
-     }
-     let (staged_link, _) = link_package(staged_plan, precompiled_spec, objs_dir, cc_path, cc, mut disk)?
- 
 diff --git a/compiler/emit/shard/plan.blood b/compiler/emit/shard/plan.blood
-index 9de54b0..eba2112 100644
+index 9de54b0..1295883 100644
 --- a/compiler/emit/shard/plan.blood
 +++ b/compiler/emit/shard/plan.blood
-@@ -278,7 +278,7 @@ priv fn emit_build_fn_shards(move prog: blood.query.ClosedBundle, move all_refs:
-         let uid = cu.id; let before = fn_units.len()
-         // `fnames[at]` is `emit_unit_file_name(uid)`, so a duplicate node names the unit without keeping a copy.
-         let elide_heap = flags.heap_budget_units.contains(uid) && !flags.alloc_cone.contains(uid)
--        let _ = fn_units.ensure(blood.query.CloseNode.Inst { memo: cu.content }, DirectFnUnit { fname, id: uid, content: cu.content, unit: cu.unit.unit, unit_refs: cu.unit.refs, refs, counted: flags.step_cone.contains(uid), uses_arena_cone: flags.arena_cone.contains(uid), uses_frame_cone: flags.frame_cone.contains(uid), elide_heap_deadline: elide_heap, content_digest: cu.content_digest })
-+        let _ = fn_units.ensure(blood.query.CloseNode.Inst { memo: cu.content }, DirectFnUnit { fname, id: uid, content: cu.content, unit: cu.unit.unit, unit_refs: cu.unit.refs, refs, counted: flags.step_cone.contains(uid), uses_arena_cone: flags.arena_cone.contains(uid), uses_frame_cone: flags.frame_cone.contains(uid), elide_heap_deadline: elide_heap, content_digest: cu.content_digest, sink_base: flags.sink_base.get_cloned(uid) })
-         if fn_units.len() == before { fail EmitFault.DuplicateUnit { name: emit_unit_file_name(uid) } }
-     }
-     let (shared_rt, fn_rows, fn_shards, dep, save_stamps) = emit_fn_shards_from_units_core(table, move label_by_id, fn_units.values_view(), insts, purpose, hints, workers, keep_rows, move cached_stamps, want_save)
 @@ -421,7 +421,7 @@ priv fn emit_strip_release_dbg(mut prog: blood.query.ClosedBundle) fails { EmitF
  }
  
@@ -2267,7 +1890,7 @@ index 54f59cb..f5c504f 100644
      })
  
 diff --git a/compiler/emit/std_archive/filter.blood b/compiler/emit/std_archive/filter.blood
-index 8db2f57..0976ab8 100644
+index 8db2f57..8cb6431 100644
 --- a/compiler/emit/std_archive/filter.blood
 +++ b/compiler/emit/std_archive/filter.blood
 @@ -59,7 +59,7 @@ priv fn std_archive_fold_source_stamp(stamp: blood.Hash, src: compiler.UnitSourc
@@ -2279,16 +1902,7 @@ index 8db2f57..0976ab8 100644
  /// `sources` when `has_sources` is true, otherwise read from `fu.source`) so archive matching
  /// rejects missing or mismatched trap-source records (mirroring `emit_fold_shard_sources`).
  /// Callers swap in `std_archive_strip_nominals(...)` so cosmetic `nominal_labels` never cause false misses.
-@@ -70,13 +70,16 @@ priv fn std_archive_unit_stamp_with_sources(
-     has_sources: bool,
-     mut nc: NomDigestCache,
- ) -> blood.Hash {
--    let stamp = emit_row_stamp(dep, fu.id, fu.unit.hash, fu.refs, mut nc)
-+    let stamp = match fu.sink_base {
-+        Option.Some(base) => emit_row_stamp(dep, fu.id, base.hash, base.refs, mut nc)
-+        Option.None => emit_row_stamp(dep, fu.id, fu.unit.hash, fu.refs, mut nc)
-+    }
-     let export_div = !(fu.uses_arena_cone && fu.uses_frame_cone) && std_archive_unit_has_export(fu)
+@@ -75,8 +75,8 @@ priv fn std_archive_unit_stamp_with_sources(
      if export_div || fu.elide_heap_deadline {
          let buf: Vec<u8> = Vec.with_capacity_u8(41u64)
          bind.Pack.pack(stamp, mut buf.items)
@@ -2299,38 +1913,8 @@ index 8db2f57..0976ab8 100644
          buf.push(if fu.elide_heap_deadline { 1u8 } else { 0u8 })
          stamp = blood.digest(STD_ARCHIVE_STAMP_DOMAIN, buf.view_of())
      }
-@@ -90,6 +93,20 @@ priv fn std_archive_unit_stamp_with_sources(
-     stamp
- }
- 
-+priv fn std_archive_unit_stamp_conservative(
-+    dep: ShardDepIndex,
-+    fu: DirectFnUnit,
-+    sources: Map<blood.link.UnitId, compiler.UnitSource>,
-+    has_sources: bool,
-+    mut nc: NomDigestCache,
-+) -> blood.Hash {
-+    if (fu.uses_arena_cone && fu.uses_frame_cone) || !std_archive_unit_has_export(fu) {
-+        return std_archive_unit_stamp_with_sources(dep, fu, sources, has_sources, mut nc)
-+    }
-+    let full = DirectFnUnit { uses_arena_cone: true, uses_frame_cone: true, ..fu.clone() }
-+    std_archive_unit_stamp_with_sources(dep, full, sources, has_sources, mut nc)
-+}
-+
- priv fn std_archive_unit_stamp(dep: ShardDepIndex, fu: DirectFnUnit, mut nc: NomDigestCache) -> blood.Hash {
-     let empty = Map.new<blood.link.UnitId, compiler.UnitSource>()
-     std_archive_unit_stamp_with_sources(dep, fu, empty, false, mut nc)
-@@ -165,7 +182,7 @@ priv fn plan_std_archive_filter(
-         let raw = compiler.sym_ident(compiler.unit_sym_text(syms.fn_sym))
-         let Option.Some(ai) = arch_by_sym.get_cloned(raw) else { continue }
-         let au = index.units[ai]
--        let stamp = std_archive_unit_stamp_with_sources(dep, fu, sources, has_sources, mut nc)
-+        let stamp = std_archive_unit_stamp_conservative(dep, fu, sources, has_sources, mut nc)
-         if fu.counted || fu.content != au.content || stamp != au.unit_stamp {
-             let _ = blocked.push(au.member.to_u64())
-             any_blocked = true
 diff --git a/compiler/emit/std_archive_tests.blood b/compiler/emit/std_archive_tests.blood
-index 3d5227e..9306d9a 100644
+index 3d5227e..103728b 100644
 --- a/compiler/emit/std_archive_tests.blood
 +++ b/compiler/emit/std_archive_tests.blood
 @@ -557,6 +557,8 @@ test "std_archive_unit_stamp folds export cones only for @export units" {
@@ -2342,88 +1926,6 @@ index 3d5227e..9306d9a 100644
  
      let exp_tt = sat_export_fn_unit("std.sa.exp", 41u64, Option.Some("c_sa_exp"), true, true)?
      let exp_tf = sat_export_fn_unit("std.sa.exp", 41u64, Option.Some("c_sa_exp"), true, false)?
-@@ -583,6 +585,39 @@ test "std_archive_unit_stamp folds export cones only for @export units" {
-     assert st_s1 != st_none && st_s1 != st_sl && st_s1 != st_sd && st_sl != st_sd
- }
- 
-+test "std_archive_unit_stamp_conservative matches the archived full-cone export and nothing else" {
-+    let em = sat_emitter(32u64, "")?
-+    let dep = emit_shard_dep_index(sat_empty_table("x86_64-unknown-linux-gnu", em))
-+    let nc = emit_refs_cache()
-+    let none = Map.new<blood.link.UnitId, compiler.UnitSource>()
-+    let archived = sat_export_fn_unit("std.sa.exp", 41u64, Option.Some("c_sa_exp"), true, true)?
-+    let want = std_archive_unit_stamp(dep, archived, mut nc)
-+    for cones in [(true, true), (true, false), (false, true), (false, false)] {
-+        let (arena, frame) = cones
-+        let app = sat_export_fn_unit("std.sa.exp", 41u64, Option.Some("c_sa_exp"), arena, frame)?
-+        assert std_archive_unit_stamp_conservative(dep, app, none, false, mut nc) == want
-+        let elided = DirectFnUnit { elide_heap_deadline: true, ..app.clone() }
-+        assert std_archive_unit_stamp_conservative(dep, elided, none, false, mut nc) != want
-+    }
-+    let other = sat_export_fn_unit("std.sa.exp", 42u64, Option.Some("c_sa_exp"), false, false)?
-+    assert std_archive_unit_stamp_conservative(dep, other, none, false, mut nc) != want
-+}
-+
-+test "std_archive_unit_stamp reads the pre-specialization hash and refs of a move-specialized unit" {
-+    let em = sat_emitter(33u64, "")?
-+    let dep = emit_shard_dep_index(sat_empty_table("x86_64-unknown-linux-gnu", em))
-+    let nc = emit_refs_cache()
-+    let base = sat_export_fn_unit("std.sa.sink", 43u64, Option.None, true, true)?
-+    let want = std_archive_unit_stamp(dep, base, mut nc)
-+    let moved_unit = blood.Unit { hash: sat_hash(44u64), ..base.unit.clone() }
-+    let moved = DirectFnUnit { unit: moved_unit, ..base.clone() }
-+    assert std_archive_unit_stamp(dep, moved, mut nc) != want
-+    let tracked = DirectFnUnit { sink_base: Option.Some(SinkBase { hash: base.unit.hash, refs: base.refs.clone() }), ..moved.clone() }
-+    assert std_archive_unit_stamp(dep, tracked, mut nc) == want
-+    let stale = DirectFnUnit { sink_base: Option.Some(SinkBase { hash: sat_hash(45u64), refs: base.refs.clone() }), ..moved.clone() }
-+    assert std_archive_unit_stamp(dep, stale, mut nc) != want
-+}
-+
- test "std archive builds deterministic bytes and links weak_odr const/blame overridden by strong caller" {
-     provide { std.os.Libc } {
-     let em = sat_emitter(41u64, "")?
-diff --git a/compiler/emit/types.blood b/compiler/emit/types.blood
-index 67ece67..70d35e4 100644
---- a/compiler/emit/types.blood
-+++ b/compiler/emit/types.blood
-@@ -84,8 +84,12 @@ priv struct EmitFlags {
-     /// Units declaring `max_heap_allocs`. Only these may set `elide_heap_deadline = true`, so
-     /// unbudgeted callers default to `false` and suffer zero cache churn when a callee flips.
-     priv heap_budget_units: Set<blood.link.UnitId> = Set.new()
-+    priv sink_base: Map<blood.link.UnitId, SinkBase> = Map.new()
- }
- 
-+@derive(bind.Pack)
-+pub struct SinkBase { hash: blood.Hash, refs: Vec<Option<blood.link.DefRef>> }
-+
- /// Whether a zero-allocation arena frame must enter with its block already adopted.
- priv fn emit_arena_pre_adopt(f: compiler.BirFunction) -> bool {
-     if !f.uses_arena { return false }
-diff --git a/compiler/emit/unit_ir_cache/scan.blood b/compiler/emit/unit_ir_cache/scan.blood
-index 5a632c4..6842b60 100644
---- a/compiler/emit/unit_ir_cache/scan.blood
-+++ b/compiler/emit/unit_ir_cache/scan.blood
-@@ -445,12 +445,20 @@ priv fn emit_scan_flags_specialized_with(
-         emit_scan_persist_rows(objs_dir, path, rs.rows, move prior)
-     }
-     let may_sink: Vec<bool> = [r.may_sink for r in rs.rows]
-+    let base_hashes: Vec<blood.Hash> = [cu.unit.unit.hash for cu in prog.units]
-     let (touched, orig_n) = emit_specialize_owned(mut prog, may_sink)
-+    let sink_base = Map.with_capacity<blood.link.UnitId, SinkBase>(touched.len())
-+    for t in touched {
-+        if t < orig_n && t < rs.all_refs.len() {
-+            sink_base.insert(prog.units[t].id, SinkBase { hash: base_hashes[t], refs: rs.all_refs[t].clone() })
-+        }
-+    }
-     if touched.len() > 0u64 || prog.units.len() > orig_n {
-         emit_scan_patch_units(prog, const_by_hash, emitter, workers, cache, mut rs, touched, orig_n)?
-     }
-     let sc = emit_scan_merge(prog, true, move rs, mut cache)?
-     if prog.units.len() > orig_n { emit_stamp_twin_fail_owners(prog, orig_n, mut cache) }
-+    sc.flags.sink_base = move sink_base
-     sc
- }
- 
 diff --git a/compiler/query/ingest.blood b/compiler/query/ingest.blood
 index c26ea95..cf09439 100644
 --- a/compiler/query/ingest.blood
@@ -2465,18 +1967,10 @@ index c26ea95..cf09439 100644
      if shared.len() == 0 { return shared }
      for edit in edits {
 diff --git a/compiler/query/schema.blood b/compiler/query/schema.blood
-index 2ac5e96..8f3887a 100644
+index 2ac5e96..ff30bed 100644
 --- a/compiler/query/schema.blood
 +++ b/compiler/query/schema.blood
-@@ -163,6 +163,7 @@ pub struct QueryRequest {
-     /// Opt in to the settled traces for this evaluation only. Never part of seal coverage.
-     collect_dependencies: bool = false
-     copy_answers: bool = true
-+    discard: bool = false
-     workers: u64 = 1
-     cache_dir: str
-     /// Optional read-only cache directory to borrow a matching `.BranchGreen`
-@@ -171,6 +172,7 @@ pub struct QueryRequest {
+@@ -171,6 +171,7 @@ pub struct QueryRequest {
      borrow_dir: Option<str> = .None
      /// Pre-commit `std` genesis delta from a cold `gen 0 -> 1` staged commit. Never part of seal coverage.
      staged_genesis: Option<StagedGenesis> = .None
@@ -2485,7 +1979,7 @@ index 2ac5e96..8f3887a 100644
      catalog: Option<blood_core.ContentDigest> = .None
      mode: CacheMode
 diff --git a/compiler/query/wave/engine.blood b/compiler/query/wave/engine.blood
-index 8e7a394..ebbe584 100644
+index 8e7a394..59700bb 100644
 --- a/compiler/query/wave/engine.blood
 +++ b/compiler/query/wave/engine.blood
 @@ -441,6 +441,7 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
@@ -2504,12 +1998,3 @@ index 8e7a394..ebbe584 100644
                  let repair = (cache.parent is .Some(_) || cache.seed is .Some(_)) && publication is .WhenClean
                  let lib_changed = cache.stats.library_changed
                  cache.close()
-@@ -496,7 +498,7 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
-         let t_install = std.rt.monotonic_ns()
-         let behind = !at_pin || !same_files || cache.foreign || (cache.parent is .Some(seal) && seal.unverified_roots)
-         let did_install = false
--        if durable && sealed && (cache.mode is .Incremental) && (behind || cache.stats.producers != 0 || cache.dirty.len() != 0) {
-+        if durable && sealed && !request.discard && (cache.mode is .Incremental) && (behind || cache.stats.producers != 0 || cache.dirty.len() != 0) {
-             engine_install(mut cache, request, pin.fence, mut wave)
-             did_install = true
-         } else if seed_parent && sealed && (cache.mode is .Incremental) && wave.clean_at_parent.len() != 0 {

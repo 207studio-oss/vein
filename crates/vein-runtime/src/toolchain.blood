@@ -239,7 +239,7 @@ priv fn newest_versioned_clang() -> Option<str> needs { std.sys.Env, std.sys.Fs 
 }
 
 priv fn linker_names() -> Vec<str> {
-    let names: Vec<str> = ["cc", "clang", "ld", "mold", "ld.mold", "ld.lld"]
+    let names: Vec<str> = ["cc", "clang", "ld", "lld-link", "link", "wasm-ld", "mold", "ld.mold", "ld.lld"]
     for version in OLDEST_LLD..=NEWEST_LLD {
         names.push("ld.lld-$version")
     }
@@ -274,12 +274,17 @@ priv fn host_tool_paths_for(developer: str) -> Vec<str> needs { std.sys.Env, std
         for tool in ["usr/bin/clang", "usr/bin/ld", "Toolchains/XcodeDefault.xctoolchain/usr/bin/clang", "Toolchains/XcodeDefault.xctoolchain/usr/bin/ld", "SDKs/MacOSX.sdk/SDKSettings.json"] {
             paths.push(std.path.join(developer, tool))
         }
-        for name in ["clang", "ld"] {
+        for name in ["clang", "ld", "wasm-ld"] {
             if program_path(name) is .Some(found) { paths.push(found.clone()) }
         }
     } else {
         for tool in path_toolchain_tools() {
             paths.push(tool.clone())
+        }
+        if vein_sys.is_windows() {
+            for dll in ["LLVM-C.dll"] {
+                if program_path(dll) is .Some(found) && !paths.contains(found) { paths.push(found.clone()) }
+            }
         }
     }
     paths

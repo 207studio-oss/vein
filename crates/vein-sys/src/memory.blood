@@ -170,22 +170,23 @@ priv fn avg10_hundredths(line: str) -> Option<u64> {
     .None
 }
 
-pub fn parse_linux_pressure(psi: str) -> MemoryPressure {
-    let some: u64 = 0
+pub fn parse_linux_pressure(psi: str) -> Option<MemoryPressure> {
+    let some: Option<u64> = .None
     let full: u64 = 0
     for line in psi.lines() {
         if line.starts_with("some ") {
-            some = avg10_hundredths(line) ?? 0
+            some = .Some(avg10_hundredths(line)?)
         } else if line.starts_with("full ") {
-            full = avg10_hundredths(line) ?? 0
+            full = avg10_hundredths(line)?
         }
     }
+    let some = some?
     if full >= 500 || some >= 3000 {
-        .Critical
+        .Some(.Critical)
     } else if some >= 1000 {
-        .Warn
+        .Some(.Warn)
     } else {
-        .Normal
+        .Some(.Normal)
     }
 }
 
@@ -194,12 +195,13 @@ pub fn parse_linux_memory(meminfo: str, psi: str) -> Option<MemorySnapshot> {
     let available = meminfo_bytes(meminfo, "MemAvailable:")?
     let swap_total = meminfo_bytes(meminfo, "SwapTotal:")?
     let swap_free = meminfo_bytes(meminfo, "SwapFree:")?
+    let pressure = parse_linux_pressure(psi)
     Option.Some(MemorySnapshot {
         total_bytes: total,
         available_bytes: smaller(available, total),
         swap_used_bytes: if swap_total > swap_free { swap_total - swap_free } else { 0 },
-        pressure: parse_linux_pressure(psi),
-        estimated: false,
+        pressure: pressure ?? .Warn,
+        estimated: pressure is .None,
     })
 }
 
@@ -208,6 +210,7 @@ priv fn tool_output(program: str, args: [str]) -> Option<str> needs { std.sys.Pr
     for a in args {
         std.sys.arg(mut cmd, a)
     }
+    cmd.env = .Some(["LC_ALL=C"])
     try {
         let out = std.sys.Process.run_status(cmd)?
         match out.status {

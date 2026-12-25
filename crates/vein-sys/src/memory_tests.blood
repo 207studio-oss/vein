@@ -53,11 +53,30 @@ test "vein_sys memory parses Linux meminfo and pressure stall information" {
     assert got.available_bytes == 20_482_024 * 1024
     assert got.swap_used_bytes == 262_144 * 1024
     assert got.pressure == MemoryPressure.Normal
-    assert parse_linux_pressure("some avg10=10.00 avg60=1.00 avg300=0.10 total=9") == MemoryPressure.Warn
-    assert parse_linux_pressure("some avg10=9.99 total=9") == MemoryPressure.Normal
-    assert parse_linux_pressure("some avg10=30.00 total=9") == MemoryPressure.Critical
-    assert parse_linux_pressure("some avg10=12.00 total=9\nfull avg10=5.00 total=2") == MemoryPressure.Critical
+    assert parse_linux_pressure("some avg10=10.00 avg60=1.00 avg300=0.10 total=9") == Option.Some(MemoryPressure.Warn)
+    assert parse_linux_pressure("some avg10=9.99 total=9") == Option.Some(MemoryPressure.Normal)
+    assert parse_linux_pressure("some avg10=30.00 total=9") == Option.Some(MemoryPressure.Critical)
+    assert parse_linux_pressure("some avg10=12.00 total=9\nfull avg10=5.00 total=2") == Option.Some(MemoryPressure.Critical)
     assert parse_linux_memory("MemTotal: 10 kB\n", calm) is .None
+}
+
+test "vein_sys memory keeps measured Linux values but flags unreadable pressure as estimated Warn" {
+    let unreadable = [
+        "",
+        "full avg10=0.00 total=0\n",
+        "some total=0\n",
+        "some avg10=nan total=0\n",
+        "some avg10=1 total=0\n",
+        "some avg10=0.00 total=0\nfull avg10=x total=0\n",
+    ]
+    for psi in unreadable {
+        assert parse_linux_pressure(psi) is .None
+        let got = parse_linux_memory(MEMINFO_SAMPLE, psi) ?? conservative_snapshot()
+        assert got.pressure == MemoryPressure.Warn && got.estimated
+        assert got.total_bytes == 32_617_404 * 1024
+        assert got.available_bytes == 20_482_024 * 1024
+        assert got.swap_used_bytes == 262_144 * 1024
+    }
 }
 
 test "vein_sys memory falls back to a flagged conservative snapshot" {
@@ -74,5 +93,21 @@ test "vein_sys memory_snapshot measures the live host" {
         assert got.available_bytes > 0
         assert got.available_bytes <= got.total_bytes
         assert got.total_bytes >= 1_073_741_824
+    }
+}
+
+const CHECK_LOCALE_PROBE: str = "VEIN_SYS_LOCALE_PROBE"
+
+test "vein_sys memory_snapshot is measured under a comma-decimal locale" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var(CHECK_LOCALE_PROBE) is .Some(_) {
+            assert !memory_snapshot().estimated
+        } else {
+            let spec = CommandSpec.new(std.sys.Process.self_path()?)
+            spec.args = std.os.args()
+            spec.env(CHECK_LOCALE_PROBE, "1")
+            spec.env("LC_ALL", "de_DE.UTF-8")
+            assert run_command(spec)?.exit_code == 0
+        }
     }
 }

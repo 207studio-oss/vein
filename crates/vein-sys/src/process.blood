@@ -4,12 +4,6 @@ const SCRATCH_DIR_MODE: u32 = 448
 const SIGNAL_EXIT_BASE: i32 = 128
 const NS_PER_MS: u64 = 1_000_000
 
-pub enum StdinPolicy {
-    Null
-    Inherit
-    Bytes(Vec<u8>)
-}
-
 pub struct EnvVar {
     pub name: str
     pub value: str
@@ -21,7 +15,6 @@ pub struct CommandSpec {
     pub cwd: str
     pub env_set: Vec<EnvVar>
     pub env_remove: Vec<str>
-    pub stdin: StdinPolicy
 }
 
 pub struct ProcessOutput {
@@ -40,6 +33,20 @@ pub enum ProcessError {
     Io { detail: str }
 }
 
+@derive(Copy, Eq, Show)
+pub enum SignalTarget {
+    Process(u32)
+    Group(u32)
+}
+
+@derive(Copy, Eq, Show)
+pub enum SignalError {
+    ReservedTarget
+    NoSuchProcess
+    Os { code: i32 }
+    Unsupported
+}
+
 pub fn CommandSpec.new(program: str) -> CommandSpec {
     CommandSpec {
         program: program.clone(),
@@ -47,7 +54,6 @@ pub fn CommandSpec.new(program: str) -> CommandSpec {
         cwd: "",
         env_set: [],
         env_remove: [],
-        stdin: .Null,
     }
 }
 
@@ -63,16 +69,34 @@ pub fn CommandSpec.unset_env(mut spec: CommandSpec, name: str) {
     spec.env_remove.push(name.clone())
 }
 
-pub fn current_pid() -> u32 needs { std.sys.Process } {
-    std.sys.Process.pid()
-}
-
 pub fn pid_alive(pid: u32) -> bool needs { std.sys.Process } {
     try {
         std.sys.Process.kill(pid.to_u64(), 0)?
         true
     } catch {
         std.os.Errno { code } => code == std.os.EPERM,
+    }
+}
+
+priv fn signal_id(id: u32) -> i32 fails { SignalError } {
+    if id <= 1 || id.to_u64() > std.sys.PID_MAX {
+        fail SignalError.ReservedTarget
+    }
+    id.to_i32()
+}
+
+pub fn send_signal(target: SignalTarget, signal: i32) needs { std.sys.ProcSys } fails { SignalError } {
+    if is_windows() {
+        fail SignalError.Unsupported
+    }
+    let pid = match target {
+        .Process(id) => signal_id(id)?,
+        .Group(id) => -signal_id(id)?,
+    }
+    try {
+        let _ = std.sys.ProcSys.send_signal(pid, signal)?
+    } catch {
+        std.os.Errno { code } => if code == std.os.ESRCH { fail SignalError.NoSuchProcess } else { fail SignalError.Os { code } },
     }
 }
 
@@ -145,30 +169,16 @@ priv fn decoded(bytes: [u8]) -> Option<str> {
     }
 }
 
-pub fn dropped_environment() -> Vec<std.bytes.Bytes> needs { std.sys.Env } {
-    let names: Vec<std.bytes.Bytes> = []
-    for entry in std.sys.Env.vars_bytes() {
-        if decoded(entry.key.view_of()) is .None || decoded(entry.value.view_of()) is .None {
-            names.push(entry.key.clone())
-        }
-    }
-    names
-}
-
 priv fn is_profiler_channel(name: str) -> bool {
     name == "BLOOD_PROFILE_STATS_FD" || name == "BLOOD_PROFILE_ALLOC_SITES" || name == "BLOOD_PROFILE_STATS_PPID"
 }
 
-priv fn child_environment(spec: CommandSpec) -> Option<Vec<str>> needs { std.sys.Env } fails { ProcessError } {
-    let unchanged = spec.env_set.is_empty() && spec.env_remove.is_empty()
-    if unchanged && dropped_environment().is_empty() {
-        return .None
-    }
+pub fn child_environment(spec: CommandSpec) -> Vec<str> needs { std.sys.Env } fails { ProcessError } {
     let entries: Vec<str> = []
     for entry in std.sys.Env.vars_bytes() {
         if decoded(entry.key.view_of()) is .Some(name) {
             if decoded(entry.value.view_of()) is .Some(value) {
-                if !overridden(spec, name) && !(unchanged && is_profiler_channel(name)) {
+                if !overridden(spec, name) && !is_profiler_channel(name) {
                     entries.push("$name=$value")
                 }
             }
@@ -184,7 +194,7 @@ priv fn child_environment(spec: CommandSpec) -> Option<Vec<str>> needs { std.sys
             entries.push("$name=${spec.env_set[i].value}")
         }
     }
-    Option.Some(entries)
+    entries
 }
 
 priv fn inherited_search_path() -> str needs { std.sys.Env } {
@@ -242,13 +252,9 @@ priv fn start_child(spec: CommandSpec, program: str, out_path: str, err_path: st
     let cmd = std.sys.command(program)
     cmd.args = spec.args.clone()
     cmd.cwd = spec.cwd.clone()
-    cmd.env = child_environment(spec)?
+    cmd.env = .Some(child_environment(spec)?)
     let options = std.sys.SpawnOptions {
-        stdin: match spec.stdin {
-            .Null => std.sys.StdinMode.Null,
-            .Inherit => std.sys.StdinMode.Inherit,
-            .Bytes(_) => std.sys.StdinMode.Pipe,
-        },
+        stdin: .Null,
         stdout: std.sys.Stream.File { path: out_path.clone() },
         stderr: std.sys.Stream.File { path: err_path.clone() },
         own_group: false,
@@ -256,19 +262,6 @@ priv fn start_child(spec: CommandSpec, program: str, out_path: str, err_path: st
     }
     try {
         let child = std.sys.spawn_io(cmd, options)?
-        if spec.stdin is .Bytes(input) {
-            try {
-                child.write_all(input.view_of())?
-            } catch {
-                std.sys.IoError { kind, path } => {
-                    if !(kind is .BrokenPipe) {
-                        std.sys.IoChild.abort(move child)
-                        fail std.sys.io(kind, path)
-                    }
-                },
-            }
-            child.close_stdin()
-        }
         let pid = std.sys.IoChild.pid(child)
         if is_windows() {
             return StartedChild { pid, handle: .Some(move child) }
@@ -385,15 +378,6 @@ pub fn RunningCommand.finish(move cmd: RunningCommand) -> ProcessOutput needs { 
     } catch {
         e => fail io_failure(e),
     }
-}
-
-pub fn RunningCommand.discard(move cmd: RunningCommand) needs { std.sys.Process, std.sys.Fs } {
-    let RunningCommand { pid, handle, scratch, started_ns: _ } = move cmd
-    match move handle {
-        .Some(child) => std.sys.IoChild.abort(move child),
-        .None => kill_and_reap(pid),
-    }
-    remove_scratch(scratch)
 }
 
 priv fn kill_and_reap(pid: u32) needs { std.sys.Process } {

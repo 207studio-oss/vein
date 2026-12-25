@@ -235,7 +235,7 @@ priv fn default_output_stem(entry: str) -> Option<str> {
 pub fn default_output_names(entry: str, emit: vein_core.EmitKind) -> Option<Vec<str>> {
     let stem = default_output_stem(entry)?
     let names: Vec<str> = match emit {
-        .Exe => ["$stem", "$stem.exe"],
+        .Exe => ["$stem", "$stem.exe", "$stem.wasm"],
         .Dylib | .Cdylib => ["lib$stem.dylib", "lib$stem.so", "$stem.dll"],
         .Staticlib => ["lib$stem.a", "$stem.lib"],
         .None | .Ir => [],

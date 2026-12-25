@@ -14,8 +14,8 @@ priv fn ephemeral_run() -> bool needs { std.sys.Env } {
 priv fn fork_policy() -> ForkPolicy needs { std.sys.Env } {
     if ephemeral_run() { return .Never }
     match std.sys.Env.var("VEIN_FORK") {
-        .Some(value) => if value == "0" { .Never } else if value == "1" { .Always } else { .Automatic },
-        .None => .Automatic,
+        .Some(value) => if value == "1" { .Always } else if value == "auto" { .Automatic } else { .Never },
+        .None => .Never,
     }
 }
 

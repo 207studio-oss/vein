@@ -3,9 +3,6 @@ namespace vein_sys
 const HOLDER_SCRIPT: str = "import fcntl,os,sys,time\nf=open(sys.argv[1],'a+')\nfcntl.flock(f,fcntl.LOCK_EX)\nopen(sys.argv[2],'w').close()\ntime.sleep(60)"
 const PROBE_SCRIPT: str = "import fcntl,sys\nf=open(sys.argv[1],'a+')\ntry:\n fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\nexcept BlockingIOError:\n sys.exit(11)"
 
-@derive(Copy)
-struct Refused {}
-
 priv fn check_python(script: str, args: [str]) -> std.sys.Command {
     let cmd = std.sys.command("/usr/bin/python3")
     std.sys.arg(mut cmd, "-I")
@@ -49,18 +46,18 @@ priv fn check_ready(ready: str) needs { std.sys.Fs, std.sys.Clock } {
     }
 }
 
-priv fn check_timeout(path: str, budget_ms: u64) -> Option<u32> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn check_timeout(path: str, budget_ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { LockError } {
     try {
         let held = FileLock.acquire(path, budget_ms)?
         FileLock.release(move held)
-        Option.None
+        false
     } catch {
-        LockError.Timeout { owner, .. } => Option.Some(owner ?? 0),
-        LockError.Io { .. } => Option.Some(0),
+        LockError.Timeout { .. } => true,
+        LockError.Io { path: at, detail } => fail LockError.Io { path: at, detail },
     }
 }
 
-priv fn check_free(path: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { LockError } {
+priv fn check_free(path: str) -> bool needs { std.sys.Fs } fails { LockError } {
     match FileLock.try_acquire(path)? {
         .Some(held) => {
             FileLock.release(move held)
@@ -70,6 +67,53 @@ priv fn check_free(path: str) -> bool needs { std.sys.Fs, std.sys.Process } fail
     }
 }
 
+priv fn check_free_shared(path: str) -> bool needs { std.sys.Fs } fails { LockError } {
+    match FileLock.try_acquire_shared(path)? {
+        .Some(held) => {
+            FileLock.release(move held)
+            true
+        },
+        .None => false,
+    }
+}
+
+priv fn check_io_detail(path: str, shared: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let held = if shared { FileLock.acquire_shared(path, 60_000)? } else { FileLock.acquire(path, 60_000)? }
+        FileLock.release(move held)
+        "locked"
+    } catch {
+        LockError.Timeout { .. } => "timeout",
+        LockError.Io { detail, .. } => detail,
+    }
+}
+
+priv fn check_present(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => true,
+    }
+}
+
+priv layer DeniedLockFs: std.sys.Fs needs { std.sys.Fs } {
+    fn lock(_fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, "injected")
+    }
+    ..
+}
+
+priv layer UnlinkOnLockFs(move target: str, move armed: str): std.sys.Fs needs { std.sys.Fs } {
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
+        std.sys.Fs.lock(fd, how)?
+        if std.sys.Fs.exists(armed)? {
+            std.sys.Fs.remove(armed)?
+            std.sys.Fs.remove(target)?
+        }
+    }
+    ..
+}
+
 test "vein_sys lock excludes another process until released" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-sys-lock")?
@@ -77,13 +121,10 @@ test "vein_sys lock excludes another process until released" {
         let path = std.path.join(t.path(), "nested/cache.lock")
         let held = FileLock.acquire(path, 1000)?
         let probed = check_probe(path) ?? 99
-        let owner = lock_owner(path)
         let reentered = check_free(path) ?? true
         FileLock.release(move held)
         assert probed == 11
-        assert owner == Option.Some(current_pid())
         assert !reentered
-        assert lock_owner(path) is .None
         assert check_probe(path)? == 0
         assert check_free(path)?
     }
@@ -98,11 +139,11 @@ test "vein_sys lock times out against a live holder and recovers when the holder
         let holder = check_holder(HOLDER_SCRIPT, path, ready)?
         let locked_out = !(check_free(path) ?? true)
         let started = std.sys.Clock.now()
-        let timed_out = check_timeout(path, 200)
+        let timed_out = check_timeout(path, 200) ?? false
         let waited_ms = (std.sys.Clock.now() - started) / 1_000_000
         std.sys.IoChild.abort(move holder)
         assert locked_out
-        assert timed_out is .Some(_)
+        assert timed_out
         assert waited_ms >= 200 && waited_ms < 30_000
         let after = FileLock.acquire(path, 5000)?
         FileLock.release(move after)
@@ -118,30 +159,80 @@ test "vein_sys lock acquire waits for a holder that goes away" {
         let brief = HOLDER_SCRIPT.replace("time.sleep(60)", "time.sleep(0.4)")
         let holder = check_holder(brief, path, ready)?
         let contended = !(check_free(path) ?? true)
-        let refused = check_timeout(path, 20_000)
+        let timed_out = check_timeout(path, 20_000) ?? true
         let status = std.sys.IoChild.wait(move holder)?
         assert contended
-        assert refused is .None
+        assert !timed_out
         assert status is .Code { code: 0 }
     }
 }
 
-test "vein_sys with_lock returns the body value and releases when the body fails" {
+test "vein_sys shared locks coexist and exclude only exclusive holders" {
     provide { std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("vein-sys-with-lock")?
+        let t = std.test.TempDir.with_prefix("vein-sys-shared")?
         defer std.test.TempDir.close_quiet(move t)
         let path = std.path.join(t.path(), "cache.lock")
-        let value = with_lock(path, 1000) { => check_probe(path) ?? 99 }?
-        assert value == 11
-        let failed = try {
-            with_lock(path, 1000) { => fail Refused {} }?
-            false
-        } catch {
-            Refused {} => true,
-            LockError.Timeout { .. } => false,
-            LockError.Io { .. } => false,
+        let first = FileLock.acquire_shared(path, 1000)?
+        let second = match (try FileLock.try_acquire_shared(path)) {
+            .Ok(found) => found,
+            .Err(_) => Option<FileLock>.None,
         }
-        assert failed
-        assert check_probe(path)? == 0
+        let third = check_free_shared(path) ?? false
+        let writer = check_free(path) ?? true
+        let probed = check_probe(path) ?? 99
+        FileLock.release(move first)
+        let writer_after_one = check_free(path) ?? true
+        let coexisted = match move second {
+            .Some(held) => {
+                FileLock.release(move held)
+                true
+            },
+            .None => false,
+        }
+        assert coexisted
+        assert third
+        assert !writer
+        assert probed == 11
+        assert !writer_after_one
+
+        let exclusive = FileLock.acquire(path, 1000)?
+        let reader = check_free_shared(path) ?? true
+        FileLock.release(move exclusive)
+        assert !reader
+        assert check_free_shared(path)?
+    }
+}
+
+test "vein_sys lock is never granted on a file that is no longer named by its path" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-unlinked")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "cache.lock")
+        let armed = std.path.join(t.path(), "armed")
+        atomic_write(armed, std.bytes.of_str("").view_of())?
+        provide { UnlinkOnLockFs(path.clone(), armed.clone()) } {
+            let held = FileLock.acquire(path, 1000)?
+            let probed = check_probe(path) ?? 99
+            let unlinked = !check_present(armed)
+            FileLock.release(move held)
+            assert unlinked
+            assert probed == 11
+        }
+    }
+}
+
+test "vein_sys lock fails at once on an error that is not contention" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-sys-denied")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "cache.lock")
+        provide { DeniedLockFs } {
+            let started = std.sys.Clock.now()
+            let exclusive = check_io_detail(path, false)
+            let shared = check_io_detail(path, true)
+            assert (std.sys.Clock.now() - started) / 1_000_000 < 30_000
+            assert exclusive.contains("injected")
+            assert shared.contains("injected")
+        }
     }
 }

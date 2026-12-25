@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  BLOOD_VERSION: "0.0.19"
+  BLOOD_VERSION: "0.0.22"
   GITLEAKS_VERSION: "8.30.1"
 
 jobs:
@@ -123,7 +123,7 @@ jobs:
         run: shellcheck scripts/*.sh
 
   blood:
-    name: Blood 0.0.19 (${{ matrix.os }})
+    name: Blood 0.0.22 (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -159,12 +159,120 @@ jobs:
       - name: Tests
         run: python3 .github/scripts/blood_test.py
 
-      - name: Release build
+      - name: Release build & byte-identicality gate
+        shell: bash
         run: |
+          set -euo pipefail
           blood build --release vein_cli.main -o vein
           ./vein --version
           ./vein --help > /dev/null
+          mkdir -p "$RUNNER_TEMP/id-ws/src" "$RUNNER_TEMP/id-home" "$RUNNER_TEMP/id-out"
+          printf 'Workspace {\n    members: ["."]\n}\n' > "$RUNNER_TEMP/id-ws/workspace.blood"
+          printf 'Package {\n    name: "parity"\n}\n' > "$RUNNER_TEMP/id-ws/package.blood"
+          printf 'namespace parity\n\npub fn main() needs { std.sys.Stdio } {\n    let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out("vein-parity-ok\\n")\n}\n' > "$RUNNER_TEMP/id-ws/src/main.blood"
+          VEIN_BIN="$PWD/vein"
+          cd "$RUNNER_TEMP/id-ws"
+          blood build --release parity.main -o parity-bin
+          cp parity-bin "$RUNNER_TEMP/id-out/stock-bin"
+          rm -f parity-bin
+          VEIN_HOME="$RUNNER_TEMP/id-home" "$VEIN_BIN" blood build --release parity.main -o parity-bin
+          cp parity-bin "$RUNNER_TEMP/id-out/miss-bin"
+          rm -f parity-bin
+          VEIN_LOG=1 VEIN_HOME="$RUNNER_TEMP/id-home" "$VEIN_BIN" blood build --release parity.main -o parity-bin 2>&1 | tee "$RUNNER_TEMP/hit.log"
+          grep -q "vein: hit" "$RUNNER_TEMP/hit.log"
+          ./parity-bin | grep -qx "vein-parity-ok"
+          h_stock="$(shasum -a 256 "$RUNNER_TEMP/id-out/stock-bin" | awk '{print $1}')"
+          h_miss="$(shasum -a 256 "$RUNNER_TEMP/id-out/miss-bin" | awk '{print $1}')"
+          h_hit="$(shasum -a 256 parity-bin | awk '{print $1}')"
+          echo "SHA256 stock=$h_stock miss=$h_miss hit=$h_hit"
+          test "$h_stock" = "$h_miss"
+          test "$h_stock" = "$h_hit"
 
       - name: Windows cross-compile gate (emit IR)
         if: matrix.os == 'ubuntu-latest'
         run: blood build vein_cli.main --emit=ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir-win"
+
+  windows:
+    name: Blood 0.0.22 (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Blood 0.0.22 (Windows x86_64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:BLOOD_VERSION
+          $zip = "$env:RUNNER_TEMP\blood-$ver-windows-x86_64.zip"
+          $dest = "$env:RUNNER_TEMP\blood-bin"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v$ver/blood-$ver-windows-x86_64.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          $bloodExe = Get-ChildItem -Path $dest -Recurse -Filter "blood.exe" | Select-Object -First 1
+          if (-not $bloodExe) { throw "blood.exe not found in archive" }
+          $bloodExe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Fetch locked packages & check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          blood --version
+          blood pkg fetch
+          blood check
+
+      - name: Release build & native Windows execution + SHA-256 parity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          blood build --release vein_cli.main -o vein.exe
+          .\vein.exe --version
+          .\vein.exe doctor
+          $veinBin = (Resolve-Path ".\vein.exe").Path
+          $ws = Join-Path $env:RUNNER_TEMP "win space ws"
+          $homeDir = Join-Path $env:RUNNER_TEMP "win-vein-home"
+          $outDir = Join-Path $env:RUNNER_TEMP "win-out"
+          New-Item -ItemType Directory -Force -Path (Join-Path $ws "src") | Out-Null
+          New-Item -ItemType Directory -Force -Path $homeDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          @"
+          Workspace {
+              members: ["."]
+          }
+          "@ | Set-Content -Path (Join-Path $ws "workspace.blood") -Encoding utf8NoBOM
+          @"
+          Package {
+              name: "parity"
+          }
+          "@ | Set-Content -Path (Join-Path $ws "package.blood") -Encoding utf8NoBOM
+          @"
+          namespace parity
+
+          pub fn main() needs { std.sys.Stdio } {
+              let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out("vein-win-parity-ok\n")
+          }
+          "@ | Set-Content -Path (Join-Path $ws "src\main.blood") -Encoding utf8NoBOM
+          Push-Location $ws
+          try {
+            $env:VEIN_HOME = $homeDir
+            blood build --release parity.main -o parity.exe
+            Copy-Item parity.exe (Join-Path $outDir "stock.exe") -Force
+            Remove-Item parity.exe -Force
+            & $veinBin blood build --release parity.main -o parity.exe
+            Copy-Item parity.exe (Join-Path $outDir "miss.exe") -Force
+            Remove-Item parity.exe -Force
+            $env:VEIN_LOG = "1"
+            $hitLog = (& $veinBin blood build --release parity.main -o parity.exe 2>&1 | Out-String)
+            Write-Host $hitLog
+            if ($hitLog -notmatch "vein: hit") { throw "expected cache hit on second Windows run" }
+            $out = & .\parity.exe
+            if ($out -ne "vein-win-parity-ok") { throw "unexpected output: $out" }
+            $hStock = (Get-FileHash -Algorithm SHA256 (Join-Path $outDir "stock.exe")).Hash
+            $hMiss  = (Get-FileHash -Algorithm SHA256 (Join-Path $outDir "miss.exe")).Hash
+            $hHit   = (Get-FileHash -Algorithm SHA256 parity.exe).Hash
+            Write-Host "Windows SHA256 stock=$hStock miss=$hMiss hit=$hHit"
+            if ($hStock -ne $hMiss -or $hStock -ne $hHit) {
+              throw "SHA-256 mismatch on Windows: stock=$hStock miss=$hMiss hit=$hHit"
+            }
+          } finally {
+            Pop-Location
+          }

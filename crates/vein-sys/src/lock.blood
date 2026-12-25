@@ -6,11 +6,10 @@ const NANOS_PER_MILLI: u64 = 1_000_000
 
 pub linear struct FileLock {
     priv fd: std.os.Fd
-    priv path: str
 }
 
 pub enum LockError {
-    Timeout { path: str, owner: Option<u32> }
+    Timeout { path: str }
     Io { path: str, detail: str }
 }
 
@@ -23,56 +22,62 @@ priv fn open_lock_file(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.
     std.sys.Fs.open(path, .ReadWriteCreate)?
 }
 
-priv fn claim(fd: std.os.Fd) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn claim(fd: std.os.Fd, how: std.os.FlockMode) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     try {
-        std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+        std.sys.Fs.lock(fd, how)?
+        true
     } catch {
-        std.sys.IoError { kind, path } => {
-            if kind is .WouldBlock {
-                return false
-            }
-            fail std.sys.io(kind, path)
-        },
+        std.sys.IoError { kind, path } => if kind is .WouldBlock { false } else { fail std.sys.io(kind, path) },
     }
-    let record = "${std.sys.Process.pid()}\n"
-    std.sys.Fs.truncate(fd, 0)?
-    let _ = std.sys.Fs.write_at(fd, 0, std.bytes.of_str(record).view_of())?
-    true
 }
 
-pub fn FileLock.try_acquire(path: str) -> Option<FileLock> needs { std.sys.Fs, std.sys.Process } fails { LockError } {
+priv fn still_named(fd: std.os.Fd, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if is_windows() { return true }
+    let held = std.sys.Fs.stat_fd(fd)?.file_id()
     try {
-        let fd = open_lock_file(path)?
-        let won = try {
-            claim(fd)?
-        } catch {
-            std.sys.IoError { kind, path: at } => {
-                std.sys.close_quiet(move fd)
-                fail std.sys.io(kind, at)
-            },
-        }
-        if won {
-            Option.Some(FileLock { fd, path: path.clone() })
-        } else {
+        held == follow_stat(path)?.file_id()
+    } catch {
+        std.sys.IoError { kind, path: at } => if kind is .NotFound { false } else { fail std.sys.io(kind, at) },
+    }
+}
+
+priv fn try_lock(path: str, how: std.os.FlockMode) -> Option<FileLock> needs { std.sys.Fs } fails { LockError } {
+    try {
+        loop {
+            let fd = open_lock_file(path)?
+            let (locked, current) = try {
+                let locked = claim(fd, how)?
+                (locked, locked && still_named(fd, path)?)
+            } catch {
+                std.sys.IoError { kind, path: at } => {
+                    std.sys.close_quiet(move fd)
+                    fail std.sys.io(kind, at)
+                },
+            }
+            if current {
+                return Option.Some(FileLock { fd })
+            }
             std.sys.close_quiet(move fd)
-            Option.None
+            if !locked {
+                return Option.None
+            }
         }
     } catch {
         e => fail lock_io(path, e),
     }
 }
 
-pub fn FileLock.acquire(path: str, timeout_ms: u64) -> FileLock needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { LockError } {
+priv fn lock_within(path: str, how: std.os.FlockMode, timeout_ms: u64) -> FileLock needs { std.sys.Fs, std.sys.Clock } fails { LockError } {
     let started = std.sys.Clock.now()
     let backoff = FIRST_BACKOFF_MS
     loop {
-        match FileLock.try_acquire(path)? {
+        match try_lock(path, how)? {
             .Some(held) => return held,
             .None => {},
         }
         let waited = (std.sys.Clock.now() - started) / NANOS_PER_MILLI
         if waited >= timeout_ms {
-            fail LockError.Timeout { path: path.clone(), owner: lock_owner(path) }
+            fail LockError.Timeout { path: path.clone() }
         }
         let nap = smaller(backoff, timeout_ms - waited)
         std.sys.Clock.sleep(std.time.millis(nap.to_i64()))
@@ -80,27 +85,23 @@ pub fn FileLock.acquire(path: str, timeout_ms: u64) -> FileLock needs { std.sys.
     }
 }
 
+pub fn FileLock.try_acquire(path: str) -> Option<FileLock> needs { std.sys.Fs } fails { LockError } {
+    try_lock(path, .ExclusiveNonBlocking)?
+}
+
+pub fn FileLock.try_acquire_shared(path: str) -> Option<FileLock> needs { std.sys.Fs } fails { LockError } {
+    try_lock(path, .SharedNonBlocking)?
+}
+
+pub fn FileLock.acquire(path: str, timeout_ms: u64) -> FileLock needs { std.sys.Fs, std.sys.Clock } fails { LockError } {
+    lock_within(path, .ExclusiveNonBlocking, timeout_ms)?
+}
+
+pub fn FileLock.acquire_shared(path: str, timeout_ms: u64) -> FileLock needs { std.sys.Fs, std.sys.Clock } fails { LockError } {
+    lock_within(path, .SharedNonBlocking, timeout_ms)?
+}
+
 pub fn FileLock.release(move lock: FileLock) needs { std.sys.Fs } {
-    let FileLock { fd, path: _ } = move lock
-    let _: Result<(), std.sys.IoError> = try std.sys.Fs.truncate(fd, 0)
+    let FileLock { fd } = move lock
     std.sys.close_quiet(move fd)
-}
-
-pub fn lock_owner(path: str) -> Option<u32> needs { std.sys.Fs } {
-    try {
-        let text = std.sys.Fs.read_text(path)?
-        match parse_u64(text.trim()) {
-            .Some(pid) => if pid <= std.sys.PID_MAX { Option.Some(pid.to_u32()) } else { Option.None },
-            .None => Option.None,
-        }
-    } catch {
-        std.sys.IoError { .. } => Option.None,
-        std.Malformed { .. } => Option.None,
-    }
-}
-
-pub fn with_lock<R>(path: str, timeout_ms: u64, body: () -> R fails E) -> R needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { LockError, E } {
-    let held = FileLock.acquire(path, timeout_ms)?
-    defer FileLock.release(move held)
-    body()?
 }

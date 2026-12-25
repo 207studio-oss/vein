@@ -43,11 +43,6 @@ pub fn host_profile() -> HostProfile needs { std.os.Libc, std.sys.Env } {
     HostProfile { os: std.os.target(), arch: arch_of(std.os.host_arch()), cpu_count: std.os.cpu_count() }
 }
 
-pub fn host_triple() -> str needs { std.os.Libc, std.sys.Env } {
-    let profile = host_profile()
-    target_triple_for(profile.os, profile.arch)
-}
-
 pub fn is_windows() -> bool {
     std.os.target() is .Windows
 }
