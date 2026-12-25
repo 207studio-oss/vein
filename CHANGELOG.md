@@ -10,6 +10,7 @@ All notable changes to VEIN are documented here. The format follows [Keep a Chan
 
 ### Changed
 
+- **VEIN wires `$VEIN_HOME/objs` into `BLOOD_OBJ_CACHE` automatically** (when `BLOOD_OBJ_CACHE` is unset and neither `VEIN_OBJ_CACHE=0` nor `VEIN_EPHEMERAL` is set) and excludes `BLOOD_OBJ_CACHE` from the cache key, letting cold worktrees and new commits reuse unchanged `.o` shards across builds with byte-identical outputs.
 - **VEIN auto-sizes `BLOOD_JOBS` from admission CPU slots and active leases.** When `BLOOD_JOBS` is unset (and `VEIN_AUTO_JOBS` is not `0`/`off`/`false`), VEIN sets `BLOOD_JOBS` to `max(1, slots / active_leases)` so solo true first builds use all cores while concurrent compiles share capacity without oversubscribing. `BLOOD_JOBS` is excluded from the cache key because it only changes parallelism, not output bytes.
 - **Incremental edits in a worktree with a saved session skip redundant `.blood` snapshots.** Automatic `VEIN_FORK` still snapshots cold/first builds of 1.5 s or more, and refreshes existing sessions only on compiles of 10 s or more (`VEIN_FORK=1` still snapshots every compile).
 - **CI runs on macOS and Linux arm64 in addition to Linux x86-64**, plus a Windows IR cross-compile gate (`x86_64-pc-windows-msvc`).
