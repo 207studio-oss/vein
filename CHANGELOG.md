@@ -4,6 +4,12 @@ All notable changes to VEIN are documented here. The format follows [Keep a Chan
 
 ## Unreleased
 
+### Changed
+
+- **VEIN auto-sizes `BLOOD_JOBS` from admission CPU slots and active leases.** When `BLOOD_JOBS` is unset (and `VEIN_AUTO_JOBS` is not `0`/`off`/`false`), VEIN sets `BLOOD_JOBS` to `max(1, slots / active_leases)` so solo true first builds use all cores while concurrent compiles share capacity without oversubscribing. `BLOOD_JOBS` is excluded from the cache key because it only changes parallelism, not output bytes.
+- **Incremental edits in a worktree with a saved session skip redundant `.blood` snapshots.** Automatic `VEIN_FORK` still snapshots cold/first builds of 1.5 s or more, and refreshes existing sessions only on compiles of 10 s or more (`VEIN_FORK=1` still snapshots every compile).
+- **CI runs on macOS and Linux arm64 in addition to Linux x86-64**, plus a Windows IR cross-compile gate (`x86_64-pc-windows-msvc`).
+
 ### Fixed
 
 - **On macOS, `vein-blood-driver` compiles about as fast as stock `blood`.** `scripts/sync-driver.sh` built the driver without the ThinLTO and PGO that Blood's macOS release uses, so on an Apple M4 it retired about 35% more instructions on a one-line-edit rebuild. The script now does an instrumented, a training and an optimised pass on macOS (`VEIN_DRIVER_PGO=0` opts out). Linux keeps the plain build unless `VEIN_DRIVER_PGO=1` is set.
