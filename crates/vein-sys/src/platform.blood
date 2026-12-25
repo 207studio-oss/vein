@@ -192,15 +192,19 @@ pub fn exe_candidates(name: str) -> Vec<str> {
     exe_candidates_for(name, is_windows())
 }
 
-pub fn current_exe_dir() -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+pub fn current_exe_path() -> Option<str> needs { std.sys.Process, std.sys.Fs } {
     try {
         let stated = std.sys.Process.self_path()?
         if !is_abs_path(stated) {
             return .None
         }
-        let resolved = std.sys.Fs.resolve(stated)?
-        parent_dir(resolved)
+        .Some(std.sys.Fs.resolve(stated)?)
     } catch {
         std.sys.IoError { .. } => .None,
     }
+}
+
+pub fn current_exe_dir() -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let resolved = current_exe_path()?
+    parent_dir(resolved)
 }

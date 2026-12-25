@@ -26,6 +26,7 @@ pub linear struct VeinServer {
     priv store: CasStore
     priv token: str
     priv write_token: str
+    priv worker: Option<WorkerIdentity>
 }
 
 priv fn parse_listen_host(host: str) -> Option<u32> {
@@ -51,6 +52,10 @@ pub fn VeinServer.bind(store: CasStore, host: str, port: u16, token: str) -> Vei
 }
 
 pub fn VeinServer.bind_with_write_token(store: CasStore, host: str, port: u16, token: str, write_token: str) -> VeinServer needs { std.sys.Net } fails { ServerError } {
+    VeinServer.bind_with_worker(store, host, port, token, write_token, .None)?
+}
+
+pub fn VeinServer.bind_with_worker(store: CasStore, host: str, port: u16, token: str, write_token: str, worker: Option<WorkerIdentity>) -> VeinServer needs { std.sys.Net } fails { ServerError } {
     let .Some(address) = parse_listen_host(host) else { fail ServerError.BadAddress { detail: "expected localhost or an IPv4 address, got $host" } }
     if address >> 24 != 127 && token.is_empty() { fail ServerError.Unauthenticated { address: host.clone() } }
     let listener = try {
@@ -58,11 +63,11 @@ pub fn VeinServer.bind_with_write_token(store: CasStore, host: str, port: u16, t
     } catch {
         std.sys.IoError { kind, .. } => fail ServerError.Listen { detail: std.sys.IoKind.message(kind) },
     }
-    VeinServer { listener, store: store.duplicate(), token: token.clone(), write_token: write_token.clone() }
+    VeinServer { listener, store: store.duplicate(), token: token.clone(), write_token: write_token.clone(), worker: worker.clone() }
 }
 
 pub fn VeinServer.close(move server: VeinServer) needs { std.sys.Fs } {
-    let VeinServer { listener, store: _, token: _, write_token: _ } = move server
+    let VeinServer { listener, store: _, token: _, write_token: _, worker: _ } = move server
     std.sys.close_quiet(move listener)
 }
 
@@ -76,6 +81,8 @@ pub fn VeinServer.port(server: VeinServer) -> u16 needs { std.sys.Net } fails { 
 
 priv enum Route {
     Health
+    WorkerInfo
+    CompileShard
     Object { kind: RemoteKind, digest: vein_core.Digest }
     BadName
     Unknown
@@ -83,6 +90,8 @@ priv enum Route {
 
 priv fn route_of(path: str) -> Route {
     if path == "/v1/health" { return .Health }
+    if path == "/v1/worker-info" { return .WorkerInfo }
+    if path == "/v1/compile-shard" { return .CompileShard }
     for kind in [RemoteKind.Blob, RemoteKind.Generation, RemoteKind.Probe] {
         let prefix = "/v1/${kind_route(kind)}/"
         if path.starts_with(prefix) {
@@ -138,9 +147,15 @@ priv fn admitted_header(token: str, write_token: str, header: Option<str>, writi
 
 priv fn refusal(token: str, write_token: str, rx: [u8], head: http.RequestHead) -> Option<(u16, str)> {
     let presented = header_value(rx, head, "Authorization")
-    if !admitted_header(token, write_token, presented, head.method == .Put) { return .Some((401, "unauthorized")) }
+    let writing = head.method == .Put || head.method == .Post
+    if !admitted_header(token, write_token, presented, writing) { return .Some((401, "unauthorized")) }
     match route_of(http.path(rx, head)) {
-        .Health => .None,
+        .Health | .WorkerInfo => .None,
+        .CompileShard => {
+            if head.chunked { return .Some((411, "a content length is required")) }
+            if head.content_length > SERVER_BLOB_BYTES { return .Some((413, "shard request is too large")) }
+            .None
+        }
         .BadName => .Some((400, "object names are 64 lowercase hex characters")),
         .Unknown => .Some((404, "no such route")),
         .Object { kind, .. } => {
@@ -266,9 +281,23 @@ priv fn write_object(store: CasStore, kind: RemoteKind, digest: vein_core.Digest
     }
 }
 
-priv fn respond(store: CasStore, req: http.WireRequest, rx: [u8]) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn respond(store: CasStore, worker: Option<WorkerIdentity>, req: http.WireRequest, rx: [u8]) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     match route_of(http.path(rx, req.head)) {
         .Health => if req.head.method == .Get || req.head.method == .Head { answer(200, "ok") } else { answer(405, "method not allowed") },
+        .WorkerInfo => {
+            if req.head.method != .Get && req.head.method != .Head { return answer(405, "method not allowed") }
+            match worker {
+                .Some(w) => answer(200, w.render()),
+                .None => answer(503, "worker has no local clang compiler"),
+            }
+        }
+        .CompileShard => {
+            if req.head.method != .Post { return answer(405, "method not allowed") }
+            let start = req.body.off.to_u64()
+            let length = req.body.len.to_u64()
+            if length > SERVER_BLOB_BYTES { return answer(413, "shard request is too large") }
+            compile_shard_request(store, worker, rx[start..start + length])
+        }
         .BadName => answer(400, "object names are 64 lowercase hex characters"),
         .Unknown => answer(404, "no such route"),
         .Object { kind, digest } => {
@@ -293,7 +322,7 @@ priv fn respond(store: CasStore, req: http.WireRequest, rx: [u8]) -> Answer need
     }
 }
 
-priv layer VeinHandler(move store: CasStore, move token: str, move write_token: str): http.ConnHandler needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv layer VeinHandler(move store: CasStore, move worker: Option<WorkerIdentity>, move token: str, move write_token: str): http.ConnHandler needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     fn check_head(head: http.RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool {
         match refusal(token, write_token, rx, head) {
             .None => true,
@@ -305,7 +334,7 @@ priv layer VeinHandler(move store: CasStore, move token: str, move write_token: 
     }
 
     fn handle(req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
-        let produced = respond(store, req, rx)
+        let produced = respond(store, worker, req, rx)
         let body: [u8] = if req.head.method == .Head { b"" } else { produced.body.view_of() }
         reply(mut tx, produced.status, "application/octet-stream", body, date, close)
     }
@@ -329,9 +358,10 @@ priv fn serve_loop(listener: std.os.Fd) needs { http.ConnHandler, std.sys.Net, s
 
 pub fn VeinServer.run(server: VeinServer) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { ServerError } {
     let store = server.store.duplicate()
+    let worker = server.worker.clone()
     let token: str = server.token.clone()
     let write_token: str = server.write_token.clone()
-    provide { VeinHandler(store, token, write_token) } {
+    provide { VeinHandler(store, worker, token, write_token) } {
         try {
             serve_loop(server.listener)?
         } catch {

@@ -63,6 +63,10 @@ environment:
                            inputs=, admit=, compile=, publish=, hydrate=,
                            snapshot=, overlap= (above 0: hashed beside the
                            compile) and exit=
+  VEIN_WORKERS             comma-separated vein serve URLs for distributed shard
+                           compilation (matched by clang version; byte-identical
+                           with automatic local fallback). Uses VEIN_WORKERS_TOKEN
+                           or VEIN_REMOTE_TOKEN for bearer auth
   VEIN_FORK                0 never, 1 always reuse another worktree's .blood;
                            unset: only after compiles of 1.5 s or more
   VEIN_EPHEMERAL           set and not 0: a throwaway run; no compiler state is
@@ -100,6 +104,7 @@ pub enum Command {
     Gc { cap: Option<u64>, dry_run: bool }
     Serve { bind: Bind, dir: Option<str>, token: Option<str> }
     Blood { args: Vec<str> }
+    ShardCc { args: Vec<str> }
     Prime { deps: bool }
     Daemon { action: vein_runtime.DaemonAction }
     Watch { poll_ms: u64, args: Vec<str>, supervised: bool }
@@ -333,6 +338,7 @@ pub fn parse(args: [str]) -> Command fails { UsageError } {
         "gc" => parse_gc(args)?,
         "serve" => parse_serve(args)?,
         "blood" => .Blood { args: [args[i].clone() for i in 1..args.len()] },
+        "__shard-cc" => .ShardCc { args: [args[i].clone() for i in 1..args.len()] },
         _ => {
             if name.starts_with("-") { fail UsageError.UnknownFlag { command: "vein", flag: flag_name(name) } }
             fail UsageError.UnknownCommand { name: name.clone() }
@@ -399,6 +405,17 @@ priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, st
             }
         }
         .Blood { args } => run_passthrough(args.view_of(), root, "."),
+        .ShardCc { args } => {
+            try {
+                let output = vein_runtime.run_shard_cc(args.view_of())?
+                relay(output.stdout.view_of(), output.stderr.view_of(), output.exit_code)
+            } catch {
+                e => {
+                    complain(e.render())
+                    1
+                }
+            }
+        }
         .Prime { deps } => if deps { prime_deps_report(required(root)?, ".").emit() } else { prime_report(required(root)?).emit() },
         .Daemon { action } => {
             try {

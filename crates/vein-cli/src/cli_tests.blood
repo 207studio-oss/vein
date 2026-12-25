@@ -29,6 +29,7 @@ priv fn check_shape(args: [str]) -> str {
                 "watch poll=$poll_ms$mode ${std.text.join(args, "|")}"
             }
             .Bench { supervised } => if supervised { "bench supervised" } else { "bench" },
+            .ShardCc { args } => "shard-cc ${std.text.join(args, " ")}",
         }
     } catch {
         e => "error: ${e.render()}",

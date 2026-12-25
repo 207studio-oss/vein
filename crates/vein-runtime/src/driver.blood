@@ -967,7 +967,9 @@ priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locke
     let staging_root: str = staging.root.clone()
     defer discard_staging(staging_root)
     let baseline = compile_baseline(job, prepared)
-    let running = start_compile(compiler_command(job.exec, staging.args.view_of(), job.cwd, blood_jobs, resolve_obj_cache(store)), .Some(move guard))?
+    let cmd = compiler_command(job.exec, staging.args.view_of(), job.cwd, blood_jobs, resolve_obj_cache(store))
+    apply_shard_workers(mut cmd, store, blood_jobs)
+    let running = start_compile(cmd, .Some(move guard))?
     let out = finish_compile(move running, mut timings)?
     settle_compile(job, prepared, mut staging, mut out, mut timings)?
     let publishing = std.sys.Clock.now()
@@ -1102,6 +1104,7 @@ priv fn no_generations(store: CasStore) -> bool needs { std.sys.Fs } {
 
 priv fn bootstrap_possible(store: CasStore) -> bool needs { std.sys.Fs, std.sys.Env } {
     if !no_generations(store) { return false }
+    if !(std.sys.Env.var("VEIN_WORKERS") ?? "").trim().is_empty() { return false }
     let remote = configured_remote()
     remote.config.is_none() && remote.note.is_empty()
 }

@@ -70,6 +70,7 @@ struct ServeJob {
     port: u16
     token: str
     write_token: str
+    worker: Option<vein_runtime.WorkerIdentity> = .None
 }
 
 priv fn serve_job_for(bind: Bind, dir: str, tokens: ServeTokens) -> ServeJob {
@@ -85,7 +86,7 @@ priv fn listen_and_serve(job: ServeJob, ports: std.sync.Channel<u64>) -> u64 nee
             return 1
         }
     }
-    let server = vein_runtime.VeinServer.bind_with_write_token(store, job.host, job.port, job.token, job.write_token)?
+    let server = vein_runtime.VeinServer.bind_with_worker(store, job.host, job.port, job.token, job.write_token, job.worker)?
     defer vein_runtime.VeinServer.close(move server)
     let _ = ports.try_send(server.port()?.to_u64())
     server.run()?
@@ -152,25 +153,27 @@ priv fn supervise_server(watcher: std.sys.SignalWatcher, move job: ServeJob, sho
     }
 }
 
-priv fn serve_at(bind: Bind, shown: str, tokens: ServeTokens) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn serve_at(bind: Bind, shown: str, tokens: ServeTokens, worker: Option<vein_runtime.WorkerIdentity>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let watcher = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
-    let job = serve_job_for(bind, shown, tokens)
+    let job = ServeJob { dir: shown.clone(), host: bind.host.clone(), port: bind.port, token: tokens.read.clone(), write_token: tokens.write.clone(), worker: worker.clone() }
     let code = supervise_server(watcher, move job, shown)
     std.sys.Signals.close(move watcher)?
     code
 }
 
-pub fn run_serve(bind: Bind, dir: str, tokens: ServeTokens) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
-    let shown: str = try {
-        vein_runtime.CasStore.open(dir)?.root()
+pub fn run_serve(bind: Bind, dir: str, tokens: ServeTokens) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let opened = try {
+        vein_runtime.CasStore.open(dir)?
     } catch {
         e => {
             complain("cannot serve: ${e.render()}")
             return 1
         }
     }
+    let shown: str = opened.root()
+    let worker = vein_runtime.probe_worker_identity(opened)
     try {
-        serve_at(bind, shown, tokens)?
+        serve_at(bind, shown, tokens, worker)?
     } catch {
         std.sys.IoError { kind, .. } => {
             complain("cannot serve: cannot watch for signals: ${std.sys.IoKind.message(kind)}")

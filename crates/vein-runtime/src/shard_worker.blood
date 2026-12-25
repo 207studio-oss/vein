@@ -1,0 +1,251 @@
+namespace vein_runtime
+
+priv const SHARD_WIRE_MAGIC: str = "VEIN-SHARD-1"
+priv const SHARD_WIRE_SEP: str = "\n---\n"
+
+pub struct WorkerIdentity {
+    pub os: str
+    pub arch: str
+    pub cpus: u64
+    pub clang_path: str
+    pub clang_version: str
+    pub clang_digest: str
+    pub temp_dir: str
+}
+
+priv fn host_os_label() -> str {
+    match std.os.target() {
+        .MacOs => "macos",
+        .Linux => "linux",
+        .Windows => "windows",
+        .Wasm => "wasm",
+    }
+}
+
+priv fn host_arch_label() -> str needs { std.sys.Env } {
+    match std.os.host_arch() {
+        .Some(.Aarch64) => "aarch64",
+        .Some(.X86_64) => "x86_64",
+        _ => "unknown",
+    }
+}
+
+priv fn first_trimmed_line(bytes: [u8]) -> str {
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    for line in text.split("\n") {
+        let trimmed: str = line.trim().clone()
+        if !trimmed.is_empty() { return trimmed }
+    }
+    ""
+}
+
+priv fn probe_clang_version(clang_path: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let spec = vein_sys.CommandSpec.new(clang_path)
+    spec.arg("--version")
+    match (try vein_sys.run_command(spec)) {
+        .Ok(out) => if out.exit_code == 0 { first_trimmed_line(out.stdout.view_of()) } else { "" },
+        .Err(_) => "",
+    }
+}
+
+pub fn probe_worker_identity(store: CasStore) -> Option<WorkerIdentity> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let clang_path = match (try vein_sys.find_program("clang")) {
+        .Ok(found) => found,
+        .Err(_) => return .None,
+    }
+    let clang_version = probe_clang_version(clang_path)
+    if clang_version.is_empty() { return .None }
+    let clang_digest: str = match (try store.digest_cache().digest(clang_path)) {
+        .Ok(.Some(d)) => d.to_hex(),
+        _ => digest_of_text(clang_version).to_hex(),
+    }
+    .Some(WorkerIdentity {
+        os: host_os_label(),
+        arch: host_arch_label(),
+        cpus: SERVER_MAX_CONNS,
+        clang_path,
+        clang_version,
+        clang_digest,
+        temp_dir: vein_sys.temp_dir(),
+    })
+}
+
+pub fn WorkerIdentity.render(w: WorkerIdentity) -> str {
+    "vein-worker-1|${w.os}|${w.arch}|${w.cpus}|${w.clang_digest}|${w.clang_version}\n"
+}
+
+priv fn safe_flag_value(value: str) -> bool {
+    if value.is_empty() || value.len() > 128 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-' || b == '+' || b == ','
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn is_safe_codegen_flag(flag: str) -> bool {
+    if flag.is_empty() || flag.len() > 160 || flag.byte(0) != '-' { return false }
+    if flag.contains("/") || flag.contains("\\") || flag.contains("..") || flag.contains("@") { return false }
+    match flag {
+        "-O0" | "-O1" | "-O2" | "-O3" | "-Os" | "-Oz"
+        | "-fPIC" | "-fpic" | "-fPIE" | "-fpie" | "-fno-PIC" | "-fno-PIE"
+        | "-ffunction-sections" | "-fdata-sections"
+        | "-fno-exceptions" | "-fno-rtti"
+        | "-fno-unwind-tables" | "-fno-asynchronous-unwind-tables"
+        | "-fomit-frame-pointer" | "-fno-omit-frame-pointer" | "-ffp-contract=off" | "-ffp-contract=fast" | "-ffp-contract=on"
+        | "-fstack-protector" | "-fstack-protector-strong" | "-fno-stack-protector"
+        | "-fcolor-diagnostics" | "-fno-color-diagnostics" | "-fdiagnostics-color=never"
+        | "-msimd128" | "-mno-simd128" | "-mbulk-memory" | "-mmutable-globals" | "-msign-ext" | "-mnontrapping-fptoint"
+        | "-w" | "-g" | "-g0" | "-g1" | "-g2" | "-gdwarf-4" | "-gdwarf-5" => return true,
+        _ => {}
+    }
+    for prefix in [
+        "--target=", "-mcpu=", "-march=", "-mtune=", "-mabi=", "-mfpu=", "-mfloat-abi=",
+        "-mbranch-protection=", "-mmacosx-version-min=", "-mios-version-min=", "-miphoneos-version-min=",
+        "-Wno-", "-Werror=", "-Wframe-larger-than=",
+    ] {
+        if flag.starts_with(prefix) {
+            return safe_flag_value(flag[prefix.len()..flag.len()].clone())
+        }
+    }
+    false
+}
+
+pub fn parse_safe_flags(line: str) -> Option<Vec<str>> {
+    let trimmed: str = line.trim().clone()
+    let flags: Vec<str> = []
+    if trimmed.is_empty() { return .Some(flags) }
+    for token in trimmed.split(" ") {
+        if token.is_empty() { continue }
+        if !is_safe_codegen_flag(token) { return .None }
+        flags.push(token.clone())
+    }
+    .Some(flags)
+}
+
+priv fn find_separator(body: [u8]) -> Option<u64> {
+    let sep = std.bytes.of_str(SHARD_WIRE_SEP)
+    let slen = sep.len()
+    if body.len() < slen { return .None }
+    let limit = body.len() - slen
+    for i in 0..=limit {
+        let matched = true
+        for j in 0..slen {
+            if body[i + j] != sep[j] {
+                matched = false
+                break
+            }
+        }
+        if matched { return .Some(i) }
+    }
+    .None
+}
+
+priv fn shard_cache_key(clang_digest: str, flags: Vec<str>, ir: [u8]) -> vein_core.Digest {
+    let hasher = vein_core.CanonicalHasher.new("vein-shard-v1")
+    hasher.str(clang_digest)
+    for flag in flags {
+        hasher.str(flag)
+    }
+    hasher.digest(vein_core.Digest.hash_bytes(ir))
+    hasher.finish()
+}
+
+priv fn shard_index_path(store: CasStore, key: vein_core.Digest) -> str {
+    std.path.join(store.path("shards"), key.to_hex())
+}
+
+priv fn load_cached_shard(store: CasStore, key: vein_core.Digest) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text(shard_index_path(store, key))?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let .Some(obj_digest) = canonical_digest(text.trim().clone()) else { return .None }
+    match (try store.get_blob(obj_digest)) {
+        .Ok(bytes) => .Some(bytes),
+        .Err(_) => .None,
+    }
+}
+
+priv fn save_cached_shard(store: CasStore, key: vein_core.Digest, obj: [u8]) needs { std.sys.Fs, std.sys.Clock } {
+    let _: Result<(), StoreError> = try {
+        let obj_digest = store.put_bytes(obj)?
+        let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(store.path("shards"))
+        let _: Result<(), std.sys.IoError> = try vein_sys.atomic_write(shard_index_path(store, key), std.bytes.of_str(obj_digest.to_hex()).view_of())
+    }
+}
+
+pub fn encode_shard_request(flags: [str], ir: [u8]) -> Vec<u8> {
+    let joined: str = if flags.is_empty() { "" } else { std.text.join([f.clone() for f in flags], " ") }
+    let header = "$SHARD_WIRE_MAGIC\n$joined$SHARD_WIRE_SEP"
+    let hbytes = std.bytes.of_str(header)
+    let out: Vec<u8> = Vec.with_capacity(hbytes.len() + ir.len())
+    for i in 0..hbytes.len() { out.push(hbytes[i]) }
+    for i in 0..ir.len() { out.push(ir[i]) }
+    out
+}
+
+priv fn compile_shard_request(store: CasStore, worker: Option<WorkerIdentity>, body: [u8]) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(w) = worker else { return answer(503, "worker has no local clang compiler") }
+    let .Some(sep_at) = find_separator(body) else { return answer(400, "missing shard request separator") }
+    let header_text = try {
+        std.text.from_utf8_slice(body[0..sep_at])?
+    } catch {
+        std.Malformed { .. } => return answer(400, "shard request header is not UTF-8"),
+    }
+    let lines = header_text.split("\n")
+    if lines.len() != 2 || lines[0] != SHARD_WIRE_MAGIC { return answer(400, "bad shard request magic") }
+    let .Some(flags) = parse_safe_flags(lines[1]) else { return answer(400, "rejected unsafe compiler flag") }
+    let ir_start = sep_at + std.bytes.of_str(SHARD_WIRE_SEP).len()
+    let ir = body[ir_start..body.len()]
+    if ir.is_empty() { return answer(400, "empty IR payload") }
+    let key = shard_cache_key(w.clang_digest, flags, ir)
+    if load_cached_shard(store, key) is .Some(cached_obj) {
+        return Answer { status: 200, body: cached_obj }
+    }
+    let scratch = vein_sys.unique_staging_path(w.temp_dir, "vein-shard")
+    try {
+        std.sys.Fs.make_dir_all(scratch)?
+    } catch {
+        std.sys.IoError { .. } => return answer(500, "cannot create shard scratch dir"),
+    }
+    defer remove_tree_quiet(scratch)
+    let ll_path = std.path.join(scratch, "in.ll")
+    let obj_path = std.path.join(scratch, "out.o")
+    try {
+        vein_sys.atomic_write(ll_path, ir)?
+    } catch {
+        std.sys.IoError { .. } => return answer(500, "cannot write shard IR"),
+    }
+    let cmd = std.sys.command(w.clang_path)
+    cmd.args.push("-c")
+    for flag in flags { cmd.args.push(flag.clone()) }
+    cmd.args.push("-o")
+    cmd.args.push(obj_path.clone())
+    cmd.args.push("--")
+    cmd.args.push(ll_path.clone())
+    cmd.cwd = scratch.clone()
+    let ran = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        _ => return answer(500, "cannot start clang"),
+    }
+    let ok = match ran.status {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+    if !ok {
+        let err_text: str = if ran.stderr.is_empty() { "clang failed" } else { ran.stderr.clone() }
+        return answer(422, err_text)
+    }
+    let obj_bytes = try {
+        std.sys.Fs.read(obj_path)?
+    } catch {
+        std.sys.IoError { .. } => return answer(500, "cannot read compiled object"),
+    }
+    save_cached_shard(store, key, obj_bytes.view_of())
+    Answer { status: 200, body: obj_bytes }
+}

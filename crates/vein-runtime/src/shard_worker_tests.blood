@@ -1,0 +1,127 @@
+namespace vein_runtime
+
+test "vein_runtime shard worker flag allowlist accepts safe codegen flags and rejects unsafe ones" {
+    for good in [
+        "-O0", "-O2", "-O3", "-Os", "-Oz",
+        "--target=x86_64-pc-windows-msvc",
+        "--target=aarch64-apple-darwin",
+        "--target=wasm32-wasi",
+        "-mcpu=apple-m1",
+        "-march=x86-64",
+        "-fPIC", "-ffunction-sections", "-fdata-sections",
+        "-msimd128", "-w", "-g", "-Wno-override-module",
+    ] {
+        assert is_safe_codegen_flag(good)
+    }
+    for bad in [
+        "", "foo", "-o", "-o/tmp/x", "@response.txt",
+        "-Xclang", "-mllvm", "-I/usr/include", "-L/tmp",
+        "-fplugin=/tmp/evil.so", "--target=../evil", "-march=a;rm",
+    ] {
+        assert !is_safe_codegen_flag(bad)
+    }
+}
+
+priv fn check_post_shard(url: str, token: str, payload: [u8]) -> (u64, Vec<u8>) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        let request = http.ClientRequest.new(.Post, url).with_bytes_body([b for b in payload])
+        let res = exchange(authorised(move request, token)?)?
+        (res.status.to_u64(), res.body)
+    } catch {
+        e => {
+            let _ = dbg(e.render())
+            (0, [])
+        }
+    }
+}
+
+priv fn check_get_text(url: str, token: str) -> (u64, str) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        let request = http.ClientRequest.new(.Get, url)
+        let res = exchange(authorised(move request, token)?)?
+        (res.status.to_u64(), std.text.from_utf8_slice(res.body.view_of()) ?? "")
+    } catch {
+        e => {
+            let _ = dbg(e.render())
+            (0, "")
+        }
+    }
+}
+
+priv fn check_serve_shard(roots: std.sync.Channel<(str, Option<WorkerIdentity>)>, ports: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    try {
+        let (root, worker) = roots.recv()?
+        let store = CasStore.open(root)?
+        let server = VeinServer.bind_with_worker(store, "127.0.0.1", 0, "sesame", "", worker)?
+        defer VeinServer.close(move server)
+        let _ = ports.try_send(server.port()?.to_u64())
+        server.run()?
+    } catch {
+        ServerError.BadAddress { .. } | ServerError.Unauthenticated { .. } | ServerError.Listen { .. } | ServerError.Serve { .. } => { let _ = ports.try_send(0) }
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => { let _ = ports.try_send(0) }
+        std.sync.ChannelClosed { .. } => { let _ = ports.try_send(0) }
+    }
+}
+
+priv const TINY_IR: str = "define i32 @vein_shard_add(i32 %a, i32 %b) {\n  %r = add i32 %a, %b\n  ret i32 %r\n}\n"
+
+test "vein_runtime shard worker serves worker-info and compiles + caches identical objects" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("vein-shard-worker")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = std.path.join(t.path(), "server-home")
+        let pre_store = CasStore.open(root.clone())?
+        let worker = probe_worker_identity(pre_store)
+        let roots: std.sync.Channel<(str, Option<WorkerIdentity>)> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move roots)
+        let ports: std.sync.Channel<u64> = std.sync.Channel.new(2)
+        defer std.sync.Channel.release(move ports)
+        let _ = roots.try_send((root.clone(), worker))
+        scope {
+            let running = fork { check_serve_shard(roots, ports) }
+            defer std.tasks.Task.cancel(move running)
+            let p: u64 = try { ports.recv()? } catch { std.sync.ChannelClosed { .. } => 0 }
+            assert p > 0
+            let base = "http://127.0.0.1:$p"
+            let (info_status, info_body) = check_get_text("$base/v1/worker-info", "sesame")
+            assert info_status == 200
+            assert info_body.starts_with("vein-worker-1|")
+
+            let good_flags: [str; 1] = ["-O2"]
+            let payload = encode_shard_request(good_flags, std.bytes.of_str(TINY_IR).view_of())
+            let (unauth_status, _) = check_post_shard("$base/v1/compile-shard", "", payload.view_of())
+            assert unauth_status == 401
+
+            let bad_flags: [str; 1] = ["-Xclang"]
+            let bad_payload = encode_shard_request(bad_flags, std.bytes.of_str(TINY_IR).view_of())
+            let (bad_status, _) = check_post_shard("$base/v1/compile-shard", "sesame", bad_payload.view_of())
+            assert bad_status == 400
+
+            let (s1, obj1) = check_post_shard("$base/v1/compile-shard", "sesame", payload.view_of())
+            assert s1 == 200 && obj1.len() > 64
+            let (s2, obj2) = check_post_shard("$base/v1/compile-shard", "sesame", payload.view_of())
+            assert s2 == 200 && obj2 == obj1
+
+            let ll_file = std.path.join(t.path(), "unit.ll")
+            let remote_o = std.path.join(t.path(), "remote.o")
+            let local_o = std.path.join(t.path(), "local.o")
+            check_write(ll_file, TINY_IR)?
+            let remote_patch = std.sys.EnvPatch.new().set("VEIN_MATCHED_WORKERS", base.clone())?.set("VEIN_WORKERS_TOKEN", "sesame")?.set("VEIN_LOCAL_CC", "clang")?
+            provide { std.sys.Env.Overlay(remote_patch) } {
+                let args: [str; 6] = ["-c", "-O2", "-o", remote_o.clone(), "--", ll_file.clone()]
+                let out = run_shard_cc(args)?
+                assert out.exit_code == 0
+            }
+            let fallback_patch = std.sys.EnvPatch.new().set("VEIN_MATCHED_WORKERS", "http://127.0.0.1:1")?.set("VEIN_WORKERS_TOKEN", "sesame")?.set("VEIN_LOCAL_CC", "clang")?
+            provide { std.sys.Env.Overlay(fallback_patch) } {
+                let args: [str; 6] = ["-c", "-O2", "-o", local_o.clone(), "--", ll_file.clone()]
+                let out = run_shard_cc(args)?
+                assert out.exit_code == 0
+            }
+            let remote_bytes = std.sys.Fs.read(remote_o)?
+            let local_bytes = std.sys.Fs.read(local_o)?
+            assert remote_bytes == local_bytes
+            assert remote_bytes == obj1
+        }
+    }
+}

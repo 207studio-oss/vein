@@ -1,0 +1,229 @@
+namespace vein_runtime
+
+pub struct ParsedShardCall {
+    pub flags: Vec<str>
+    pub out_path: str
+    pub ll_path: str
+}
+
+pub fn parse_shard_cc_args(args: [str]) -> Option<ParsedShardCall> {
+    let has_c = false
+    let after_dd = false
+    let out_path = ""
+    let ll_path = ""
+    let flags: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if !after_dd && arg == "--" {
+            after_dd = true
+            i += 1
+            continue
+        }
+        if !after_dd && arg == "-c" {
+            has_c = true
+            i += 1
+            continue
+        }
+        if !after_dd && arg == "-o" {
+            if i + 1 >= args.len() || !out_path.is_empty() { return .None }
+            out_path = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if after_dd || !arg.starts_with("-") {
+            if !ll_path.is_empty() || !arg.ends_with(".ll") { return .None }
+            ll_path = arg.clone()
+            i += 1
+            continue
+        }
+        if !is_safe_codegen_flag(arg) { return .None }
+        flags.push(arg.clone())
+        i += 1
+    }
+    if !has_c || out_path.is_empty() || ll_path.is_empty() { return .None }
+    .Some(ParsedShardCall { flags, out_path, ll_path })
+}
+
+priv fn split_worker_urls(raw: str) -> Vec<str> {
+    let urls: Vec<str> = []
+    for part in raw.split(",") {
+        let trimmed: str = part.trim().clone()
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            let clean: str = if trimmed.ends_with("/") { trimmed[0..trimmed.len() - 1].clone() } else { trimmed.clone() }
+            urls.push(clean)
+        }
+    }
+    urls
+}
+
+priv fn configured_worker_urls() -> Vec<str> needs { std.sys.Env } {
+    let matched: str = std.sys.Env.var("VEIN_MATCHED_WORKERS") ?? ""
+    if !matched.trim().is_empty() { return split_worker_urls(matched) }
+    split_worker_urls(std.sys.Env.var("VEIN_WORKERS") ?? "")
+}
+
+priv fn worker_auth_token() -> str needs { std.sys.Env } {
+    let specific: str = std.sys.Env.var("VEIN_WORKERS_TOKEN") ?? ""
+    if !specific.is_empty() { return specific }
+    std.sys.Env.var("VEIN_REMOTE_TOKEN") ?? ""
+}
+
+priv fn post_remote_shard(base: str, token: str, payload: [u8]) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        let request = http.ClientRequest.new(.Post, "$base/v1/compile-shard").with_bytes_body([b for b in payload])
+        let res = exchange(authorised(move request, token)?)?
+        if res.status == 200 && !res.body.is_empty() { .Some(res.body) } else { .None }
+    } catch {
+        _ => .None,
+    }
+}
+
+pub struct MatchedWorkerPool {
+    pub urls: Vec<str>
+    pub remote_slots: u64
+    pub local_cc: str
+}
+
+priv fn parse_worker_info(body: str) -> Option<(u64, str)> {
+    let trimmed: str = body.trim().clone()
+    let parts = trimmed.split("|")
+    if parts.len() < 6 || parts[0] != "vein-worker-1" { return .None }
+    let cpus: u64 = try {
+        std.num.parse_u64(parts[3])?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if cpus == 0 { return .None }
+    let version = std.text.join([parts[i].clone() for i in 5..parts.len()], "|")
+    if version.is_empty() { return .None }
+    .Some((cpus, version))
+}
+
+pub fn probe_matching_workers() -> Option<MatchedWorkerPool> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let raw: str = std.sys.Env.var("VEIN_WORKERS") ?? ""
+    let urls = split_worker_urls(raw)
+    if urls.is_empty() { return .None }
+    let local_cc: str = match (try vein_sys.find_program(std.sys.Env.var("BLOOD_CC") ?? "clang")) {
+        .Ok(found) => found,
+        .Err(_) => return .None,
+    }
+    let local_version = probe_clang_version(local_cc)
+    if local_version.is_empty() { return .None }
+    let token = worker_auth_token()
+    let matched: Vec<str> = []
+    let remote_slots: u64 = 0
+    for base in urls {
+        let info = try {
+            let req = http.ClientRequest.new(.Get, "$base/v1/worker-info")
+            let res = exchange(authorised(move req, token)?)?
+            if res.status == 200 {
+                Option<str>.Some(std.text.from_utf8_slice(res.body.view_of()) ?? "")
+            } else {
+                Option<str>.None
+            }
+        } catch {
+            _ => Option<str>.None,
+        }
+        if info is .Some(text) {
+            if parse_worker_info(text) is .Some((cpus, version)) && version == local_version {
+                matched.push(base.clone())
+                remote_slots += cpus
+            }
+        }
+    }
+    if matched.is_empty() { return .None }
+    .Some(MatchedWorkerPool { urls: matched, remote_slots, local_cc })
+}
+
+priv fn local_shard_weight() -> u64 needs { std.sys.Env } {
+    let raw: str = (std.sys.Env.var("VEIN_LOCAL_WEIGHT") ?? "").trim().clone()
+    if raw.is_empty() { return 0 }
+    try {
+        std.num.parse_u64(raw)?
+    } catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+}
+
+priv fn try_remote_shard(call: ParsedShardCall, workers: Vec<str>, token: str, local_weight: u64) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let ir = try {
+        std.sys.Fs.read(call.ll_path)?
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    if ir.is_empty() { return false }
+    let digest = vein_core.Digest.hash_bytes(ir.view_of())
+    let h: u64 = digest.as_bytes()[0].to_u64()
+    let remote_weight: u64 = workers.len() * 4
+    let total_weight = local_weight + remote_weight
+    if total_weight == 0 { return false }
+    let bucket = h % total_weight
+    if bucket < local_weight { return false }
+    let pick: u64 = ((bucket - local_weight) / 4) % workers.len()
+    let payload = encode_shard_request(call.flags.view_of(), ir.view_of())
+    let .Some(obj) = post_remote_shard(workers[pick], token, payload.view_of()) else { return false }
+    try {
+        vein_sys.atomic_write(call.out_path, obj.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn run_shard_cc(args: [str]) -> vein_sys.ProcessOutput needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
+    let workers = configured_worker_urls()
+    if !workers.is_empty() {
+        if parse_shard_cc_args(args) is .Some(call) {
+            if try_remote_shard(call, workers, worker_auth_token(), local_shard_weight()) {
+                return vein_sys.ProcessOutput { exit_code: 0, stdout: [], stderr: [], duration_ms: 0, max_rss_bytes: .None }
+            }
+        }
+    }
+    let local_cc: str = std.sys.Env.var("VEIN_LOCAL_CC") ?? "clang"
+    let spec = vein_sys.CommandSpec.new(local_cc)
+    for arg in args { spec.arg(arg) }
+    try {
+        vein_sys.run_command(spec)?
+    } catch {
+        e => fail DriverError.Execution { detail: process_detail(e) },
+    }
+}
+
+priv fn ensure_shard_shim(store: CasStore, vein_exe: str) -> Option<str> needs { std.sys.Fs } {
+    let bin_dir = store.path("bin")
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(bin_dir)
+    if vein_sys.is_windows() {
+        let shim = std.path.join(bin_dir, "vein-shard-cc.cmd")
+        let body = "@echo off\r\n\"$vein_exe\" __shard-cc %*\r\n"
+        let _: Result<(), std.sys.IoError> = try vein_sys.atomic_write(shim, std.bytes.of_str(body).view_of())
+        return if path_exists(shim) { .Some(shim) } else { .None }
+    }
+    let shim = std.path.join(bin_dir, "vein-shard-cc")
+    let body = "#!/bin/sh\nexec \"$vein_exe\" __shard-cc \"$$@\"\n"
+    try {
+        vein_sys.atomic_write(shim, std.bytes.of_str(body).view_of())?
+        vein_sys.set_file_executable(shim, true)?
+        .Some(shim)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+pub fn apply_shard_workers(mut spec: vein_sys.CommandSpec, store: CasStore, local_jobs: Option<u64>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let raw: str = std.sys.Env.var("VEIN_WORKERS") ?? ""
+    if raw.trim().is_empty() { return }
+    let .Some(pool) = probe_matching_workers() else { return }
+    let .Some(vein_exe) = vein_sys.current_exe_path() else { return }
+    let .Some(shim) = ensure_shard_shim(store, vein_exe) else { return }
+    let local_slots: u64 = local_jobs ?? 4
+    let combined: u64 = local_slots + pool.remote_slots
+    let total_slots: u64 = if combined > 64 { 64 } else { combined }
+    spec.env("BLOOD_CC", shim)
+    spec.env("VEIN_LOCAL_CC", pool.local_cc)
+    spec.env("VEIN_MATCHED_WORKERS", std.text.join(pool.urls, ","))
+    spec.env("VEIN_LOCAL_WEIGHT", "$local_slots")
+    spec.env("BLOOD_JOBS", "$total_slots")
+}
