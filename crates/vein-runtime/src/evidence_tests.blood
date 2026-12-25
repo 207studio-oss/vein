@@ -164,7 +164,9 @@ test "vein_runtime toolchain digest follows every input of the std-store choice"
         let t = std.test.TempDir.with_prefix("vein-std-store")?
         defer std.test.TempDir.close_quiet(move t)
         let root = std.sys.Fs.resolve(t.path())?
-        let patch = std.sys.EnvPatch.new().set("DEVELOPER_DIR", std.path.join(root, "developer"))?.set("PATH", std.path.join(root, "no-bin"))?
+        let developer = std.path.join(root, "developer")
+        std.sys.Fs.make_dir_all(developer)?
+        let patch = std.sys.EnvPatch.new().set("DEVELOPER_DIR", developer)?.set("PATH", std.path.join(root, "no-bin"))?
         provide { std.sys.Env.Overlay(patch) } { check_std_history(root)? }
     }
 }
