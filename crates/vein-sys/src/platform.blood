@@ -48,15 +48,153 @@ pub fn host_triple() -> str needs { std.os.Libc, std.sys.Env } {
     target_triple_for(profile.os, profile.arch)
 }
 
+pub fn is_windows() -> bool {
+    std.os.target() is .Windows
+}
+
+priv fn is_ascii_letter(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+pub fn is_windows_drive_abs(path: str) -> bool {
+    path.len() >= 3 && is_ascii_letter(path.byte(0)) && path.byte(1) == ':' && (path.byte(2) == '/' || path.byte(2) == '\\')
+}
+
+pub fn is_abs_path(path: str) -> bool {
+    if std.path.is_abs(path) { return true }
+    path.starts_with("\\") || is_windows_drive_abs(path)
+}
+
+pub fn has_path_sep(path: str) -> bool {
+    path.contains("/") || (is_windows() && path.contains("\\"))
+}
+
+pub fn path_list_sep_byte() -> u8 {
+    if is_windows() { ';' } else { ':' }
+}
+
+pub fn path_list_sep() -> str {
+    if is_windows() { ";" } else { ":" }
+}
+
+pub fn leaf_segment(path: str) -> str {
+    let last_sep: Option<u64> = .None
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '/' || b == '\\' {
+            last_sep = .Some(i)
+        }
+    }
+    match last_sep {
+        .Some(at) => path[at + 1..path.len()].clone(),
+        .None => path.clone(),
+    }
+}
+
+pub fn slash_path(path: str) -> str {
+    if !path.contains("\\") { return path.clone() }
+    let out = std.bytes.Bytes.with_capacity(path.len())
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        out.push_byte(if b == '\\' { '/' } else { b })
+    }
+    std.text.from_utf8_slice(out.view_of()) ?? path.clone()
+}
+
+pub fn normalize_path(path: str) -> str {
+    let clean = if is_windows() { slash_path(path) } else { path.clone() }
+    std.path.normalize(clean)
+}
+
+pub fn parent_dir(path: str) -> Option<str> {
+    if path.is_empty() { return .None }
+    let min_len: u64 = if is_windows_drive_abs(path) { 3 } else { 1 }
+    let end = path.len()
+    while end > min_len && (path.byte(end - 1) == '/' || path.byte(end - 1) == '\\') {
+        end -= 1
+    }
+    if end == min_len && (path.byte(end - 1) == '/' || path.byte(end - 1) == '\\') {
+        return .None
+    }
+    let last_sep: Option<u64> = .None
+    for i in 0..end {
+        let b = path.byte(i)
+        if b == '/' || b == '\\' {
+            last_sep = .Some(i)
+        }
+    }
+    match last_sep {
+        .None => .None,
+        .Some(at) => {
+            if at == 0 { return .Some(path[0..1].clone()) }
+            if is_windows_drive_abs(path) && at == 2 { return .Some(path[0..3].clone()) }
+            .Some(path[0..at].clone())
+        }
+    }
+}
+
+pub fn temp_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("TMPDIR") is .Some(v) && !v.is_empty() { return v.clone() }
+    if is_windows() {
+        if std.sys.Env.var("TEMP") is .Some(v) && !v.is_empty() { return v.clone() }
+        if std.sys.Env.var("TMP") is .Some(v) && !v.is_empty() { return v.clone() }
+        return "."
+    }
+    "/tmp"
+}
+
+pub fn user_home_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(v) && !v.is_empty() { return .Some(v.clone()) }
+    if is_windows() {
+        if std.sys.Env.var("USERPROFILE") is .Some(v) && !v.is_empty() { return .Some(v.clone()) }
+    }
+    .None
+}
+
+pub fn default_cache_base() -> str needs { std.sys.Env } {
+    if is_windows() {
+        if std.sys.Env.var("LOCALAPPDATA") is .Some(v) && !v.is_empty() {
+            return std.path.join(v, "vein")
+        }
+    }
+    let home: str = user_home_dir() ?? "."
+    std.path.join(home, ".cache/vein")
+}
+
+priv fn ends_with_ascii_ci(text: str, suffix: str) -> bool {
+    if text.len() < suffix.len() { return false }
+    let off = text.len() - suffix.len()
+    for i in 0..suffix.len() {
+        let a = text.byte(off + i)
+        let b = suffix.byte(i)
+        let la: u8 = if a >= 'A' && a <= 'Z' { a + 32 } else { a }
+        let lb: u8 = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if la != lb { return false }
+    }
+    true
+}
+
+pub fn exe_candidates_for(name: str, windows: bool) -> Vec<str> {
+    if !windows || name.is_empty() { return [name.clone()] }
+    if ends_with_ascii_ci(name, ".exe") {
+        return [name.clone()]
+    }
+    ["$name.exe", name.clone()]
+}
+
+pub fn exe_candidates(name: str) -> Vec<str> {
+    exe_candidates_for(name, is_windows())
+}
+
 pub fn current_exe_dir() -> Option<str> needs { std.sys.Process, std.sys.Fs } {
     try {
         let stated = std.sys.Process.self_path()?
-        if !std.path.is_abs(stated) {
+        if !is_abs_path(stated) {
             return .None
         }
-        Option.Some(std.path.parent(std.sys.Fs.resolve(stated)?)?.clone())
+        let resolved = std.sys.Fs.resolve(stated)?
+        parent_dir(resolved)
     } catch {
         std.sys.IoError { .. } => .None,
-        std.NotFound => .None,
     }
 }

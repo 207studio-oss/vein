@@ -81,7 +81,7 @@ pub fn find_program(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { 
 }
 
 priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { ProcessError } {
-    if std.path.is_abs(path) {
+    if is_abs_path(path) {
         return path.clone()
     }
     try {
@@ -101,18 +101,22 @@ priv fn runnable(path: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn locate(name: str, search: str, cwd: str) -> str needs { std.sys.Fs } fails { ProcessError } {
-    if name.contains("/") {
-        let candidate = if std.path.is_abs(name) || cwd.is_empty() { name.clone() } else { std.path.join(cwd, name) }
-        let full = absolute(candidate)?
-        if runnable(full) {
-            return full
-        }
-    } else if !name.is_empty() {
-        for entry in search.split(":") {
-            let dir = if entry.is_empty() { "." } else { entry }
-            let full = absolute(std.path.join(dir, name))?
+    if has_path_sep(name) {
+        let candidate = if is_abs_path(name) || cwd.is_empty() { name.clone() } else { std.path.join(cwd, name) }
+        for probe in exe_candidates(candidate) {
+            let full = absolute(probe)?
             if runnable(full) {
                 return full
+            }
+        }
+    } else if !name.is_empty() {
+        for entry in search.split(path_list_sep()) {
+            let dir = if entry.is_empty() { "." } else { entry }
+            for probe in exe_candidates(name) {
+                let full = absolute(std.path.join(dir, probe))?
+                if runnable(full) {
+                    return full
+                }
             }
         }
     }
@@ -185,15 +189,17 @@ priv fn child_environment(spec: CommandSpec) -> Option<Vec<str>> needs { std.sys
 
 priv fn inherited_search_path() -> str needs { std.sys.Env } {
     let found = ""
+    let sep_byte = path_list_sep_byte()
+    let sep = path_list_sep()
     if std.sys.Env.var_bytes("PATH") is .Some(raw) {
         let bytes = raw.view_of()
         let start: u64 = 0
         let kept: u64 = 0
         for end in 0..=bytes.len() {
-            if end == bytes.len() || bytes[end] == ':' {
+            if end == bytes.len() || bytes[end] == sep_byte {
                 if decoded(bytes[start..end]) is .Some(dir) {
                     if kept > 0 {
-                        found.push(":")
+                        found.push(sep)
                     }
                     found.push(dir)
                     kept += 1
@@ -217,7 +223,7 @@ priv fn search_path(spec: CommandSpec) -> str needs { std.sys.Env } {
     }
     for dropped in spec.env_remove {
         if dropped == "PATH" {
-            return "/usr/bin:/bin"
+            return if is_windows() { "" } else { "/usr/bin:/bin" }
         }
     }
     inherited_search_path()
@@ -227,7 +233,12 @@ priv fn io_failure(e: std.sys.IoError) -> ProcessError {
     ProcessError.Io { detail: "$e" }
 }
 
-priv fn start_child(spec: CommandSpec, program: str, out_path: str, err_path: str) -> u32 needs { std.sys.Process, std.sys.Env } fails { ProcessError } {
+priv linear struct StartedChild {
+    pid: u32
+    handle: Option<std.sys.IoChild>
+}
+
+priv fn start_child(spec: CommandSpec, program: str, out_path: str, err_path: str) -> StartedChild needs { std.sys.Process, std.sys.Env } fails { ProcessError } {
     let cmd = std.sys.command(program)
     cmd.args = spec.args.clone()
     cmd.cwd = spec.cwd.clone()
@@ -259,8 +270,11 @@ priv fn start_child(spec: CommandSpec, program: str, out_path: str, err_path: st
             child.close_stdin()
         }
         let pid = std.sys.IoChild.pid(child)
+        if is_windows() {
+            return StartedChild { pid, handle: .Some(move child) }
+        }
         match std.sys.IoChild.detach(move child) {
-            .Ok(_) => pid,
+            .Ok(_) => StartedChild { pid, handle: .None },
             .Err(refused) => {
                 let std.sys.IoDetachError { child: orphan, error } = move refused
                 std.sys.IoChild.abort(move orphan)
@@ -282,6 +296,7 @@ priv fn exit_code_of(status: std.sys.Exit) -> i32 fails { ProcessError } {
 
 pub linear struct RunningCommand {
     priv pid: u32
+    priv handle: Option<std.sys.IoChild>
     priv scratch: str
     priv started_ns: u64
 }
@@ -314,31 +329,48 @@ pub fn start_command(spec: CommandSpec) -> RunningCommand needs { std.sys.Proces
         }
     }
     let program = locate(spec.program, search_path(spec), spec.cwd)?
-    let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let base = temp_dir()
     let scratch = unique_staging_path(base, "vein-run")
     try {
-        std.sys.Fs.create_dir_mode(scratch, SCRATCH_DIR_MODE)?
+        if is_windows() {
+            std.sys.Fs.make_dir_all(scratch)?
+        } else {
+            std.sys.Fs.create_dir_mode(scratch, SCRATCH_DIR_MODE)?
+        }
     } catch {
         e => fail io_failure(e),
     }
     errdefer remove_scratch(scratch)
     let started_ns = std.sys.Clock.now()
-    let pid = start_child(spec, program, stdout_path(scratch), stderr_path(scratch))?
-    RunningCommand { pid, scratch: scratch.clone(), started_ns }
+    let StartedChild { pid, handle } = start_child(spec, program, stdout_path(scratch), stderr_path(scratch))?
+    RunningCommand { pid, handle, scratch: scratch.clone(), started_ns }
 }
 
 pub fn RunningCommand.finish(move cmd: RunningCommand) -> ProcessOutput needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
-    let RunningCommand { pid, scratch, started_ns } = move cmd
+    let RunningCommand { pid, handle, scratch, started_ns } = move cmd
     defer remove_scratch(scratch)
-    let (status, usage) = try {
-        std.perf.wait4_rusage(pid.to_i32())?
-    } catch {
-        std.os.Errno { code } => {
-            if code != std.os.ECHILD {
-                kill_and_reap(pid)
+    let (status, peak_rss) = match move handle {
+        .Some(child) => {
+            let status = try {
+                std.sys.IoChild.wait(move child)?
+            } catch {
+                e => fail io_failure(e),
             }
-            fail ProcessError.Io { detail: "wait4 failed with errno $code" }
-        },
+            (status, Option<u64>.None)
+        }
+        .None => {
+            let (status, usage) = try {
+                std.perf.wait4_rusage(pid.to_i32())?
+            } catch {
+                std.os.Errno { code } => {
+                    if code != std.os.ECHILD {
+                        kill_and_reap(pid)
+                    }
+                    fail ProcessError.Io { detail: "wait4 failed with errno $code" }
+                },
+            }
+            (status, usage.peak_rss_bytes)
+        }
     }
     let duration_ms = (std.sys.Clock.now() - started_ns) / NS_PER_MS
     let exit_code = exit_code_of(status)?
@@ -348,7 +380,7 @@ pub fn RunningCommand.finish(move cmd: RunningCommand) -> ProcessOutput needs { 
             stdout: std.sys.Fs.read(stdout_path(scratch))?,
             stderr: std.sys.Fs.read(stderr_path(scratch))?,
             duration_ms,
-            max_rss_bytes: usage.peak_rss_bytes,
+            max_rss_bytes: peak_rss,
         }
     } catch {
         e => fail io_failure(e),
@@ -356,8 +388,11 @@ pub fn RunningCommand.finish(move cmd: RunningCommand) -> ProcessOutput needs { 
 }
 
 pub fn RunningCommand.discard(move cmd: RunningCommand) needs { std.sys.Process, std.sys.Fs } {
-    let RunningCommand { pid, scratch, started_ns: _ } = move cmd
-    kill_and_reap(pid)
+    let RunningCommand { pid, handle, scratch, started_ns: _ } = move cmd
+    match move handle {
+        .Some(child) => std.sys.IoChild.abort(move child),
+        .None => kill_and_reap(pid),
+    }
     remove_scratch(scratch)
 }
 

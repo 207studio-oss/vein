@@ -3,6 +3,31 @@ namespace vein_sys
 test "vein_sys platform builds target triples" {
     assert target_triple_for(.MacOs, .Aarch64) == "aarch64-apple-darwin"
     assert target_triple_for(.Linux, .X86_64) == "x86_64-unknown-linux-gnu"
+    assert target_triple_for(.Windows, .X86_64) == "x86_64-pc-windows-msvc"
+}
+
+test "vein_sys platform handles Windows absolute paths, separators and executable suffixes" {
+    assert is_windows_drive_abs("C:\\blood\\bin\\blood.exe")
+    assert is_windows_drive_abs("d:/work/vein")
+    assert !is_windows_drive_abs("C:relative")
+    assert is_abs_path("/usr/bin/blood")
+    assert is_abs_path("C:\\Program Files\\blood\\blood.exe")
+    assert is_abs_path("\\\\server\\share\\vein")
+    assert !is_abs_path("crates/vein-sys")
+    assert leaf_segment("/usr/local/bin/vein-blood-driver") == "vein-blood-driver"
+    assert leaf_segment("C:\\Users\\dev\\.local\\bin\\vein-blood-driver.exe") == "vein-blood-driver.exe"
+    assert leaf_segment("blood") == "blood"
+    assert exe_candidates_for("blood", false) == ["blood"]
+    assert exe_candidates_for("blood", true) == ["blood.exe", "blood"]
+    assert exe_candidates_for("blood.EXE", true) == ["blood.EXE"]
+    assert parent_dir("C:\\Users\\dev\\bin\\blood.exe") == .Some("C:\\Users\\dev\\bin")
+    assert parent_dir("C:\\blood.exe") == .Some("C:\\")
+    assert parent_dir("C:\\") == .None
+    assert parent_dir("/usr/bin/blood") == .Some("/usr/bin")
+    assert parent_dir("/blood") == .Some("/")
+    assert parent_dir("/") == .None
+    assert parent_dir("blood") == .None
+    assert slash_path("C:\\a\\b\\c") == "C:/a/b/c"
 }
 
 priv fn check_uname() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError, std.Malformed } {
