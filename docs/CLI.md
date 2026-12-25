@@ -271,7 +271,7 @@ Builds `vein-blood-driver` for the Blood version on your `PATH`:
 
 1. Reads the stock compiler's version and shallow-clones that tag (`v0.0.19`) of Blood.
 2. Applies `patches/vein-driver.patch` with `git apply --3way`.
-3. Builds `blood.drive.main` with the stock compiler, then has the new driver seal its standard library with `build --std-store`.
+3. Builds `blood.drive.main` with the stock compiler. With PGO on, that is an instrumented build, `check .` over the compiler as training, and a rebuild with ThinLTO and the profile. It then has the new driver seal its standard library with `build --std-store`. Without `llvm-profdata` it builds a plain release driver, which compiles slower than stock `blood`.
 4. Installs `vein-blood-driver` and `std-store/` into the install directory, replacing the previous ones.
 
 | Variable | Default |
@@ -281,5 +281,6 @@ Builds `vein-blood-driver` for the Blood version on your `PATH`:
 | `VEIN_BLOOD_TAG` | `v` + the version from `$VEIN_STOCK_BLOOD --version` |
 | `VEIN_BLOOD_REPO` | `https://github.com/anomalyco/blood` |
 | `VEIN_DRIVER_PATCH` | `patches/vein-driver.patch` |
+| `VEIN_DRIVER_PGO` | `1` on macOS, `0` elsewhere (untested on Linux); `0` skips ThinLTO and PGO |
 
 Install the driver beside `vein` or in `~/.local/bin` so VEIN finds it, and keep `std-store/` next to it.
