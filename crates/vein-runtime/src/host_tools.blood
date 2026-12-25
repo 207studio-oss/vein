@@ -229,7 +229,9 @@ priv fn host_tools(host: ToolHost, compiler_dir: str) -> Vec<HostTool> needs { s
     } else {
         add_unix_tools(mut tools, host, mut compilers)
     }
-    add_libllvm(mut tools, host, compiler_dir, compilers)
+    if host.os is .MacOs || !path_exists(host.developer) {
+        add_libllvm(mut tools, host, compiler_dir, compilers)
+    }
     tools
 }
 
