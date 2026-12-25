@@ -2,6 +2,13 @@
 
 All notable changes to VEIN are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- **On macOS, `vein-blood-driver` compiles about as fast as stock `blood`.** `scripts/sync-driver.sh` built the driver without the ThinLTO and PGO that Blood's macOS release uses, so on an Apple M4 it retired about 35% more instructions on a one-line-edit rebuild. The script now does an instrumented, a training and an optimised pass on macOS (`VEIN_DRIVER_PGO=0` opts out). Linux keeps the plain build unless `VEIN_DRIVER_PGO=1` is set.
+- **On macOS, replacing the `clang` or `ld` on `PATH` no longer replays an old result.** Blood runs `clang` from `PATH`, but with Xcode or the Command Line Tools present VEIN only hashed the tools inside them, so a changed Homebrew, Nix or ccache `clang` could still hit. Both `PATH` tools are now part of the toolchain identity. Existing macOS entries miss once after upgrading if these tools were not already covered.
+
 ## v0.1.0 - 2026-12-24
 
 First public release. `vein --version` reports `0.1.0`.

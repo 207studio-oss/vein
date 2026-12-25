@@ -123,7 +123,7 @@ VEIN_INSTALL_DIR="$HOME/.local/bin" ./scripts/sync-driver.sh
 install -m 0755 vein "$HOME/.local/bin/vein"
 ```
 
-The script clones the Blood tag that matches your `blood --version`, applies `patches/vein-driver.patch`, builds the driver with your stock compiler and seals its standard library into `std-store/` beside it. It compiles the whole Blood compiler: on a 4-vCPU Linux VM it took 5.5 minutes and more than 8 GB of RAM. VEIN looks for `vein-blood-driver` beside the `vein` executable, then in `~/.local/bin`, then falls back to `blood` on `PATH` (set `VEIN_BLOOD_BIN` to choose explicitly).
+The script clones the Blood tag that matches your `blood --version`, applies `patches/vein-driver.patch`, builds the driver with your stock compiler and seals its standard library into `std-store/` beside it. It compiles the whole Blood compiler. On macOS it does so twice, for ThinLTO and PGO: on an Apple M4 Mac mini under other load that took 9 minutes with a peak resident size of 5.8 GiB. Elsewhere, or with `VEIN_DRIVER_PGO=0`, it builds once (5.5 minutes and more than 8 GB of RAM on a 4-vCPU Linux VM) and the driver compiles slower than stock `blood`; `VEIN_DRIVER_PGO=1` opts in on Linux, where it has not been tested. VEIN looks for `vein-blood-driver` beside the `vein` executable, then in `~/.local/bin`, then falls back to `blood` on `PATH` (set `VEIN_BLOOD_BIN` to choose explicitly).
 
 ### 3. Check the setup
 
