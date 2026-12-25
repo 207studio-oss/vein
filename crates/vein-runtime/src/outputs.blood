@@ -2,13 +2,11 @@ namespace vein_runtime
 
 priv const LOCK_BASE: str = "/tmp"
 priv const ROOT_LOCK_BASE: str = "/var/run"
-priv const PRIVATE_DIR_MODE: u32 = 448
-priv const MODE_SHARED_WRITE: u16 = 18
-priv const LONGEST_LOCK_NAP_MS: u64 = 25
 
 priv linear struct OutputLock {
-    priv fd: std.os.Fd
+    priv lock: vein_sys.FileLock
     priv path: str
+    priv file: Option<std.sys.FileId>
 }
 
 pub linear struct OutputLocks {
@@ -56,11 +54,9 @@ priv fn output_keys(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
     keys
 }
 
-priv fn private_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    let _: Result<(), std.sys.IoError> = try std.sys.Fs.create_dir_mode(path, PRIVATE_DIR_MODE)
+priv fn private_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
     try {
-        let found = std.sys.Fs.stat(path)?
-        if found.kind != .Dir || found.mode & MODE_SHARED_WRITE != 0 { return false }
+        vein_sys.ensure_private_dir(path)?
         std.sys.Fs.set_times_nofollow(path, .Omit, .At(std.sys.Clock.wall()))?
         true
     } catch {
@@ -68,14 +64,14 @@ priv fn private_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
     }
 }
 
-priv fn output_lock_dir_in(base: str, owner: u32) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+priv fn output_lock_dir_in(base: str, owner: u32) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
     let root = "$base/vein-$owner"
     if !private_dir(root) { return .None }
     let dir = "$root/outputs"
     if private_dir(dir) { .Some(dir.clone()) } else { .None }
 }
 
-priv fn output_lock_dir() -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+priv fn output_lock_dir() -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc } {
     if vein_sys.is_windows() {
         let base = vein_sys.temp_dir()
         let root = std.path.join(base, "vein-locks")
@@ -107,54 +103,37 @@ priv fn output_lock_path(dir: str, key: str) -> str {
     "$dir/${digest_of_text(key).to_hex()}"
 }
 
-priv fn still_named(fd: std.os.Fd, path: str) -> bool needs { std.sys.Fs } {
+priv fn named_file(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
     try {
-        let opened = std.sys.Fs.stat_fd(fd)?.file_id()
-        opened.is_some() && opened == std.sys.Fs.stat(path)?.file_id()
+        std.sys.Fs.stat(path)?.file_id()
     } catch {
-        std.sys.IoError { .. } => false,
+        std.sys.IoError { .. } => .None,
     }
 }
 
-priv fn claim_output(path: str, after_open: () -> ()) -> Option<std.os.Fd> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(path, .ReadWriteCreate)?
-    after_open()
-    let locked = try {
-        std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
-        true
-    } catch {
-        std.sys.IoError { kind, path: at } => {
-            if !(kind is .WouldBlock) {
-                std.sys.close_quiet(move fd)
-                fail std.sys.io(kind, at)
+priv fn claim_output(path: str, timeout_ms: u64, mut waited: bool) -> Option<OutputLock> needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let made = std.sys.Fs.open(path, .ReadWriteCreate)?
+        std.sys.close_quiet(move made)
+        let file = named_file(path)
+        let lock = match move vein_sys.FileLock.try_acquire(path)? {
+            .Some(held) => held,
+            .None => {
+                waited = true
+                vein_sys.FileLock.acquire(path, timeout_ms)?
             }
-            false
         }
-    }
-    if locked && still_named(fd, path) {
-        let _: Result<(), std.sys.IoError> = try vein_sys.touch(path)
-        return .Some(fd)
-    }
-    std.sys.close_quiet(move fd)
-    .None
-}
-
-priv fn take_output_lock(path: str, timeout_ms: u64, after_open: () -> ()) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let started = std.sys.Clock.now()
-    loop (nap: u64 = 1) {
-        match claim_output(path, after_open)? {
-            .Some(fd) => return .Some(fd),
-            .None => {}
-        }
-        if (std.sys.Clock.now() - started) / 1_000_000 >= timeout_ms { return .None }
-        std.sys.Clock.sleep(std.time.millis(nap.to_i64()))
-        continue(if nap >= LONGEST_LOCK_NAP_MS { nap } else { nap * 2 })
+        touch_quiet(path)
+        Option.Some(OutputLock { lock, path: path.clone(), file })
+    } catch {
+        std.sys.IoError { .. } => Option<OutputLock>.None,
+        vein_sys.LockError.Timeout { .. } | vein_sys.LockError.Io { .. } => Option<OutputLock>.None,
     }
 }
 
 priv fn close_output_lock(move lock: OutputLock) needs { std.sys.Fs } {
-    let OutputLock { fd, path: _ } = move lock
-    std.sys.close_quiet(move fd)
+    let OutputLock { lock: held, path: _, file: _ } = move lock
+    vein_sys.FileLock.release(move held)
 }
 
 priv fn drop_locks(move held: std.Vec<OutputLock>) needs { std.sys.Fs } {
@@ -174,12 +153,12 @@ pub fn OutputLocks.release(move locks: OutputLocks) needs { std.sys.Fs } {
 pub fn OutputLocks.covers(locks: OutputLocks, path: str) -> bool needs { std.sys.Fs } {
     let key = placed_key(path)
     for i in 0..locks.keys.len() {
-        if locks.keys[i] == key { return still_named(locks.held[i].fd, locks.held[i].path) }
+        if locks.keys[i] == key { return locks.held[i].file.is_some() && named_file(locks.held[i].path) == locks.held[i].file }
     }
     false
 }
 
-pub fn OutputLocks.ensure(mut locks: OutputLocks, paths: Vec<str>, timeout_ms: u64) -> LockState needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+pub fn OutputLocks.ensure(mut locks: OutputLocks, paths: Vec<str>, timeout_ms: u64) -> LockState needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc } {
     let wanted = output_keys(paths)
     let missing: Vec<str> = [k.clone() for k in wanted if !locks.keys.contains(k)]
     if missing.is_empty() { return .Ready }
@@ -192,23 +171,11 @@ pub fn OutputLocks.ensure(mut locks: OutputLocks, paths: Vec<str>, timeout_ms: u
     let waited = false
     let started = std.sys.Clock.now()
     for key in wanted {
-        let path = output_lock_path(dir, key)
-        let taken = try {
-            match take_output_lock(path, 0, { => () })? {
-                .Some(fd) => Option<std.os.Fd>.Some(fd),
-                .None => {
-                    waited = true
-                    let spent = (std.sys.Clock.now() - started) / 1_000_000
-                    let left: u64 = if spent >= timeout_ms { 0 } else { timeout_ms - spent }
-                    take_output_lock(path, left, { => () })?
-                }
-            }
-        } catch {
-            std.sys.IoError { .. } => Option<std.os.Fd>.None,
-        }
-        match move taken {
-            .Some(fd) => {
-                std.Vec.push_linear(mut locks.held, OutputLock { fd, path: path.clone() })
+        let spent = (std.sys.Clock.now() - started) / 1_000_000
+        let left: u64 = if spent >= timeout_ms { 0 } else { timeout_ms - spent }
+        match move claim_output(output_lock_path(dir, key), left, mut waited) {
+            .Some(lock) => {
+                std.Vec.push_linear(mut locks.held, lock)
                 locks.keys.push(key.clone())
             }
             .None => {
@@ -238,7 +205,7 @@ pub fn default_output_names(entry: str, emit: vein_core.EmitKind) -> Option<Vec<
         .Exe => ["$stem", "$stem.exe", "$stem.wasm"],
         .Dylib | .Cdylib => ["lib$stem.dylib", "lib$stem.so", "$stem.dll"],
         .Staticlib => ["lib$stem.a", "$stem.lib"],
-        .None | .Ir => [],
+        .None => [],
     }
     .Some(names)
 }

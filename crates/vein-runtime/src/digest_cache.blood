@@ -2,6 +2,8 @@ namespace vein_runtime
 
 const STAMP_MAGIC: str = "VEIN-STAMP-1"
 pub const DEFAULT_RACY_WINDOW_NS: i64 = 100_000_000
+priv const NANOS_PER_SEC: i64 = 1_000_000_000
+priv const COARSE_WINDOW_NS: i64 = 2_000_000_000
 
 pub struct DigestCache {
     priv dir: str
@@ -26,11 +28,11 @@ priv fn stamp_key(stamp: vein_sys.FileStamp) -> str {
     "${content_stamp_key(stamp)} ${stamp.ctime_secs} ${stamp.ctime_nanos}"
 }
 
-priv fn stamp_is_settled(stamp: vein_sys.FileStamp, now_ns: i64, window_ns: i64) -> bool {
-    let modified = stamp.mtime_secs * 1_000_000_000 + stamp.mtime_nanos.to_i64()
-    let changed = stamp.ctime_secs * 1_000_000_000 + stamp.ctime_nanos.to_i64()
-    let newest = if modified > changed { modified } else { changed }
-    now_ns - newest >= window_ns
+priv fn stamps_are_settled(modified_ns: i64, changed_ns: i64, now_ns: i64, window_ns: i64) -> bool {
+    let coarse = modified_ns % NANOS_PER_SEC == 0 && changed_ns % NANOS_PER_SEC == 0
+    let needed = if coarse && window_ns < COARSE_WINDOW_NS { COARSE_WINDOW_NS } else { window_ns }
+    let newest = if modified_ns > changed_ns { modified_ns } else { changed_ns }
+    now_ns - newest >= needed
 }
 
 priv fn record_body(key: str, digest: vein_core.Digest, path: str) -> str {
@@ -78,7 +80,7 @@ pub fn DigestCache.digest(cache: DigestCache, path: str) -> Option<vein_core.Dig
     let started_ns = std.sys.Clock.wall().ns
     let digest = hash_file(path)?
     let .Some(after) = vein_sys.file_stamp(path)? else { return .None }
-    if after == before && stamp_is_settled(before, started_ns, cache.window_ns) {
+    if after == before && stamps_are_settled(before.mtime_secs * NANOS_PER_SEC + before.mtime_nanos.to_i64(), before.ctime_secs * NANOS_PER_SEC + before.ctime_nanos.to_i64(), started_ns, cache.window_ns) {
         store_record(record, key, digest, path)
     }
     .Some(digest)

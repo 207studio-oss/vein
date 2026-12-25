@@ -9,7 +9,7 @@
 <br/>
 
 [![CI](https://github.com/207studio-oss/vein/actions/workflows/ci.yml/badge.svg)](https://github.com/207studio-oss/vein/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-v0.1.0-c62a2f.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.2.0-c62a2f.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Blood 0.0.22](https://img.shields.io/badge/Blood-0.0.22-informational.svg)](https://github.com/anomalyco/blood/releases/tag/v0.0.22)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-informational.svg)](#requirements)
@@ -24,7 +24,7 @@
   <a href="#honest-caveats">Caveats</a>
 </p>
 
-**VEIN v0.1.0: a worktree, multi-agent and Warp Remote CAS cache-hit accelerator for Blood.**<br/>
+**VEIN v0.2.0: a worktree, multi-agent and Warp Remote CAS build accelerator for Blood 0.0.22.**<br/>
 *One compile per machine, or per team. Verified replay in milliseconds in every worktree, agent and CI runner.*
 
 </div>

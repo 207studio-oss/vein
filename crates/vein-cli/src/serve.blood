@@ -8,9 +8,39 @@ pub struct ServeTokens {
     pub write: str
 }
 
-pub fn serve_tokens(flag: Option<str>) -> ServeTokens needs { std.sys.Env } {
-    let read: str = if flag is .Some(token) { token.clone() } else { std.sys.Env.var("VEIN_SERVE_TOKEN") ?? "" }
-    ServeTokens { read, write: std.sys.Env.var("VEIN_SERVE_WRITE_TOKEN") ?? "" }
+priv enum EnvToken {
+    Absent
+    Valid(str)
+    Invalid
+}
+
+pub struct UnreadableToken {
+    pub variable: str
+}
+
+priv fn env_token(name: str) -> EnvToken needs { std.sys.Env } {
+    if std.sys.Env.var_bytes(name) is .Some(raw) {
+        try {
+            EnvToken.Valid(std.text.from_utf8_slice(raw.view_of())?.clone())
+        } catch {
+            std.Malformed { .. } => .Invalid,
+        }
+    } else {
+        .Absent
+    }
+}
+
+priv fn token_from(name: str) -> str needs { std.sys.Env } fails { UnreadableToken } {
+    match env_token(name) {
+        .Absent => "",
+        .Valid(value) => value.clone(),
+        .Invalid => fail UnreadableToken { variable: name.clone() },
+    }
+}
+
+pub fn serve_tokens(flag: Option<str>) -> ServeTokens needs { std.sys.Env } fails { UnreadableToken } {
+    let read: str = if flag is .Some(token) { token.clone() } else { token_from("VEIN_SERVE_TOKEN")? }
+    ServeTokens { read, write: token_from("VEIN_SERVE_WRITE_TOKEN")? }
 }
 
 pub fn listening_line(dir: str, host: str, port: u16, authenticated: bool, separate_uploads: bool) -> str {
@@ -46,12 +76,20 @@ priv fn serve_job_for(bind: Bind, dir: str, tokens: ServeTokens) -> ServeJob {
     ServeJob { dir: dir.clone(), host: bind.host.clone(), port: bind.port, token: tokens.read.clone(), write_token: tokens.write.clone() }
 }
 
-priv fn listen_and_serve(job: ServeJob, ports: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { vein_runtime.ServerError, vein_runtime.StoreError } {
-    let store = vein_runtime.CasStore.open(job.dir)?
+priv fn listen_and_serve(job: ServeJob, ports: std.sync.Channel<u64>) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { vein_runtime.ServerError } {
+    let store = try {
+        vein_runtime.CasStore.open(job.dir)?
+    } catch {
+        e => {
+            complain(e.render())
+            return 1
+        }
+    }
     let server = vein_runtime.VeinServer.bind_with_write_token(store, job.host, job.port, job.token, job.write_token)?
     defer vein_runtime.VeinServer.close(move server)
     let _ = ports.try_send(server.port()?.to_u64())
     server.run()?
+    0
 }
 
 priv fn serve_job(jobs: std.sync.Channel<ServeJob>, ports: std.sync.Channel<u64>, exits: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
@@ -60,7 +98,6 @@ priv fn serve_job(jobs: std.sync.Channel<ServeJob>, ports: std.sync.Channel<u64>
         let job = jobs.recv()?
         write_only = !job.write_token.is_empty()
         listen_and_serve(job, ports)?
-        0
     } catch {
         vein_runtime.ServerError.Unauthenticated { address } => {
             complain(refusal_line(address, write_only))
@@ -76,18 +113,6 @@ priv fn serve_job(jobs: std.sync.Channel<ServeJob>, ports: std.sync.Channel<u64>
         }
         vein_runtime.ServerError.Serve { detail } => {
             complain("server failed: $detail")
-            1
-        }
-        vein_runtime.StoreError.Io { detail } => {
-            complain("store I/O: $detail")
-            1
-        }
-        vein_runtime.StoreError.Lock { detail } => {
-            complain("store lock: $detail")
-            1
-        }
-        vein_runtime.StoreError.Missing { .. } | vein_runtime.StoreError.Corrupt { .. } | vein_runtime.StoreError.BadRecord { .. } => {
-            complain("store is damaged; run vein verify")
             1
         }
         std.sync.ChannelClosed { .. } => 1,
@@ -127,8 +152,7 @@ priv fn supervise_server(watcher: std.sys.SignalWatcher, move job: ServeJob, sho
     }
 }
 
-priv fn serve_at(bind: Bind, dir: str, tokens: ServeTokens) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { vein_runtime.StoreError, std.sys.IoError } {
-    let shown = vein_runtime.CasStore.open(dir)?.root()
+priv fn serve_at(bind: Bind, shown: str, tokens: ServeTokens) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let watcher = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
     let job = serve_job_for(bind, shown, tokens)
     let code = supervise_server(watcher, move job, shown)
@@ -137,21 +161,17 @@ priv fn serve_at(bind: Bind, dir: str, tokens: ServeTokens) -> u8 needs { std.sy
 }
 
 pub fn run_serve(bind: Bind, dir: str, tokens: ServeTokens) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
-    try {
-        serve_at(bind, dir, tokens)?
+    let shown: str = try {
+        vein_runtime.CasStore.open(dir)?.root()
     } catch {
-        vein_runtime.StoreError.Io { detail } => {
-            complain("cannot serve: store I/O: $detail")
-            1
+        e => {
+            complain("cannot serve: ${e.render()}")
+            return 1
         }
-        vein_runtime.StoreError.Lock { detail } => {
-            complain("cannot serve: store lock: $detail")
-            1
-        }
-        vein_runtime.StoreError.Missing { .. } | vein_runtime.StoreError.Corrupt { .. } | vein_runtime.StoreError.BadRecord { .. } => {
-            complain("cannot serve: the store is damaged; run vein verify")
-            1
-        }
+    }
+    try {
+        serve_at(bind, shown, tokens)?
+    } catch {
         std.sys.IoError { kind, .. } => {
             complain("cannot serve: cannot watch for signals: ${std.sys.IoKind.message(kind)}")
             1

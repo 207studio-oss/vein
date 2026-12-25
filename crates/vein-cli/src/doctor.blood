@@ -1,23 +1,5 @@
 namespace vein_cli
 
-const HEALTH_TIMEOUT_MS: u64 = 5_000
-const HEALTH_MAX_BYTES: u64 = 4_096
-
-pub fn redact(text: str, secret: str) -> str {
-    if secret.is_empty() { text.clone() } else { text.replace(secret, "***") }
-}
-
-pub fn endpoint_of(url: str) -> str {
-    let mark: u64 = url.find("://") ?? url.len()
-    if mark == url.len() { return "(unrecognised URL)" }
-    let end = url.len()
-    for stop in ["?", "#"] {
-        let at: u64 = url.find(stop) ?? end
-        if at < end { end = at }
-    }
-    url[0..end].clone()
-}
-
 priv fn memory_line(snapshot: vein_sys.MemorySnapshot) -> str {
     let pressure: str = match snapshot.pressure {
         .Normal => "normal",
@@ -89,9 +71,7 @@ priv fn execution_into(compiler: vein_runtime.Compiler, root: str, mut report: R
     let spec = vein_runtime.ExecutionSpec.resolve(compiler)
     report.line(spec.describe())
     if spec.refusal() is .Some(why) { report.fail("daemon: UNUSABLE, $why") }
-    let wanted: str = std.sys.Env.var("VEIN_DAEMON") ?? ""
-    let known: Vec<str> = ["shared", "on", "1", "off", "0"]
-    if !wanted.is_empty() && !known.contains(wanted) {
+    if vein_runtime.DaemonRequest.from_env() is .Unknown(wanted) {
         report.line("warning: VEIN_DAEMON=$wanted is ignored; use shared, on, 1, off or 0")
     }
     bundle_into(spec, root, mut report)
@@ -143,62 +123,26 @@ priv fn store_into(root: str, mut report: Report) needs { std.sys.Fs, std.sys.Cl
     }
 }
 
-priv fn health_status(url: str, token: str) -> u16 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { vein_runtime.RemoteError } {
-    let base: str = if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() }
-    let request = http.ClientRequest.new(.Get, "$base/v1/health")
-        .with_timeout(http.ClientTimeout { connect_ms: HEALTH_TIMEOUT_MS, headers_ms: HEALTH_TIMEOUT_MS, total_ms: HEALTH_TIMEOUT_MS, idle_ms: HEALTH_TIMEOUT_MS })
-        .with_max_response_bytes(HEALTH_MAX_BYTES)
-    if !token.is_empty() {
-        request = try {
-            request.with_bearer(token)?
-        } catch {
-            _ => fail vein_runtime.RemoteError.BadToken,
-        }
-    }
-    let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    provide { http.DnsLookup, http.ClientFetch(config) } {
-        try {
-            http.Client.execute(request)?.status
-        } catch {
-            e => fail vein_runtime.RemoteError.Unavailable { detail: "$e" },
-        }
-    }
-}
-
-priv fn remote_state(url: str, token: str) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
-    if url.starts_with("file://") {
-        let dir: str = url[7..url.len()].clone()
-        let present = try {
-            std.sys.Fs.list(dir)?
-            true
-        } catch {
-            std.sys.IoError { .. } => false,
-        }
-        return if present { "healthy (directory)" } else { "warning: directory is not readable" }
-    }
+priv fn remote_state(config: vein_runtime.RemoteConfig) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     try {
-        let status = health_status(url, token)?
-        if status == 200 { "healthy" } else { "warning: health check answered $status" }
+        config.health()?.render()
     } catch {
-        e => "warning: unreachable, ${e.render()}",
+        vein_runtime.RemoteError.Unavailable { .. } => "warning: unreachable",
+        e => "warning: ${e.render()}",
     }
 }
 
 priv fn remote_into(mut report: Report) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
-    let url: str = std.sys.Env.var("VEIN_REMOTE_URL") ?? ""
-    let token: str = std.sys.Env.var("VEIN_REMOTE_TOKEN") ?? ""
     try {
         match vein_runtime.RemoteConfig.from_env()? {
             .None => report.line("remote: not configured"),
             .Some(config) => {
-                let access: str = if config.write { "read-write" } else { "read-only" }
-                let auth: str = if token.is_empty() { "no token" } else { "token set" }
-                report.line(redact("remote: ${endpoint_of(url)} ($access, $auth)", token))
-                report.line(redact("remote health: ${remote_state(url, token)}", token))
+                report.line("remote: ${config.describe()}")
+                report.line("remote health: ${remote_state(config)}")
             }
         }
     } catch {
-        e => report.line(redact("remote: warning: ${e.render()}", token)),
+        e => report.line("remote: warning: ${e.render()}"),
     }
 }
 

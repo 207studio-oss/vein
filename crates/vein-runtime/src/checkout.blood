@@ -10,7 +10,6 @@ pub struct Declined {
 }
 
 priv const ANCESTOR_FILES: str = "blood-lint.json workspace.blood package.blood package.lock"
-priv const UNBOUNDED_LINK_FIELDS: str = "c_sources: include_dirs: lib_dirs: ld_flags: c_flags: libs: frameworks:"
 
 priv fn has_file(dir: str, name: str) -> bool needs { std.sys.Fs } {
     path_exists(std.path.join(dir, name))
@@ -66,72 +65,6 @@ priv fn ancestor_inputs(mut index: DigestIndex, root: str, mut into: Vec<vein_co
     }
 }
 
-pub struct Inputs {
-    pub reads: Vec<vein_core.Read>
-    pub sources: Vec<vein_core.SourceFile>
-}
-
-priv fn gather(cache: DigestCache, dir: str, prefix: str, excluded: Exclusions, mut found: Inputs) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
-    let listing = std.sys.Fs.list_lossless(dir)?
-    if !listing.invalid.is_empty() { fail PathError { path: dir.clone() } }
-    for entry in listing.entries {
-        if excluded.names.contains(entry.name) { continue }
-        let path = std.path.join(dir, entry.name)
-        if excluded.paths.contains(path) { continue }
-        let rel: str = if prefix.is_empty() { entry.name.clone() } else { "$prefix/${entry.name}" }
-        if entry.kind is .Dir {
-            gather(cache, path, rel, excluded, mut found)?
-        } else if is_source_name(entry.name) {
-            let .Some(digest) = cache.digest(path)? else { fail PathError { path: path.clone() } }
-            let at = try {
-                vein_core.RPath.new(.Ws, rel)?
-            } catch {
-                _ => fail PathError { path: path.clone() },
-            }
-            found.reads.push(.File { path: at.clone(), digest })
-            found.sources.push(vein_core.SourceFile { path: at, digest })
-        }
-    }
-}
-
-pub fn trace_inputs(cache: DigestCache, root: str, excluded: Exclusions) -> Inputs needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
-    let reads: Vec<vein_core.Read> = []
-    let sources: Vec<vein_core.SourceFile> = []
-    let found = Inputs { reads, sources }
-    gather(cache, root, "", excluded, mut found)?
-    found.reads.sort()
-    found.sources.sort()
-    let whole = try {
-        vein_core.RPath.new(.Ws, "")?
-    } catch {
-        _ => fail PathError { path: root.clone() },
-    }
-    found.reads.push(.Tree { path: whole, digest: tree_digest_of(cache, root, excluded)? })
-    found
-}
-
-priv fn collect_manifests(dir: str, excluded: Exclusions, mut found: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, PathError } {
-    let listing = std.sys.Fs.list_lossless(dir)?
-    if !listing.invalid.is_empty() { fail PathError { path: dir.clone() } }
-    for entry in listing.entries {
-        if excluded.names.contains(entry.name) { continue }
-        let path = std.path.join(dir, entry.name)
-        if excluded.paths.contains(path) { continue }
-        if entry.kind is .Dir {
-            collect_manifests(path, excluded, mut found)?
-        } else if entry.name == "package.blood" || entry.name == "workspace.blood" {
-            found.push(path.clone())
-        }
-    }
-}
-
-pub fn find_manifests(root: str, excluded: Exclusions) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, PathError } {
-    let found: Vec<str> = []
-    collect_manifests(root, excluded, mut found)?
-    found.sort()
-    found
-}
-
 priv fn refuse_outside_operands(root: str, here: str, args: [str]) needs { std.sys.Fs } fails { Declined } {
     for arg in args {
         if arg.starts_with("-") { continue }
@@ -145,20 +78,6 @@ priv fn refuse_outside_operands(root: str, here: str, args: [str]) needs { std.s
         if below(root, real).is_none() { fail Declined { why: "operand is outside the workspace: $arg" } }
         if real != root && has_file(real, "workspace.blood") { fail Declined { why: "operand is another workspace: $arg" } }
     }
-}
-
-priv fn quoted_strings(line: str) -> Vec<str> {
-    let parts = line.split("\"")
-    let found: Vec<str> = []
-    for i in 0..parts.len() {
-        if i % 2 == 1 { found.push(parts[i].clone()) }
-    }
-    found
-}
-
-priv fn leaves_root(root: str, manifest: str, value: str) -> bool {
-    let joined: str = if vein_sys.is_abs_path(value) { value.clone() } else { std.path.join(parent_of(manifest), value) }
-    below(root, vein_sys.normalize_path(joined)).is_none()
 }
 
 @derive(Copy, Eq, Show)
@@ -213,173 +132,43 @@ priv fn invocation_link_os(invocation: Invocation) -> Option<LinkOs> needs { std
     link_os_for(invocation.target, native_override(), std.os.target())
 }
 
-priv fn is_word_byte(b: u8) -> bool {
-    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
-}
-
-priv fn word_end(text: str, from: u64) -> u64 {
-    let at = from
-    while at < text.len() && is_word_byte(text.byte(at)) { at += 1 }
-    at
-}
-
-priv fn after_space(text: str, from: u64) -> u64 {
-    let at = from
-    while at < text.len() && (text.byte(at) == ' ' || text.byte(at) == '\t' || text.byte(at) == '\r' || text.byte(at) == '\n') { at += 1 }
-    at
-}
-
-priv fn link_brace(text: str, from: u64) -> Option<u64> {
-    let colon = after_space(text, from)
-    if colon >= text.len() || text.byte(colon) != ':' { return .None }
-    let head = after_space(text, colon + 1)
-    let head_end = word_end(text, head)
-    if text[head..head_end] != "Link" { return .None }
-    let brace = after_space(text, head_end)
-    if brace < text.len() && text.byte(brace) == '{' { .Some(brace) } else { .None }
-}
-
-priv fn string_end(text: str, quote: u64) -> Option<u64> {
-    let n = text.len()
-    if quote > 0 && (text.byte(quote - 1) == 'r' || text.byte(quote - 1) == '#') { return .None }
-    if quote + 2 < n && text.byte(quote + 1) == '"' && text.byte(quote + 2) == '"' { return .None }
-    let at = quote + 1
-    while at < n {
-        let b = text.byte(at)
-        if b == '"' { return .Some(at + 1) }
-        if b == '$' && at + 1 < n && text.byte(at + 1) == '{' { return .None }
-        at += if b == '\\' { 2 } else { 1 }
+priv fn refuse_manifests(root: str, manifests: Vec<ManifestFile>, compiler: Compiler, cache: DigestCache, active: Option<LinkOs>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Declined } {
+    let chosen: str = std.sys.Env.var("BLOOD_TOOLCHAIN") ?? ""
+    let ignored = !chosen.is_empty()
+    let named = ignored && chosen != "local"
+    let version: Option<str> = if named || (!ignored && pins_any(manifests)) { compiler.version(cache) } else { .None }
+    if named && !pin_matches(chosen, version) {
+        fail Declined { why: "BLOOD_TOOLCHAIN names another version" }
     }
-    .None
-}
-
-priv fn line_end(text: str, from: u64) -> u64 {
-    let at = from
-    while at < text.len() && text.byte(at) != '\n' { at += 1 }
-    at
-}
-
-priv fn blanked(text: str, cuts: Vec<(u64, u64)>) -> str {
-    let out = ""
-    let kept: u64 = 0
-    for (start, end) in cuts {
-        out.push(text[kept..start])
-        for i in start..end {
-            out.push(if text.byte(i) == '\n' { "\n" } else { " " })
-        }
-        kept = end
-    }
-    out.push(text[kept..text.len()])
-    out
-}
-
-pub fn active_link_text(text: str, active: Option<LinkOs>) -> str {
-    let .Some(os) = active else { return text.clone() }
-    let cuts: Vec<(u64, u64)> = []
-    let depth: u64 = 0
-    let skipping: Option<(u64, u64)> = .None
-    let at: u64 = 0
-    while at < text.len() {
-        let b = text.byte(at)
-        if b == '/' && at + 1 < text.len() && text.byte(at + 1) == '/' {
-            at = line_end(text, at)
-        } else if b == '"' {
-            let .Some(end) = string_end(text, at) else { return text.clone() }
-            at = end
-        } else if b == '\'' {
-            return text.clone()
-        } else if b == '{' {
-            depth += 1
-            at += 1
-        } else if b == '}' {
-            if depth == 0 { return text.clone() }
-            depth -= 1
-            if skipping is .Some((start, outer)) && outer == depth {
-                cuts.push((start, at + 1))
-                skipping = .None
-            }
-            at += 1
-        } else if is_word_byte(b) {
-            let end = word_end(text, at)
-            let key = text[at..end]
-            let foreign = skipping.is_none() && key != os.key() && (key == "linux" || key == "macos" || key == "windows")
-            if foreign && link_brace(text, end) is .Some(brace) {
-                skipping = .Some((at, depth))
-                depth += 1
-                at = brace + 1
-            } else {
-                at = end
-            }
-        } else {
-            at += 1
-        }
-    }
-    if skipping.is_some() || depth != 0 { return text.clone() }
-    blanked(text, cuts)
-}
-
-pub fn manifest_objection(root: str, manifest: str, text: str, compiler_version: Option<str>, pin_ignored: bool, active: Option<LinkOs>) -> Option<str> {
-    for raw in active_link_text(text, active).split("\n") {
-        let line = raw.trim()
-        for field in UNBOUNDED_LINK_FIELDS.split(" ") {
-            if line.contains(field) { return .Some("native link inputs are not traced ($field)") }
-        }
-        if line.starts_with("toolchain:") && !pin_ignored {
-            let pins = quoted_strings(line)
-            if pins.len() != 1 { return .Some("manifest pins another toolchain") }
-            if !pin_matches(pins[0], compiler_version) {
-                let found: str = compiler_version ?? "unknown"
-                return .Some("manifest pins another toolchain (${pins[0]}, the compiler reports $found)")
-            }
-        }
-        for value in quoted_strings(line) {
-            if (value.contains("..") || vein_sys.is_abs_path(value)) && leaves_root(root, manifest, value) {
-                return .Some("manifest refers outside the workspace: $value")
-            }
-        }
-    }
-    .None
-}
-
-priv fn pins_toolchain(manifests: Vec<ManifestFile>) -> bool {
     for manifest in manifests {
-        for raw in manifest.text.split("\n") {
-            if raw.trim().starts_with("toolchain:") { return true }
+        match manifest.facts {
+            .Ok(facts) => {
+                if facts.objection(root, manifest.path, version, ignored, active) is .Some(why) {
+                    fail Declined { why: why.clone() }
+                }
+            }
+            .Err(fault) => fail Declined { why: "$fault: ${manifest.path}" },
+        }
+    }
+}
+
+priv fn pins_any(manifests: Vec<ManifestFile>) -> bool {
+    for manifest in manifests {
+        match manifest.facts {
+            .Ok(facts) => { if facts.toolchain.is_some() { return true } }
+            .Err(_) => {}
         }
     }
     false
 }
 
-priv fn refuse_manifests(root: str, manifests: Vec<ManifestFile>, compiler: Compiler, cache: DigestCache, active: Option<LinkOs>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Declined } {
-    let chosen: str = std.sys.Env.var("BLOOD_TOOLCHAIN") ?? ""
-    let ignored = !chosen.is_empty()
-    let named = ignored && chosen != "local"
-    let version: Option<str> = if named || (!ignored && pins_toolchain(manifests)) { compiler.version(cache) } else { .None }
-    if named && !pin_matches(chosen, version) {
-        fail Declined { why: "BLOOD_TOOLCHAIN names another version" }
-    }
-    for manifest in manifests {
-        if !manifest.fault.is_empty() { fail Declined { why: "${manifest.fault}: ${manifest.path}" } }
-        if manifest_objection(root, manifest.path, manifest.text, version, ignored, active) is .Some(why) {
-            fail Declined { why: why.clone() }
-        }
-    }
-}
-
-priv fn manifest_field(text: str, field: str) -> Option<str> {
-    for raw in text.split("\n") {
-        let line = raw.trim()
-        if line.starts_with(field) && quoted_strings(line).len() == 1 {
-            return .Some(quoted_strings(line)[0].clone())
-        }
-    }
-    .None
-}
-
 priv fn package_family(manifests: Vec<ManifestFile>) -> str {
     let names: Vec<str> = []
     for manifest in manifests {
-        if manifest_field(manifest.text, "name:") is .Some(name) { names.push(name.clone()) }
+        match manifest.facts {
+            .Ok(facts) => { if facts.name is .Some(name) { names.push(name.clone()) } }
+            .Err(_) => {}
+        }
     }
     names.sort()
     std.text.join(names, ",")
@@ -389,7 +178,12 @@ priv fn declared_entry(manifests: Vec<ManifestFile>, root: str, here: str) -> Op
     loop (dir: str = here.clone()) {
         let wanted = std.path.join(dir, "package.blood")
         for manifest in manifests {
-            if manifest.path == wanted { return manifest_field(manifest.text, "entry:") }
+            if manifest.path == wanted {
+                return match manifest.facts {
+                    .Ok(facts) => facts.entry.clone(),
+                    .Err(_) => .None,
+                }
+            }
         }
         let up = parent_of(dir)
         if dir == root || up == dir || up == "." { return .None }

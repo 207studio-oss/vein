@@ -81,15 +81,6 @@ priv enum Route {
     Unknown
 }
 
-priv fn canonical_digest(name: str) -> Option<vein_core.Digest> {
-    try {
-        let digest = vein_core.Digest.from_hex(name)?
-        if digest.to_hex() == name { .Some(digest) } else { .None }
-    } catch {
-        vein_core.DigestError.InvalidLength(_) | vein_core.DigestError.InvalidHexByte(_) => .None,
-    }
-}
-
 priv fn route_of(path: str) -> Route {
     if path == "/v1/health" { return .Health }
     for kind in [RemoteKind.Blob, RemoteKind.Generation, RemoteKind.Probe] {

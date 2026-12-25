@@ -1,16 +1,12 @@
 namespace vein_core
 
 @derive(Copy, Eq, Ord, Hash, Show)
-pub enum Root { Ws, Store, BloodHome, Toolchain, Sdk, Tmp }
+pub enum Root { Ws, Store }
 
 pub fn Root.tag(r: Root) -> u8 {
     match r {
         .Ws => 0,
         .Store => 1,
-        .BloodHome => 2,
-        .Toolchain => 3,
-        .Sdk => 4,
-        .Tmp => 5,
     }
 }
 
@@ -18,10 +14,6 @@ pub fn Root.from_tag(tag: u8) -> Option<Root> {
     match tag {
         0 => .Some(.Ws),
         1 => .Some(.Store),
-        2 => .Some(.BloodHome),
-        3 => .Some(.Toolchain),
-        4 => .Some(.Sdk),
-        5 => .Some(.Tmp),
         _ => .None,
     }
 }
@@ -30,10 +22,6 @@ pub fn Root.name(r: Root) -> str {
     match r {
         .Ws => "Ws",
         .Store => "Store",
-        .BloodHome => "BloodHome",
-        .Toolchain => "Toolchain",
-        .Sdk => "Sdk",
-        .Tmp => "Tmp",
     }
 }
 

@@ -57,10 +57,8 @@ priv fn check_request(name: str, bytes: u64) -> vein_core.AdmissionRequest {
     vein_core.AdmissionRequest {
         unit: check_unit(name),
         family: name.clone(),
-        phase: .Back,
         predicted_bytes: bytes,
         cpu_slots: 1,
-        priority: false,
     }
 }
 
@@ -134,7 +132,7 @@ test "vein_runtime a lease disappears with the process that held it" {
         {
             let owner = check_holder("$stem.lock", std.path.join(t.path(), "ready"), "60", "")?
             defer check_reap(move owner)
-            let lease = vein_core.Lease { unit: check_unit("x"), family: "x", phase: .Link, bytes: 900, cpu_slots: 1 }
+            let lease = vein_core.Lease { unit: check_unit("x"), family: "x", bytes: 900, cpu_slots: 1 }
             vein_sys.atomic_write("$stem.lease", std.bytes.of_str(encode_lease(lease)).view_of())?
             let live = check_live(table)
             let blocked = check_admit(table, "next", 600, 100)
@@ -155,20 +153,22 @@ test "vein_runtime admission runs an oversized request alone and frees its lease
     }
 }
 
-test "vein_runtime rss history predicts from the last peaks and survives reload" {
+test "vein_runtime rss history is kept per unit, predicts from the last peaks and survives reload" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-rss")?
         defer std.test.TempDir.close_quiet(move t)
         let store = CasStore.open(std.path.join(t.path(), "home"))?
-        let key = vein_core.RssKey { unit: check_unit("u"), phase: .Back, warmth: .Cold }
-        assert RssStore.open(store).predict(key) == vein_core.Phase.Back.default_rss_bytes()
-        RssStore.open(store).record(key, 9000)?
+        let unit = check_unit("u")
+        assert RssStore.open(store).predict(unit) == 1_073_741_824
+        RssStore.open(store).record(unit, 9000)?
         for _ in 0..7 {
-            RssStore.open(store).record(key, 100)?
+            RssStore.open(store).record(unit, 100)?
         }
-        assert RssStore.open(store).predict(key) == 9000
-        RssStore.open(store).record(key, 100)?
-        assert RssStore.open(store).predict(key) == 100
+        assert path_exists(store.path("rss/${unit.digest.to_hex()}"))
+        assert RssStore.open(store).predict(unit) == 9000
+        RssStore.open(store).record(unit, 100)?
+        assert RssStore.open(store).predict(unit) == 100
+        assert RssStore.open(store).predict(check_unit("other")) == 1_073_741_824
     }
 }
 

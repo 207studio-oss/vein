@@ -1,10 +1,10 @@
 namespace vein_cli
 
-priv fn check_tokens(flag: Option<str>, read: str, write: str) -> ServeTokens needs { std.sys.Env } fails { std.Malformed } {
+priv fn check_tokens(flag: Option<str>, read: str, write: str) -> ServeTokens needs { std.sys.Env } fails { std.Malformed, UnreadableToken } {
     let patch = std.sys.EnvPatch.new()
         .set("VEIN_SERVE_TOKEN", read)?
         .set("VEIN_SERVE_WRITE_TOKEN", write)?
-    provide { std.sys.Env.Overlay(patch) } { serve_tokens(flag) }
+    provide { std.sys.Env.Overlay(patch) } { serve_tokens(flag)? }
 }
 
 priv fn check_exchange(method: http.Method, url: str, token: str, body: str) -> u16 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { vein_runtime.RemoteError } {
@@ -116,4 +116,40 @@ test "vein_cli serve banner says whether uploads need a separate token" {
     assert listening_line("/d", "127.0.0.1", 1, true, true).contains("uploads need the separate write token")
     assert listening_line("/d", "127.0.0.1", 1, false, true).contains("reads need no token; uploads need the separate write token")
     assert listening_line("/d", "127.0.0.1", 1, false, false).contains("(no authentication)")
+}
+
+priv fn check_unreadable(variable: str, args: [str]) -> (u8, str) needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } fails { std.Malformed } {
+    let patch = std.sys.EnvPatch.new()
+        .unset("VEIN_SERVE_TOKEN")
+        .unset("VEIN_SERVE_WRITE_TOKEN")
+        .set_bytes(std.bytes.of_str(variable).view_of(), [104, 117, 110, 116, 255])?
+    provide { std.sys.Env.Overlay(patch), std.sys.Stdio.Capture } {
+        let code = run(args)
+        (code, std.sys.Stdio.Capture.stderr_text()?)
+    }
+}
+
+test "vein_cli serve exits 2 before listening when a token variable is not UTF-8" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("vein-cli-serve-bytes")?
+        defer std.test.TempDir.close_quiet(move t)
+        let unusable = std.path.join(t.path(), "not-a-directory")
+        std.sys.write_text(unusable, "file")?
+        let args = ["serve", "--bind", "127.0.0.1:0", "--dir", unusable.clone()]
+        for variable in ["VEIN_SERVE_TOKEN", "VEIN_SERVE_WRITE_TOKEN"] {
+            let (code, said) = check_unreadable(variable, args)?
+            assert code == 2
+            assert said == "vein: $variable is not valid UTF-8\n"
+        }
+    }
+}
+
+test "vein_cli serve does not consult VEIN_SERVE_TOKEN when --token is given" {
+    provide { std.sys.Host } {
+        let patch = std.sys.EnvPatch.new()
+            .unset("VEIN_SERVE_WRITE_TOKEN")
+            .set_bytes(std.bytes.of_str("VEIN_SERVE_TOKEN").view_of(), [255])?
+        let tokens = provide { std.sys.Env.Overlay(patch) } { serve_tokens(.Some("flag"))? }
+        assert tokens.read == "flag" && tokens.write == ""
+    }
 }

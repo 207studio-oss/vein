@@ -1,19 +1,19 @@
 namespace vein_core
 
-pub const SCHEMA_VERSION: str = "vein-1"
+pub const SCHEMA_VERSION: str = "vein-2"
 
 @derive(Copy, Eq, Ord, Hash, Show)
-pub enum UnitKind { Build, Check, Test, Run, Lint }
+pub enum UnitKind { Build, Check, Test, Lint }
 
 pub fn UnitKind.tag(k: UnitKind) -> u8 {
-    match k { .Build => 0, .Check => 1, .Test => 2, .Run => 3, .Lint => 4 }
+    match k { .Build => 0, .Check => 1, .Test => 2, .Lint => 4 }
 }
 
 @derive(Copy, Eq, Ord, Hash, Show)
-pub enum EmitKind { Exe, Dylib, Cdylib, Staticlib, Ir, None }
+pub enum EmitKind { Exe, Dylib, Cdylib, Staticlib, None }
 
 pub fn EmitKind.tag(k: EmitKind) -> u8 {
-    match k { .Exe => 0, .Dylib => 1, .Cdylib => 2, .Staticlib => 3, .Ir => 4, .None => 5 }
+    match k { .Exe => 0, .Dylib => 1, .Cdylib => 2, .Staticlib => 3, .None => 5 }
 }
 
 @derive(Copy, Eq, Ord, Hash, Show)
@@ -79,8 +79,6 @@ pub fn ProbeSpec.id(s: ProbeSpec) -> ProbeId {
 @derive(Eq, Ord, Hash, Show)
 pub enum Read {
     File { path: RPath, digest: Digest },
-    Absent { path: RPath },
-    Env { name: str, value: Option<Digest> },
     Tree { path: RPath, digest: Digest },
     RootValue { root: Root, digest: Digest },
 }
@@ -91,15 +89,6 @@ pub fn Read.hash_into(r: Read, mut h: CanonicalHasher) {
             h.u8(0)
             path.hash_into(mut h)
             h.digest(digest)
-        }
-        .Absent { path } => {
-            h.u8(1)
-            path.hash_into(mut h)
-        }
-        .Env { name, value } => {
-            h.u8(2)
-            h.str(name)
-            h.opt_digest(value)
         }
         .Tree { path, digest } => {
             h.u8(3)
@@ -146,9 +135,6 @@ pub struct Generation {
     pub stdout: Digest,
     pub stderr: Digest,
     pub exit_code: i32,
-    pub peak_rss_bytes: u64,
-    pub duration_ms: u64,
-    pub created_unix: u64,
 }
 
 priv fn hash_body(g: Generation, mut h: CanonicalHasher) {
@@ -246,47 +232,3 @@ pub fn Session.id(s: Session) -> SessionId {
     hash_outputs(s.store_entries, mut h)
     SessionId { digest: h.finish() }
 }
-
-pub enum ViewError {
-    EmptyName,
-    DuplicatePath(RPath),
-}
-
-pub fn ViewError.render(e: ViewError) -> str {
-    match e {
-        .EmptyName => "view name is empty",
-        .DuplicatePath(p) => "view has two entries for ${p.render()}",
-    }
-}
-
-pub struct View {
-    priv name: str,
-    priv generations: Vec<Digest>,
-    priv entries: Vec<OutputArtifact>,
-}
-
-pub fn View.new(
-    name: str,
-    move generations: Vec<Digest>,
-    move entries: Vec<OutputArtifact>,
-) -> View fails { ViewError } {
-    if name.len() == 0 { fail ViewError.EmptyName }
-    entries.sort()
-    for i in 1..entries.len() {
-        if entries[i - 1].path == entries[i].path { fail ViewError.DuplicatePath(entries[i].path.clone()) }
-    }
-    generations.sort()
-    let unique: Vec<Digest> = []
-    for generation in generations {
-        if unique.len() == 0 || unique[unique.len() - 1] != generation {
-            unique.push(generation)
-        }
-    }
-    View { name: name.clone(), generations: unique, entries }
-}
-
-pub fn View.name(v: View) -> str { v.name.clone() }
-
-pub fn View.generations(v: View) -> [Digest] { v.generations.view_of() }
-
-pub fn View.entries(v: View) -> [OutputArtifact] { v.entries.view_of() }

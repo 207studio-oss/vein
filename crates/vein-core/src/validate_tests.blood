@@ -2,7 +2,6 @@ namespace vein_core
 
 struct World {
     files: Map<RPath, Digest>,
-    env: Map<str, Digest>,
     trees: Map<RPath, Digest>,
     roots: Map<Root, Digest>,
     blobs: Set<Digest>,
@@ -12,8 +11,6 @@ struct World {
 priv service FakeDisk {
     fn put_file(path: RPath, digest: Digest)
     fn drop_file(path: RPath)
-    fn put_env(name: str, digest: Digest)
-    fn drop_env(name: str)
     fn put_tree(path: RPath, digest: Digest)
     fn drop_tree(path: RPath)
     fn put_root(root: Root, digest: Digest)
@@ -21,7 +18,6 @@ priv service FakeDisk {
     fn put_blob(digest: Digest)
     fn drop_blob(digest: Digest)
     fn lookup_file(path: RPath) -> Option<Digest>
-    fn lookup_env(name: str) -> Option<Digest>
     fn lookup_tree(path: RPath) -> Option<Digest>
     fn lookup_root(root: Root) -> Option<Digest>
     fn lookup_blob(digest: Digest) -> bool
@@ -29,7 +25,7 @@ priv service FakeDisk {
 }
 
 priv fn empty_world() -> World {
-    World { files: Map.new(), env: Map.new(), trees: Map.new(), roots: Map.new(), blobs: Set.new(), queries: 0 }
+    World { files: Map.new(), trees: Map.new(), roots: Map.new(), blobs: Set.new(), queries: 0 }
 }
 
 priv layer FakeDisk.Memory: FakeDisk {
@@ -39,12 +35,6 @@ priv layer FakeDisk.Memory: FakeDisk {
     }
     fn drop_file(path: RPath) {
         std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { let _old = w.files.remove(path) })
-    }
-    fn put_env(name: str, digest: Digest) {
-        std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { w.env.insert(name.clone(), digest) })
-    }
-    fn drop_env(name: str) {
-        std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { let _old = w.env.remove(name.clone()) })
     }
     fn put_tree(path: RPath, digest: Digest) {
         std.sync.Shared.with_mutex<World, ()>(world, |mut w: World| { w.trees.insert(path.clone(), digest) })
@@ -67,9 +57,6 @@ priv layer FakeDisk.Memory: FakeDisk {
     fn lookup_file(path: RPath) -> Option<Digest> {
         std.sync.Shared.with_mutex<World, Option<Digest>>(world, |mut w: World| { w.queries += 1; w.files.lookup(path) })
     }
-    fn lookup_env(name: str) -> Option<Digest> {
-        std.sync.Shared.with_mutex<World, Option<Digest>>(world, |mut w: World| { w.queries += 1; w.env.lookup(name.clone()) })
-    }
     fn lookup_tree(path: RPath) -> Option<Digest> {
         std.sync.Shared.with_mutex<World, Option<Digest>>(world, |mut w: World| { w.queries += 1; w.trees.lookup(path) })
     }
@@ -86,8 +73,6 @@ priv layer FakeDisk.Memory: FakeDisk {
 
 priv layer DiskOracle: InputOracle needs { FakeDisk } {
     fn read_file(path: RPath) -> Option<Digest> { FakeDisk.lookup_file(path) }
-    fn exists(path: RPath) -> bool { FakeDisk.lookup_file(path).is_some() }
-    fn env_digest(name: str) -> Option<Digest> { FakeDisk.lookup_env(name) }
     fn tree_digest(path: RPath) -> Option<Digest> { FakeDisk.lookup_tree(path) }
     fn root_value_digest(root: Root) -> Option<Digest> { FakeDisk.lookup_root(root) }
     fn has_blob(digest: Digest) -> bool { FakeDisk.lookup_blob(digest) }
@@ -103,9 +88,6 @@ priv fn sample_generation() -> Generation fails { RPathError } {
         probe: ProbeId { digest: digest_of("probe") },
         reads: [
             Read.File { path: ws("src/lib.blood")?, digest: digest_of("lib-v1") },
-            Read.Absent { path: ws("src/extra.blood")? },
-            Read.Env { name: "FLAG", value: .Some(digest_of("on")) },
-            Read.Env { name: "UNSET", value: .None },
             Read.Tree { path: ws("assets")?, digest: digest_of("tree-v1") },
             Read.RootValue { root: .Ws, digest: digest_of("/home/a") },
         ],
@@ -113,15 +95,11 @@ priv fn sample_generation() -> Generation fails { RPathError } {
         stdout: digest_of("stdout"),
         stderr: digest_of("stderr"),
         exit_code: 0,
-        peak_rss_bytes: 10,
-        duration_ms: 20,
-        created_unix: 30,
     }
 }
 
 priv fn seed_world() needs { FakeDisk } fails { RPathError } {
     FakeDisk.put_file(ws("src/lib.blood")?, digest_of("lib-v1"))
-    FakeDisk.put_env("FLAG", digest_of("on"))
     FakeDisk.put_tree(ws("assets")?, digest_of("tree-v1"))
     FakeDisk.put_root(.Ws, digest_of("/home/a"))
     FakeDisk.put_blob(digest_of("bin"))
@@ -133,7 +111,7 @@ priv fn verdict() -> str needs { InputOracle } fails { RPathError } {
     let g = sample_generation()?
     try {
         let v = validate(move g)?
-        "valid ${v.into_inner().outputs.len()}"
+        "valid ${v.outputs.len()}"
     } catch {
         e => e.render()
     }
@@ -145,9 +123,8 @@ test "a matching world validates and yields the generation" {
         let g = sample_generation()?
         let expected = g.digest()
         let v = validate(move g)?
-        let inner = v.into_inner()
-        assert inner.digest() == expected
-        assert FakeDisk.queries() == 9
+        assert v.digest() == expected
+        assert FakeDisk.queries() == 6
     }
 }
 
@@ -159,27 +136,6 @@ test "a changed or unreadable file is a FileMismatch" {
         assert verdict()? == "file changed or unreadable: Ws:src/lib.blood"
         FakeDisk.drop_file(ws("src/lib.blood")?)
         assert verdict()? == "file changed or unreadable: Ws:src/lib.blood"
-    }
-}
-
-test "a file appearing where it was absent is an UnexpectedFile" {
-    provide { DiskOracle, FakeDisk.Memory } {
-        seed_world()?
-        FakeDisk.put_file(ws("src/extra.blood")?, digest_of("new"))
-        assert verdict()? == "file expected to be absent now exists: Ws:src/extra.blood"
-    }
-}
-
-test "a changed, removed or newly set variable is an EnvMismatch" {
-    provide { DiskOracle, FakeDisk.Memory } {
-        seed_world()?
-        FakeDisk.put_env("FLAG", digest_of("off"))
-        assert verdict()? == "environment variable changed: FLAG"
-        FakeDisk.drop_env("FLAG")
-        assert verdict()? == "environment variable changed: FLAG"
-        FakeDisk.put_env("FLAG", digest_of("on"))
-        FakeDisk.put_env("UNSET", digest_of(""))
-        assert verdict()? == "environment variable changed: UNSET"
     }
 }
 
@@ -387,7 +343,7 @@ test "only a current tree read of the workspace root counts" {
     let missing = "generation has no workspace tree read"
     let stale = "workspace tree changed: Ws:"
     assert refusal_with_reads([Read.Tree { path: ws("src")?, digest: digest_of("root-v1") }])? == missing
-    assert refusal_with_reads([Read.Tree { path: RPath.new(.Tmp, "")?, digest: digest_of("root-v1") }])? == missing
+    assert refusal_with_reads([Read.Tree { path: RPath.new(.Store, "")?, digest: digest_of("root-v1") }])? == missing
     assert refusal_with_reads([root_tree("root-v0")?])? == stale
     assert refusal_with_reads([root_tree("root-v1")?, root_tree("root-v0")?])? == stale
     assert refusal_with_reads([root_tree("root-v0")?, root_tree("root-v1")?])? == stale
@@ -426,7 +382,7 @@ test "an underspecified build contract never passes" {
 }
 
 test "a non-build generation and contract carry no outputs" {
-    let kinds: Vec<UnitKind> = [.Check, .Test, .Run, .Lint]
+    let kinds: Vec<UnitKind> = [.Check, .Test, .Lint]
     for kind in kinds {
         assert refusal(contract(kind, []), complete_generation()?) == "non-build generation has an output: Ws:out/bin"
         let g = complete_generation()?

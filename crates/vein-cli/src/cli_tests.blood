@@ -23,7 +23,7 @@ priv fn check_shape(args: [str]) -> str {
             }
             .Blood { args } => "blood ${std.text.join(args, "|")}",
             .Prime { deps } => if deps { "toolchain prime deps" } else { "toolchain prime" },
-            .Daemon { action } => "daemon $action",
+            .Daemon { action } => "daemon ${action.name()}",
             .Watch { poll_ms, args, supervised } => {
                 let mode: str = if supervised { " supervised" } else { "" }
                 "watch poll=$poll_ms$mode ${std.text.join(args, "|")}"
@@ -120,9 +120,6 @@ test "vein_cli never renders the serve token" {
     }
     assert !listening_line("/d", "127.0.0.1", 7878, true, true).contains("hunter2")
     assert listening_line("/d", "127.0.0.1", 81, true, false) == "vein: serving /d on http://127.0.0.1:81 (bearer token required; uploads use the same token)\n"
-    assert redact("Bearer hunter2 refused hunter2", "hunter2") == "Bearer *** refused ***"
-    assert redact("unchanged", "") == "unchanged"
-    assert endpoint_of("http://cache.example:7/p?key=hunter2") == "http://cache.example:7/p"
 }
 
 test "vein_cli help warns that the token flag is visible in ps" {

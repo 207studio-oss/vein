@@ -6,8 +6,15 @@ const PER_OS: str = "Package {\n    name: \"desktop\"\n    ffi: .Some { value: F
 
 const TRACED_LIBS: str = "native link inputs are not traced (libs:)"
 
+priv fn objection_with(text: str, version: Option<str>, pin_ignored: bool, active: Option<LinkOs>) -> Option<str> {
+    match (try ManifestFacts.read(text)) {
+        .Ok(facts) => facts.objection("/ws", "/ws/package.blood", version, pin_ignored, active),
+        .Err(fault) => .Some("unmodelled: ${fault.what}"),
+    }
+}
+
 priv fn objection_for(text: str, active: Option<LinkOs>) -> Option<str> {
-    manifest_objection("/ws", "/ws/package.blood", text, .Some("0.0.19"), false, active)
+    objection_with(text, .Some("0.0.19"), false, active)
 }
 
 test "vein_runtime a Link block for another OS never forces a bypass" {
@@ -39,7 +46,7 @@ test "vein_runtime the target OS block and common stay traced" {
 test "vein_runtime comments and strings never hide the active Link block" {
     let commented = "Package {\n    ffi: Ffi {\n        // windows: Link {\n        linux: Link { libs: [\"dl\"] }\n    }\n}\n"
     assert objection_for(commented, .Some(.Linux)) == .Some("native link inputs are not traced (libs:)")
-    let braced = "Package {\n    ffi: Ffi {\n        windows: Link { c_flags: [\"-DOPEN={\", \"-DQUOTE=\\\"}\"] }\n        linux: Link { libs: [\"dl\"] }\n    }\n}\n"
+    let braced = "Package {\n    ffi: Ffi {\n        windows: Link { c_flags: [\"-DOPEN={\", \"-DCLOSE=}\"] }\n        linux: Link { libs: [\"dl\"] }\n    }\n}\n"
     assert objection_for(braced, .Some(.Linux)) == .Some("native link inputs are not traced (libs:)")
     assert objection_for(braced, .Some(.MacOs)) is .None
     let named = "Package {\n    name: \"windows: Link {\"\n    ffi: Ffi { linux: Link { libs: [\"dl\"] } }\n}\n"
@@ -48,27 +55,61 @@ test "vein_runtime comments and strings never hide the active Link block" {
     assert objection_for(prefixed, .Some(.Linux)) == .Some("native link inputs are not traced (libs:)")
 }
 
-test "vein_runtime a manifest the scan cannot follow keeps every Link block" {
-    for text in [
-        "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"ntdll\"]\n    }\n",
-        "Package {\n    ffi: Ffi {\n        windows: Link { libs: [r\"ntdll\"] }\n    }\n}\n",
-        "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"$${lib}\"] }\n    }\n}\n",
-        "Package {\n    ffi: Ffi {\n        windows: Link { libs: ['n'] }\n    }\n}\n",
-        "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"ntdll] }\n    }\n}\n",
-        "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"ntdll\"] } }\n    }\n}\n",
+test "vein_runtime a manifest the tokenizer cannot model always bypasses" {
+    for (text, what) in [
+        ("Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"ntdll\"]\n    }\n", "unbalanced braces"),
+        ("Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"ntdll\"] } }\n    }\n}\n", "unbalanced braces"),
+        ("Package {\n    ffi: Ffi {\n        windows: Link { libs: [r\"ntdll\"] }\n    }\n}\n", "a raw or prefixed string"),
+        ("Package {\n    toolchain: r\"0.0.19\"\n}\n", "a raw or prefixed string"),
+        ("Package {\n    toolchain: \"0.0.\\u{31}9\"\n}\n", "an escape sequence"),
+        ("Package {\n    name: \"a\nb\"\n}\n", "a multi-line string"),
+        ("Package {\n    name: \"\"\"\n    x\n    \"\"\"\n}\n", "a block string"),
+        ("Package {\n    name: \"$${lib}\"\n}\n", "string interpolation"),
+        ("Package {\n    name: \"ntdll\n", "a multi-line string"),
+        ("Package {\n    name: \"ntdll", "an unterminated string"),
+        ("Package {\n    name: 'n'\n}\n", "an unknown token"),
+        ("Package {\n    /* toolchain: \"0.0.1\" */\n}\n", "an unknown token"),
+        ("Package {\n    r#toolchain: \"0.0.1\"\n}\n", "an unknown token"),
+        ("Package {\n    toolchain: \"0.0.19\"\n    toolchain: \"0.0.19\"\n}\n", "a duplicate toolchain pin"),
+        ("Package {\n    toolchain: .Some { value: \"0.0.19\" }\n}\n", "a toolchain pin that is not a plain string"),
     ] {
-        assert objection_for(text, .Some(.Linux)) == .Some(TRACED_LIBS)
+        assert objection_for(text, .Some(.Linux)) == .Some("unmodelled: $what")
     }
 }
 
-test "vein_runtime the scan blanks only the skipped block and keeps line breaks" {
-    let scanned = active_link_text(WINDOWS_ONLY, .Some(.Linux))
-    assert scanned.len() == WINDOWS_ONLY.len()
-    assert scanned.split("\n").len() == WINDOWS_ONLY.split("\n").len()
-    assert scanned.contains("name: \"engine\"") && scanned.contains("ffi: Ffi {")
-    assert !scanned.contains("ntdll") && !scanned.contains("windows")
-    assert active_link_text(WINDOWS_ONLY, .Some(.Windows)) == WINDOWS_ONLY
-    assert active_link_text(WINDOWS_ONLY, .None) == WINDOWS_ONLY
+test "vein_runtime a toolchain pin is read however its field is laid out" {
+    let other: Option<str> = .Some("manifest pins another toolchain (0.0.18, the compiler reports 0.0.19)")
+    for text in [
+        "Package { name: \"x\", toolchain: \"0.0.18\" }\n",
+        "Workspace { members: [\".\"], toolchain: \"0.0.18\" }\n",
+        "Package {\n    toolchain\n    : \"0.0.18\"\n}\n",
+        "Package {\n    toolchain // why\n    : // still\n    \"0.0.18\"\n}\n",
+        "Package {\n    // note\r    toolchain: \"0.0.18\"\n}\n",
+        "\u{feff}Package {\n    toolchain: \"0.0.18\"\n}\n",
+    ] {
+        assert objection_for(text, .Some(.Linux)) == other
+        assert objection_with(text, .Some("0.0.18"), false, .Some(.Linux)) is .None
+    }
+}
+
+test "vein_runtime every link field bypasses with space before its colon" {
+    for field in ["c_sources", "include_dirs", "lib_dirs", "ld_flags", "c_flags", "libs", "frameworks"] {
+        for gap in [" ", "\n    ", " // why\n    "] {
+            let text = "Package { ffi: Ffi { common: Link { $field$gap: [\"x\"] } } }\n"
+            assert objection_for(text, .Some(.Linux)) == .Some("native link inputs are not traced ($field:)")
+        }
+    }
+}
+
+test "vein_runtime field names inside comments and strings are not fields" {
+    let text = "Package {\n    // libs: [\"m\"] toolchain: \"0.0.1\"\n    name: \"c_sources: toolchain:\"\n    keywords: [\"ld_flags:\"] // frameworks: []\n}\n"
+    assert objection_for(text, .Some(.Linux)) is .None
+}
+
+test "vein_runtime only the package's own name and entry are its facts" {
+    let facts = ManifestFacts.read("Package {\n    deps: [Dep { name: \"http\", entry: \"no\" }]\n    name: \"app\", entry: \"app.main\"\n}\n")?
+    assert facts.name == .Some("app") && facts.entry == .Some("app.main")
+    assert facts.toolchain is .None && facts.link_fields.is_empty()
 }
 
 test "vein_runtime the link OS is the one Blood reads for the target" {
@@ -97,10 +138,10 @@ test "vein_runtime the link OS is the one Blood reads for the target" {
 
 test "vein_runtime toolchain pins compare against the version the compiler reports" {
     let pinned = "Workspace {\n    members: [\".\"]\n    toolchain: \"0.0.19\"\n}\n"
-    assert manifest_objection("/ws", "/ws/workspace.blood", pinned, .Some("0.0.19"), false, .Some(.Linux)) is .None
-    assert manifest_objection("/ws", "/ws/workspace.blood", pinned, .Some("0.0.18"), false, .Some(.Linux)) == .Some("manifest pins another toolchain (0.0.19, the compiler reports 0.0.18)")
-    assert manifest_objection("/ws", "/ws/workspace.blood", pinned, .None, false, .Some(.Linux)) == .Some("manifest pins another toolchain (0.0.19, the compiler reports unknown)")
-    assert manifest_objection("/ws", "/ws/workspace.blood", pinned, .None, true, .Some(.Linux)) is .None
+    assert objection_with(pinned, .Some("0.0.19"), false, .Some(.Linux)) is .None
+    assert objection_with(pinned, .Some("0.0.18"), false, .Some(.Linux)) == .Some("manifest pins another toolchain (0.0.19, the compiler reports 0.0.18)")
+    assert objection_with(pinned, .None, false, .Some(.Linux)) == .Some("manifest pins another toolchain (0.0.19, the compiler reports unknown)")
+    assert objection_with(pinned, .None, true, .Some(.Linux)) is .None
     assert pin_matches("v0.0.19", .Some("0.0.19"))
     assert !pin_matches("0.0.19", .None)
 }
@@ -172,6 +213,10 @@ test "vein_runtime driver caches a pinned workspace whose compiler is not in a v
         check_pinned(ws, "0.0.1")?
         let other = check_run(store, ws, "check")?
         check_that(other.disposition == .Bypass && other.note == "manifest pins another toolchain (0.0.1, the compiler reports $version)", "a pin Blood dispatches elsewhere bypasses")?
+        check_write(std.path.join(ws, "workspace.blood"), "Workspace {\n    members: [\".\"]\n    toolchain: r\"$version\"\n}\n")?
+        let unmodelled = check_run(store, ws, "check")?
+        check_that(unmodelled.disposition == .Bypass && unmodelled.note.starts_with("manifest syntax VEIN does not model, a raw or prefixed string: "), "an unmodelled manifest bypasses and says why: ${unmodelled.note}")?
+        check_pinned(ws, "0.0.1")?
         check_that(check_run_env(store, ws, "")?.disposition == .Bypass, "an empty BLOOD_TOOLCHAIN keeps the manifest pin")?
         check_that(check_run_env(store, ws, version)?.disposition == .Miss, "BLOOD_TOOLCHAIN naming the compiler's version wins over the pin")?
         check_that(check_run_env(store, ws, "local")?.disposition == .Miss, "BLOOD_TOOLCHAIN=local runs the compiler in place")?
@@ -188,7 +233,7 @@ test "vein_runtime driver accepts vein-blood-driver in a workspace pinned to its
         let store = check_store(std.path.join(t.path(), "home"))?
         let driver = std.path.join(t.path(), "vein/vein-blood-driver")
         check_write(driver, "#!/bin/sh\n$FAKE_DRIVER\n")?
-        set_file_bits(driver, true)?
+        vein_sys.set_file_executable(driver, true)?
         let ws = std.path.join(t.path(), "a")
         check_project(ws, "pinned")?
         check_pinned(ws, "0.0.19")?

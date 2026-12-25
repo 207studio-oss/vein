@@ -33,8 +33,10 @@ test "vein_cli status and du count what the store holds" {
         let t = std.test.TempDir.with_prefix("vein-cli-status")?
         defer std.test.TempDir.close_quiet(move t)
         let seeded = check_seed(std.path.join(t.path(), "home"))?
+        std.sys.write_text(std.path.join(seeded.root, "objs/object"), "1234567")?
         let status = status_report(seeded.root)
         assert status.code == 0
+        assert status.text().contains("objs          1       7B\n")
         assert status.text().contains("blobs         2       30B\n")
         assert status.text().contains("generations   0       0B\n")
         assert status.text().contains("live leases: 0\n")
@@ -42,7 +44,38 @@ test "vein_cli status and du count what the store holds" {
         let du = du_report(seeded.root)
         assert du.code == 0
         assert du.text().contains("blobs         30            30B\n")
-        assert du.text().contains("total         30            30B\n")
+        assert du.text().contains("objs          7             7B\n")
+        assert du.text().contains("total         37            37B\n")
+    }
+}
+
+test "vein_cli status prints a live lease as family, reserved memory and cpu slots" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-lease")?
+        defer std.test.TempDir.close_quiet(move t)
+        let seeded = check_seed(std.path.join(t.path(), "home"))?
+        let request = vein_core.AdmissionRequest {
+            unit: vein_core.UnitId { digest: vein_core.Digest.hash_bytes(std.bytes.of_str("unit")) },
+            family: "app",
+            predicted_bytes: 1_048_576,
+            cpu_slots: 2,
+        }
+        let table = vein_runtime.LeaseTable.open(vein_runtime.CasStore.open(seeded.root)?)
+        let (guard, _) = table.admit(request, 5000) {
+            vein_core.Budget {
+                total_bytes: 1_073_741_824,
+                limit_bytes: .None,
+                available_bytes: 1_073_741_824,
+                headroom_bytes: 0,
+                swap_used_bytes: 0,
+                swap_ceiling_bytes: 0,
+                pressure: .Normal,
+                cpu_slots: 4,
+            }
+        }?
+        let status = status_report(seeded.root)
+        vein_runtime.LeaseGuard.release(move guard)
+        std.test.assert_msg(status.text().contains("live leases: 1\n  app 1.0MiB, 2 cpu\n"), status.text())
     }
 }
 

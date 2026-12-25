@@ -5,6 +5,8 @@ pub const MAX_BLOB_BYTES: u64 = 536_870_912
 pub const MAX_GENERATION_BYTES: u64 = 8_388_608
 priv const MAX_INDEX_BYTES: u64 = 65_536
 priv const CONNECT_MS: u64 = 2_000
+priv const HEALTH_MS: u64 = 5_000
+priv const HEALTH_MAX_BYTES: u64 = 4_096
 priv const EXCHANGE_MS: u64 = 120_000
 priv const PULL_CANDIDATES: u64 = 4
 
@@ -31,6 +33,23 @@ pub fn RemoteError.render(e: RemoteError) -> str {
 pub enum RemoteBackend {
     Directory(str)
     Http(str)
+}
+
+@derive(Copy, Eq, Show)
+pub enum RemoteHealth {
+    Healthy
+    ReadableDirectory
+    UnreadableDirectory
+    Answered(u16)
+}
+
+pub fn RemoteHealth.render(health: RemoteHealth) -> str {
+    match health {
+        .Healthy => "healthy",
+        .ReadableDirectory => "healthy (directory)",
+        .UnreadableDirectory => "warning: directory is not readable",
+        .Answered(status) => "warning: health check answered $status",
+    }
 }
 
 pub struct RemoteConfig {
@@ -87,10 +106,6 @@ pub fn is_loopback_url(url: str) -> bool {
     host == "localhost" || host == "::1" || is_ipv4_loopback(host)
 }
 
-pub fn RemoteConfig.parse(url: str, token: str, write: bool, allow_insecure_token: bool) -> RemoteConfig fails { RemoteError } {
-    parse_remote(url, token, write, allow_insecure_token, allow_insecure_token)?
-}
-
 priv fn parse_remote(url: str, token: str, write: bool, allow_insecure_token: bool, allow_insecure_http: bool) -> RemoteConfig fails { RemoteError } {
     let trimmed: str = if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() }
     if trimmed.starts_with("file://") {
@@ -122,6 +137,41 @@ pub fn RemoteConfig.from_env() -> Option<RemoteConfig> needs { std.sys.Env } fai
     let allow_token = std.sys.Env.var("VEIN_REMOTE_ALLOW_INSECURE_TOKEN") == .Some("1")
     let allow_http = allow_token || std.sys.Env.var("VEIN_REMOTE_ALLOW_INSECURE_HTTP") == .Some("1")
     .Some(parse_remote(url, token, write, allow_token, allow_http)?)
+}
+
+pub fn RemoteConfig.describe(config: RemoteConfig) -> str {
+    let url: str = match config.backend {
+        .Directory(path) => "file://$path",
+        .Http(base) => base.clone(),
+    }
+    let end = url.len()
+    for stop in ["?", "#"] {
+        let at: u64 = url.find(stop) ?? end
+        if at < end { end = at }
+    }
+    let shown: str = url[0..end].clone()
+    let endpoint: str = if config.token.is_empty() { shown.clone() } else { shown.replace(config.token, "***") }
+    let access: str = if config.write { "read-write" } else { "read-only" }
+    let auth: str = if config.token.is_empty() { "no token" } else { "token set" }
+    "$endpoint ($access, $auth)"
+}
+
+pub fn RemoteConfig.health(config: RemoteConfig) -> RemoteHealth needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
+    match config.backend {
+        .Directory(path) => try {
+            let _ = std.sys.Fs.list(path)?
+            RemoteHealth.ReadableDirectory
+        } catch {
+            std.sys.IoError { .. } => RemoteHealth.UnreadableDirectory,
+        },
+        .Http(base) => {
+            let request = http.ClientRequest.new(.Get, "$base/v1/health")
+                .with_timeout(http.ClientTimeout { connect_ms: HEALTH_MS, headers_ms: HEALTH_MS, total_ms: HEALTH_MS, idle_ms: HEALTH_MS })
+                .with_max_response_bytes(HEALTH_MAX_BYTES)
+            let answered = exchange(authorised(move request, config.token)?)?
+            if answered.status == 200 { RemoteHealth.Healthy } else { RemoteHealth.Answered(answered.status) }
+        }
+    }
 }
 
 @derive(Copy, Eq)

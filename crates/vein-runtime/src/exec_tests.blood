@@ -1,6 +1,6 @@
 namespace vein_runtime
 
-const ENV_PROBE_COMPILER: str = "#!/bin/sh\necho \"$${BLOOD_DAEMON-unset} $${VEIN_DAEMON_SHARED-unset} $$*\" >> \"$$(dirname \"$$0\")/env.log\"\necho ok\n"
+const ENV_PROBE_COMPILER: str = "#!/bin/sh\necho \"$${BLOOD_DAEMON-unset} $${VEIN_DAEMON_SHARED-unset} $$*$${BLOOD_PROFILE_STATS_FD+ STATS}$${BLOOD_PROFILE_ALLOC_SITES+ SITES}$${BLOOD_PROFILE_STATS_PPID+ PPID}\" >> \"$$(dirname \"$$0\")/env.log\"\necho ok\n"
 
 const DAEMON_VARIABLES: str = "BLOOD_DAEMON VEIN_DAEMON VEIN_DAEMON_SHARED BLOOD_DAEMON_IDLE_MS CCC_OVERRIDE_OPTIONS AGENT COLUMNS CI GITHUB_ACTIONS VEIN_DRIVER"
 
@@ -25,7 +25,7 @@ priv fn check_env_compiler(tools: str, name: str) -> str needs { std.sys.Fs } fa
 
 priv fn check_program_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     check_write(path, text)?
-    set_file_bits(path, true)?
+    vein_sys.set_file_executable(path, true)?
 }
 
 priv fn check_mode_of(name: str, set: Vec<(str, str)>) -> str needs { std.sys.Env } fails { std.Malformed } {
@@ -98,7 +98,7 @@ priv fn check_child_environment(name: str, set: Vec<(str, str)>, expected: str, 
         check_that(run_uncached(direct.view_of(), ws)?.exit_code == 0, "uncached ran")?
         let seen = check_seen(tools)?
         check_that(seen == ["$expected check"], "$name $described uncached gave ${std.text.join(seen, ";")}")?
-        check_that(run_daemon_command("status")? == 0, "daemon command ran")?
+        check_that(DaemonAction.Status.run()? == 0, "daemon command ran")?
         let asked = check_seen(tools)?
         check_that(asked == ["$managed daemon status"], "$name $described daemon command gave ${std.text.join(asked, ";")}")?
     }
@@ -113,6 +113,20 @@ test "vein_runtime the compiler gets the same daemon environment whether or not 
         check_child_environment("blood", [], "0 unset", "1 unset")?
         check_child_environment("blood", [("VEIN_DAEMON_SHARED", "1")], "1 unset", "1 unset")?
     }
+}
+
+test "vein_runtime profiler channels reach the compiler neither on a miss nor on a bypass" {
+    provide { std.os.Libc, std.sys.Host } {
+        check_child_environment("vein-blood-driver", [("BLOOD_PROFILE_STATS_FD", "9"), ("BLOOD_PROFILE_ALLOC_SITES", "1"), ("BLOOD_PROFILE_STATS_PPID", "1")], "1 unset", "1 unset")?
+    }
+}
+
+test "vein_runtime VEIN_DAEMON has one reading, unknown values included" {
+    assert DaemonRequest.parse("") is .Unset
+    assert DaemonRequest.parse("off") is .Off(_)
+    assert DaemonRequest.parse("1") is .On(_)
+    assert DaemonRequest.parse("shared") is .Shared
+    assert DaemonRequest.parse("sharde") is .Unknown(_)
 }
 
 priv fn check_probe(store: CasStore, ws: str, compiler: str, set: Vec<(str, str)>) -> vein_core.ProbeId needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, StoreError, Declined, CheckFailed } {

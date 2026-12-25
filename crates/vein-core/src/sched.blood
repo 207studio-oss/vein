@@ -1,29 +1,11 @@
 namespace vein_core
 
 @derive(Copy, Eq, Ord, Hash, Show)
-pub enum Phase { Front, Back, Link }
-
-pub fn Phase.default_rss_bytes(p: Phase) -> u64 {
-    match p {
-        .Front => 536_870_912,
-        .Back => 1_073_741_824,
-        .Link => 2_147_483_648,
-    }
-}
-
-@derive(Copy, Eq, Ord, Hash, Show)
-pub enum Warmth {
-    Cold,
-    Warm { dirty_bucket: u8 },
-}
-
-@derive(Copy, Eq, Ord, Hash, Show)
 pub enum MemoryPressure { Normal, Warn, Critical }
 
 pub struct Lease {
     pub unit: UnitId,
     pub family: str,
-    pub phase: Phase,
     pub bytes: u64,
     pub cpu_slots: u64,
 }
@@ -92,20 +74,15 @@ pub fn Budget.admission_cpu_slots(b: Budget) -> u64 {
 pub struct AdmissionRequest {
     pub unit: UnitId,
     pub family: str,
-    pub phase: Phase,
     pub predicted_bytes: u64,
     pub cpu_slots: u64,
-    pub priority: bool,
 }
-
-@derive(Copy, Eq, Show)
-pub enum WaitReason { CpuSlotsFull, MemoryBudget, PressureSqueeze, SiblingSerialized }
 
 @derive(Copy, Eq, Show)
 pub enum AdmissionDecision {
     Admit,
     AdmitOversizedSolo,
-    Wait(WaitReason),
+    Wait,
 }
 
 @derive(Copy, Eq, Show)
@@ -127,78 +104,30 @@ pub fn evaluate_admission(budget: Budget, active: [Lease], request: AdmissionReq
     if admit_solo(active) == .AdmittedSizeUnclassified {
         return if request.predicted_bytes > limit { .AdmitOversizedSolo } else { .Admit }
     }
-    if budget.is_squeezed() { return .Wait(.PressureSqueeze) }
+    if budget.is_squeezed() { return .Wait }
     let busy_slots: u64 = 0
     let reserved: u64 = 0
-    let sibling_bytes: u64 = 0
     for lease in active {
         busy_slots = saturating_add(busy_slots, demanded_slots(lease.cpu_slots))
         reserved = saturating_add(reserved, lease.bytes)
-        if lease.family == request.family && lease.unit != request.unit {
-            sibling_bytes = saturating_add(sibling_bytes, lease.bytes)
-        }
     }
     if saturating_add(busy_slots, demanded_slots(request.cpu_slots)) > budget.admission_cpu_slots() {
-        return .Wait(.CpuSlotsFull)
+        return .Wait
     }
-    if sibling_bytes > 0 && saturating_add(sibling_bytes, request.predicted_bytes) > limit {
-        return .Wait(.SiblingSerialized)
-    }
-    if saturating_add(reserved, request.predicted_bytes) > limit { return .Wait(.MemoryBudget) }
-    if !request.priority && request.predicted_bytes > budget.effective_available() {
-        return .Wait(.MemoryBudget)
-    }
+    if saturating_add(reserved, request.predicted_bytes) > limit { return .Wait }
+    if request.predicted_bytes > budget.effective_available() { return .Wait }
     .Admit
-}
-
-@derive(Copy, Eq, Ord, Hash, Show)
-pub struct RssKey {
-    pub unit: UnitId,
-    pub phase: Phase,
-    pub warmth: Warmth,
 }
 
 pub const RSS_PEAK_WINDOW: u64 = 8
 
-struct RssHistory {
-    ewma: u64,
-    recent: [u64; 8],
-    next: u64,
-}
+priv const DEFAULT_RSS_BYTES: u64 = 1_073_741_824
 
-pub struct RssPredictor { priv histories: Map<RssKey, RssHistory> }
-
-pub fn RssPredictor.new() -> RssPredictor { RssPredictor { histories: Map.new() } }
-
-pub fn RssPredictor.record(mut p: RssPredictor, key: RssKey, peak_bytes: u64) {
-    let history = match p.histories.remove(key) {
-        .Some(old) => {
-            let recent = old.recent
-            recent[old.next] = peak_bytes
-            RssHistory {
-                ewma: old.ewma - old.ewma / 4 + peak_bytes / 4,
-                recent,
-                next: (old.next + 1) % RSS_PEAK_WINDOW,
-            }
-        }
-        .None => {
-            let recent: [u64; 8] = [0; 8]
-            recent[0] = peak_bytes
-            RssHistory { ewma: peak_bytes, recent, next: 1 }
-        }
+pub fn predicted_rss_bytes(peaks: [u64]) -> u64 {
+    if peaks.len() == 0 { return DEFAULT_RSS_BYTES }
+    let largest: u64 = 0
+    for peak in peaks {
+        if peak > largest { largest = peak }
     }
-    p.histories.insert(key, history)
-}
-
-pub fn RssPredictor.predict(p: RssPredictor, key: RssKey) -> u64 {
-    match p.histories.get_view(key) {
-        .Some(history) => {
-            let best = history.ewma
-            for peak in history.recent {
-                if peak > best { best = peak }
-            }
-            best
-        }
-        .None => key.phase.default_rss_bytes(),
-    }
+    largest
 }

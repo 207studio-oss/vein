@@ -11,8 +11,8 @@ pub struct WalkRules {
 
 struct ManifestFile {
     path: str
-    text: str
-    fault: str
+    digest: Option<vein_core.Digest>
+    facts: Result<ManifestFacts, str>
 }
 
 pub struct WorkspaceSnapshot {
@@ -59,20 +59,29 @@ priv fn manifest_entry(path: str, rel: str, mut walk: Walk) needs { std.sys.Fs }
     } catch {
         std.sys.IoError { .. } => "$rel|unreadable",
     }
-    let (text, fault) = try {
-        (std.sys.Fs.read_text(path)?, "")
+    let (digest, facts): (Option<vein_core.Digest>, Result<ManifestFacts, str>) = try {
+        let text = std.sys.Fs.read_text(path)?
+        let facts: Result<ManifestFacts, str> = try {
+            .Ok(ManifestFacts.read(text)?)
+        } catch {
+            Unmodelled { what } => .Err("manifest syntax VEIN does not model, $what"),
+        }
+        (.Some(digest_of_text(text)), facts)
     } catch {
-        std.sys.IoError { .. } => ("", "cannot read"),
-        std.Malformed { .. } => ("", "manifest is not UTF-8"),
+        std.sys.IoError { .. } => (.None, .Err("cannot read")),
+        std.Malformed { .. } => (.None, .Err("manifest is not UTF-8")),
     }
-    let seen: str = if fault.is_empty() { digest_of_text(text).to_hex() } else { fault.clone() }
+    let seen: str = match digest {
+        .Some(found) => found.to_hex(),
+        .None => "unread",
+    }
     walk.marks.push("manifest|$mark|$seen")
-    walk.manifests.push(ManifestFile { path: path.clone(), text: text.clone(), fault: fault.clone() })
+    walk.manifests.push(ManifestFile { path: path.clone(), digest, facts })
 }
 
 priv fn manifest_digest(walk: Walk, path: str) -> Option<vein_core.Digest> {
     for manifest in walk.manifests {
-        if manifest.path == path && manifest.fault.is_empty() { return .Some(digest_of_text(manifest.text)) }
+        if manifest.path == path && manifest.digest.is_some() { return manifest.digest }
     }
     .None
 }

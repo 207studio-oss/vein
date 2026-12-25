@@ -186,7 +186,7 @@ pub fn Compiler.version(c: Compiler, cache: DigestCache) -> Option<str> needs { 
         .Some(after) => mark_key(after) == key,
         .None => false,
     }
-    if unchanged && mark_is_settled(before, started_ns, cache.window_ns) {
+    if unchanged && stamps_are_settled(before.modified_ns, before.changed_ns, started_ns, cache.window_ns) {
         let _: Result<(), std.sys.IoError> = try vein_sys.atomic_write(record, std.bytes.of_str(sealed_version(c.path, key, version)).view_of())
     }
     .Some(version)
@@ -293,10 +293,6 @@ priv fn host_tool_paths_for(developer: str) -> Vec<str> needs { std.sys.Env, std
 priv fn host_tool_paths() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let selected: str = std.sys.Env.var("DEVELOPER_DIR") ?? "/var/db/xcode_select_link"
     host_tool_paths_for(if path_exists(selected) { selected } else { "/Library/Developer/CommandLineTools" })
-}
-
-pub fn Compiler.identity(c: Compiler, cache: DigestCache) -> vein_core.Digest needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, PathError } {
-    measure_toolchain(cache, c)?.digest
 }
 
 priv const OLDEST_LLD: u64 = 16
@@ -626,7 +622,7 @@ priv fn hash_tool_watching(mut index: DigestIndex, path: str, mut watch: ChildWa
     let digest = hash_chunks(path) { => note_child_exit(mut watch) }?
     let .Some(after) = follow_mark(path)? else { return }
     let key = mark_key(before)
-    if mark_key(after) != key || !mark_is_settled(before, started_ns, index.window_ns) { return }
+    if mark_key(after) != key || !stamps_are_settled(before.modified_ns, before.changed_ns, started_ns, index.window_ns) { return }
     let _ = index.touched.insert(path.clone())
     record_entry(mut index, path, key, digest)
 }

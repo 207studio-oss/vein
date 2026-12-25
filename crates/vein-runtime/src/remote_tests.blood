@@ -1,7 +1,7 @@
 namespace vein_runtime
 
 priv fn check_accepts(url: str) -> str {
-    match (try RemoteConfig.parse(url, "secret", false, false)) {
+    match (try parse_remote(url, "secret", false, false, false)) {
         .Ok(_) => "accepted",
         .Err(error) => match error {
             .InsecureToken => "insecure",
@@ -14,9 +14,29 @@ priv fn check_accepts(url: str) -> str {
 }
 
 priv fn check_config(url: str, token: str) -> RemoteConfig {
-    match (try RemoteConfig.parse(url, token, true, false)) {
+    match (try parse_remote(url, token, true, false, false)) {
         .Ok(config) => RemoteConfig { backend: config.backend, token: config.token.clone(), write: config.write },
         .Err(_) => check_config("file:///nonexistent", ""),
+    }
+}
+
+test "vein_runtime remote config reports the resolved token state without printing it" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-remote-describe")?
+        defer std.test.TempDir.close_quiet(move t)
+        let shared = parse_remote("file://${t.path()}", "sesame", false, false, false)?
+        assert shared.describe() == "file://${t.path()} (read-only, no token)"
+        assert shared.health()? == .ReadableDirectory
+        assert parse_remote("file://${t.path()}/absent", "", false, false, false)?.health()? == .UnreadableDirectory
+        let served = parse_remote("https://cache.example.com/sesame?key=1", "sesame", true, false, false)?
+        assert served.describe() == "https://cache.example.com/*** (read-write, token set)"
+    }
+}
+
+priv fn check_health(config: RemoteConfig) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    match (try config.health()) {
+        .Ok(health) => health.render(),
+        .Err(error) => error.render(),
     }
 }
 
@@ -65,7 +85,7 @@ test "vein_runtime remote refuses a plaintext token to anything but loopback" {
     assert check_accepts("http://evil.com\\@localhost") == "bad url"
     assert check_accepts("ftp://localhost") == "bad url"
     assert !is_loopback_url("http://127.0.0.1@evil.com")
-    assert (try RemoteConfig.parse("http://cache.example.com", "secret", false, true)).is_ok()
+    assert (try parse_remote("http://cache.example.com", "secret", false, true, true)).is_ok()
 }
 
 test "vein_runtime remote pushes and pulls over file and rejects a corrupted blob" {

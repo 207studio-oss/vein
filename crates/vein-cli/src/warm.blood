@@ -4,10 +4,8 @@ priv fn open_store(root: str) -> vein_runtime.CasStore needs { std.sys.Fs } fail
     vein_runtime.CasStore.open(root)?
 }
 
-priv fn prime_into(root: str, mut report: Report) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { vein_runtime.StoreError, vein_runtime.DriverError, std.sys.IoError, vein_runtime.PathError } {
-    let started = std.sys.Clock.now()
-    let store = open_store(root)?
-    let primed = vein_runtime.prime_toolchain(store, vein_runtime.Compiler.locate()?)?
+priv fn prime_into(store: vein_runtime.CasStore, compiler: vein_runtime.Compiler, started: u64, mut report: Report) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, vein_runtime.PathError } {
+    let primed = vein_runtime.prime_toolchain(store, compiler)?
     let micros = (std.sys.Clock.now() - started) / 1_000
     let saved: str = if primed.saved { "yes" } else { "no" }
     report.line("toolchain: ${primed.digest.to_hex()}")
@@ -20,14 +18,26 @@ priv fn prime_into(root: str, mut report: Report) needs { std.sys.Fs, std.sys.En
 
 pub fn prime_report(root: str) -> Report needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
     let report = Report.new()
-    try {
-        prime_into(root, mut report)?
+    let started = std.sys.Clock.now()
+    let store = try {
+        open_store(root)?
     } catch {
-        vein_runtime.StoreError.Io { detail } => report.fail("not saved: store I/O: $detail"),
-        vein_runtime.StoreError.Lock { detail } => report.fail("not saved: store lock: $detail"),
-        vein_runtime.StoreError.Missing { .. } | vein_runtime.StoreError.Corrupt { .. } | vein_runtime.StoreError.BadRecord { .. } => report.fail("not saved: the store is damaged; run vein verify"),
-        vein_runtime.DriverError.CompilerNotFound { detail } => report.fail("not saved: cannot find the blood compiler: $detail"),
-        vein_runtime.DriverError.Execution { detail } => report.fail("not saved: cannot run the blood compiler: $detail"),
+        e => {
+            report.fail("not saved: ${e.render()}")
+            return report
+        }
+    }
+    let compiler = try {
+        vein_runtime.Compiler.locate()?
+    } catch {
+        e => {
+            report.fail("not saved: ${e.render()}")
+            return report
+        }
+    }
+    try {
+        prime_into(store, compiler, started, mut report)?
+    } catch {
         std.sys.IoError { kind, path } => report.fail("not saved: ${std.sys.IoKind.message(kind)}: $path"),
         vein_runtime.PathError { path } => report.fail("not saved: unsupported toolchain file: $path"),
     }
@@ -78,11 +88,9 @@ pub fn prime_deps_report(root: str, cwd: str) -> Report needs { std.os.Libc, std
     try {
         seal_into(root, cwd, mut report)?
     } catch {
-        vein_runtime.StoreError.Io { detail } => report.fail("library bundle: not sealed: store I/O: $detail"),
-        vein_runtime.StoreError.Lock { detail } => report.fail("library bundle: not sealed: store lock: $detail"),
-        vein_runtime.StoreError.Missing { .. } | vein_runtime.StoreError.Corrupt { .. } | vein_runtime.StoreError.BadRecord { .. } => report.fail("library bundle: not sealed: the store is damaged; run vein verify"),
-        vein_runtime.DriverError.CompilerNotFound { detail } => report.fail("library bundle: not sealed: cannot find the blood compiler: $detail"),
-        vein_runtime.DriverError.Execution { detail } => report.fail("library bundle: not sealed: $detail"),
+        vein_runtime.DriverError.CompilerNotFound { detail } => report.fail("library bundle: not sealed: ${vein_runtime.DriverError.CompilerNotFound { detail }.render()}"),
+        vein_runtime.DriverError.Execution { detail } => report.fail("library bundle: not sealed: ${vein_runtime.DriverError.Execution { detail }.render()}"),
+        e => report.fail("library bundle: not sealed: ${e.render()}"),
     }
     let summary = prime_report(root)
     for line in summary.lines {
@@ -104,32 +112,20 @@ pub fn run_watch(args: [str], cwd: str, root: str, poll_ms: u64) -> u8 needs { s
 }
 
 pub fn watch_cycles(args: [str], cwd: str, root: str, poll_ms: u64, max_cycles: u64, emit: vein_runtime.WatchReport -> ()) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    let store = try {
+        open_store(root)?
+    } catch {
+        e => {
+            complain("cannot watch: ${e.render()}")
+            return 1
+        }
+    }
     try {
-        let _ = vein_runtime.watch_workspace(args, cwd, open_store(root)?, poll_ms, max_cycles, emit)?
+        let _ = vein_runtime.watch_workspace(args, cwd, store, poll_ms, max_cycles, emit)?
         0
     } catch {
-        vein_runtime.WatchError.NotCacheable { why } => {
-            complain("cannot pre-warm: $why")
-            1
-        }
-        vein_runtime.WatchError.Refused { why } => {
-            complain("pre-warm refused: $why")
-            1
-        }
-        vein_runtime.WatchError.Failed { detail } => {
-            complain(detail)
-            1
-        }
-        vein_runtime.StoreError.Io { detail } => {
-            complain("cannot watch: store I/O: $detail")
-            1
-        }
-        vein_runtime.StoreError.Lock { detail } => {
-            complain("cannot watch: store lock: $detail")
-            1
-        }
-        vein_runtime.StoreError.Missing { .. } | vein_runtime.StoreError.Corrupt { .. } | vein_runtime.StoreError.BadRecord { .. } => {
-            complain("cannot watch: the store is damaged; run vein verify")
+        e => {
+            complain(e.render())
             1
         }
     }

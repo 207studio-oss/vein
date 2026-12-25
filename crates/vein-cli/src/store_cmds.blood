@@ -1,107 +1,33 @@
 namespace vein_cli
 
-struct Row {
-    name: str
-    count: u64
-    bytes: u64
-}
-
-priv fn row(name: str, c: vein_runtime.Category) -> Row {
-    Row { name: name.clone(), count: c.count, bytes: c.bytes }
-}
-
-priv fn rows_of(usage: vein_runtime.StoreUsage) -> Vec<Row> {
-    [
-        row("blobs", usage.blobs),
-        row("generations", usage.generations),
-        row("probes", usage.probes),
-        row("sessions", usage.sessions),
-        row("views", usage.views),
-        row("digest_cache", usage.digest_cache),
-        row("rss", usage.rss),
-        row("leases", usage.leases),
-    ]
-}
-
-priv fn scratch_bytes(root: str, name: str) -> u64 needs { std.sys.Fs } {
-    try {
-        vein_sys.dir_usage_bytes(std.path.join(root, name))?
-    } catch {
-        std.sys.IoError { .. } => 0,
-        vein_sys.NonUtf8Name { .. } => 0,
-    }
-}
-
 priv fn short(digest: str) -> str {
     if digest.len() > 12 { digest[0..12].clone() } else { digest.clone() }
-}
-
-priv fn peak_lines(dir: str) -> Vec<str> needs { std.sys.Fs } {
-    let lines: Vec<str> = []
-    let names: Vec<str> = []
-    try {
-        for entry in std.sys.Fs.list(dir)? {
-            if !entry.name.contains(".") { names.push(entry.name.clone()) }
-        }
-    } catch {
-        std.sys.IoError { .. } => return lines,
-    }
-    names.sort()
-    for name in names {
-        let text = try {
-            std.sys.Fs.read_text(std.path.join(dir, name))?
-        } catch {
-            std.sys.IoError { .. } => continue,
-            std.Malformed { .. } => continue,
-        }
-        let samples: u64 = 0
-        let largest: u64 = 0
-        for entry in text.split("\n") {
-            if entry.is_empty() { continue }
-            let peak = try {
-                std.num.parse_u64(entry)?
-            } catch {
-                std.Malformed { .. } => continue,
-                std.Overflow { .. } => continue,
-            }
-            samples += 1
-            if peak > largest { largest = peak }
-        }
-        if samples > 0 {
-            lines.push("  ${short(name)}  max ${vein_core.format_bytes(largest)} over $samples samples")
-        }
-    }
-    lines
 }
 
 priv fn live_leases(store: vein_runtime.CasStore) -> Vec<vein_core.Lease> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { vein_runtime.StoreError } {
     vein_runtime.LeaseTable.open(store).live()?
 }
 
-priv fn phase_name(phase: vein_core.Phase) -> str {
-    match phase {
-        .Front => "front",
-        .Back => "back",
-        .Link => "link",
-    }
-}
-
 priv fn status_into(root: str, mut report: Report) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { vein_runtime.StoreError } {
     let store = vein_runtime.CasStore.open(root)?
     report.line("store: ${store.root()}")
-    for r in rows_of(store.usage()?) {
-        report.line("${pad(r.name, 14)}${pad("${r.count}", 8)}${vein_core.format_bytes(r.bytes)}")
+    for row in store.listing()? {
+        report.line("${pad(row.category.name(), 14)}${pad("${row.usage.count}", 8)}${vein_core.format_bytes(row.usage.bytes)}")
     }
     let leases = live_leases(store)?
     report.line("live leases: ${leases.len()}")
     for lease in leases {
         let family: str = if lease.family.is_empty() { "." } else { lease.family.clone() }
-        report.line("  ${phase_name(lease.phase)} $family ${vein_core.format_bytes(lease.bytes)}, ${lease.cpu_slots} cpu")
+        report.line("  $family ${vein_core.format_bytes(lease.bytes)}, ${lease.cpu_slots} cpu")
     }
-    let peaks = peak_lines(store.path("rss"))
-    report.line("rss peaks: ${peaks.len()}")
-    for peak in peaks {
-        report.line(peak)
+    let recorded = vein_runtime.RssStore.open(store).listing()
+    report.line("rss peaks: ${recorded.len()}")
+    for entry in recorded {
+        let largest: u64 = 0
+        for peak in entry.peaks {
+            if peak > largest { largest = peak }
+        }
+        report.line("  ${short(entry.key)}  max ${vein_core.format_bytes(largest)} over ${entry.peaks.len()} samples")
     }
 }
 
@@ -117,14 +43,10 @@ pub fn status_report(root: str) -> Report needs { std.sys.Fs, std.sys.Process, s
 
 priv fn du_into(root: str, mut report: Report) needs { std.sys.Fs } fails { vein_runtime.StoreError } {
     let store = vein_runtime.CasStore.open(root)?
-    let rows = rows_of(store.usage()?)
-    for name in ["locks", "tmp"] {
-        rows.push(Row { name: name.clone(), count: 0, bytes: scratch_bytes(store.root(), name) })
-    }
     let total: u64 = 0
-    for r in rows {
-        total += r.bytes
-        report.line("${pad(r.name, 14)}${pad("${r.bytes}", 14)}${vein_core.format_bytes(r.bytes)}")
+    for row in store.listing()? {
+        total += row.usage.bytes
+        report.line("${pad(row.category.name(), 14)}${pad("${row.usage.bytes}", 14)}${vein_core.format_bytes(row.usage.bytes)}")
     }
     report.line("${pad("total", 14)}${pad("$total", 14)}${vein_core.format_bytes(total)}")
 }

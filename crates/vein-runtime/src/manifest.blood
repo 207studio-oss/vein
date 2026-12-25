@@ -1,0 +1,194 @@
+namespace vein_runtime
+
+priv const LINK_FIELDS: str = "c_sources include_dirs lib_dirs ld_flags c_flags libs frameworks"
+
+pub struct Unmodelled {
+    pub what: str
+}
+
+pub struct LinkField {
+    pub name: str
+    pub block: Option<LinkOs>
+}
+
+pub struct ManifestString {
+    pub value: str
+    pub block: Option<LinkOs>
+}
+
+pub struct ManifestFacts {
+    pub toolchain: Option<str>
+    pub link_fields: Vec<LinkField>
+    pub strings: Vec<ManifestString>
+    pub name: Option<str>
+    pub entry: Option<str>
+}
+
+priv enum ManifestToken {
+    Word(str)
+    Text(str)
+    Mark(u8)
+}
+
+priv struct Scope {
+    closer: u8
+    block: Option<LinkOs>
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn is_mark_byte(b: u8) -> bool {
+    b == ':' || b == ',' || b == '.' || b == '{' || b == '}' || b == '[' || b == ']'
+}
+
+priv fn is_line_break(b: u8) -> bool { b == '\n' || b == '\r' }
+
+priv fn string_end(text: str, from: u64) -> u64 fails { Unmodelled } {
+    let at = from
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == '"' { return at }
+        if b == '\\' { fail Unmodelled { what: "an escape sequence" } }
+        if is_line_break(b) { fail Unmodelled { what: "a multi-line string" } }
+        if b == '$' && at + 1 < text.len() {
+            let next = text.byte(at + 1)
+            if next == '{' || (is_word_byte(next) && !(next >= '0' && next <= '9')) { fail Unmodelled { what: "string interpolation" } }
+        }
+        at += 1
+    }
+    fail Unmodelled { what: "an unterminated string" }
+}
+
+priv fn manifest_tokens(text: str) -> Vec<ManifestToken> fails { Unmodelled } {
+    let tokens: Vec<ManifestToken> = []
+    let n = text.len()
+    let at: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    while at < n {
+        let b = text.byte(at)
+        if b == ' ' || b == '\t' || is_line_break(b) {
+            at += 1
+        } else if b == '/' && at + 1 < n && text.byte(at + 1) == '/' {
+            while at < n && !is_line_break(text.byte(at)) { at += 1 }
+        } else if b == '"' {
+            let end = string_end(text, at + 1)?
+            if end == at + 1 && end + 1 < n && text.byte(end + 1) == '"' { fail Unmodelled { what: "a block string" } }
+            tokens.push(.Text(text[at + 1..end].clone()))
+            at = end + 1
+        } else if is_word_byte(b) {
+            let end = at
+            while end < n && is_word_byte(text.byte(end)) { end += 1 }
+            if end < n && text.byte(end) == '"' { fail Unmodelled { what: "a raw or prefixed string" } }
+            tokens.push(.Word(text[at..end].clone()))
+            at = end
+        } else if is_mark_byte(b) {
+            tokens.push(.Mark(b))
+            at += 1
+        } else {
+            fail Unmodelled { what: "an unknown token" }
+        }
+    }
+    tokens
+}
+
+priv fn mark_at(tokens: Vec<ManifestToken>, at: u64, mark: u8) -> bool {
+    if at >= tokens.len() { return false }
+    match tokens[at] {
+        .Mark(found) => found == mark,
+        .Word(_) | .Text(_) => false,
+    }
+}
+
+priv fn word_at(tokens: Vec<ManifestToken>, at: u64) -> Option<str> {
+    if at >= tokens.len() { return .None }
+    match tokens[at] {
+        .Word(word) => .Some(word.clone()),
+        .Mark(_) | .Text(_) => .None,
+    }
+}
+
+priv fn text_at(tokens: Vec<ManifestToken>, at: u64) -> Option<str> {
+    if at >= tokens.len() { return .None }
+    match tokens[at] {
+        .Text(value) => .Some(value.clone()),
+        .Mark(_) | .Word(_) => .None,
+    }
+}
+
+priv fn link_block_opened(tokens: Vec<ManifestToken>, brace: u64) -> Option<LinkOs> {
+    if brace < 3 || word_at(tokens, brace - 1) != .Some("Link") || !mark_at(tokens, brace - 2, ':') { return .None }
+    let key = word_at(tokens, brace - 3)?
+    for os in [LinkOs.Linux, LinkOs.MacOs, LinkOs.Windows] {
+        if key == os.key() { return .Some(os) }
+    }
+    .None
+}
+
+priv fn read_field(tokens: Vec<ManifestToken>, at: u64, key: str, depth: u64, block: Option<LinkOs>, mut facts: ManifestFacts) fails { Unmodelled } {
+    let value = text_at(tokens, at + 2)
+    if key == "toolchain" {
+        if facts.toolchain.is_some() { fail Unmodelled { what: "a duplicate toolchain pin" } }
+        let .Some(pin) = value else { fail Unmodelled { what: "a toolchain pin that is not a plain string" } }
+        facts.toolchain = .Some(pin.clone())
+    } else if LINK_FIELDS.split(" ").contains(key) {
+        facts.link_fields.push(LinkField { name: key.clone(), block })
+    } else if depth == 1 && key == "name" && facts.name.is_none() {
+        facts.name = value
+    } else if depth == 1 && key == "entry" && facts.entry.is_none() {
+        facts.entry = value
+    }
+}
+
+pub fn ManifestFacts.read(text: str) -> ManifestFacts fails { Unmodelled } {
+    let tokens = manifest_tokens(text)?
+    let facts = ManifestFacts { toolchain: .None, link_fields: [], strings: [], name: .None, entry: .None }
+    let scopes: Vec<Scope> = []
+    for at in 0..tokens.len() {
+        let block: Option<LinkOs> = if scopes.is_empty() { .None } else { scopes[scopes.len() - 1].block }
+        match tokens[at] {
+            .Text(value) => facts.strings.push(ManifestString { value: value.clone(), block }),
+            .Word(key) => {
+                if mark_at(tokens, at + 1, ':') { read_field(tokens, at, key, scopes.len(), block, mut facts)? }
+            }
+            .Mark(mark) => {
+                if mark == '{' {
+                    scopes.push(Scope { closer: '}', block: if block.is_some() { block } else { link_block_opened(tokens, at) } })
+                } else if mark == '[' {
+                    scopes.push(Scope { closer: ']', block })
+                } else if mark == '}' || mark == ']' {
+                    if scopes.is_empty() || scopes[scopes.len() - 1].closer != mark { fail Unmodelled { what: "unbalanced braces" } }
+                    let _ = scopes.pop() catch { _ => fail Unmodelled { what: "unbalanced braces" } }
+                }
+            }
+        }
+    }
+    if !scopes.is_empty() { fail Unmodelled { what: "unbalanced braces" } }
+    facts
+}
+
+priv fn links_into(block: Option<LinkOs>, active: Option<LinkOs>) -> bool {
+    block.is_none() || active.is_none() || block == active
+}
+
+priv fn leaves_root(root: str, manifest: str, value: str) -> bool {
+    let joined: str = if vein_sys.is_abs_path(value) { value.clone() } else { std.path.join(parent_of(manifest), value) }
+    below(root, vein_sys.normalize_path(joined)).is_none()
+}
+
+pub fn ManifestFacts.objection(facts: ManifestFacts, root: str, manifest: str, compiler_version: Option<str>, pin_ignored: bool, active: Option<LinkOs>) -> Option<str> {
+    for field in facts.link_fields {
+        if links_into(field.block, active) { return .Some("native link inputs are not traced (${field.name}:)") }
+    }
+    if facts.toolchain is .Some(pin) && !pin_ignored && !pin_matches(pin, compiler_version) {
+        let found: str = compiler_version ?? "unknown"
+        return .Some("manifest pins another toolchain ($pin, the compiler reports $found)")
+    }
+    for text in facts.strings {
+        let value = text.value
+        if links_into(text.block, active) && (value.contains("..") || vein_sys.is_abs_path(value)) && leaves_root(root, manifest, value) {
+            return .Some("manifest refers outside the workspace: $value")
+        }
+    }
+    .None
+}

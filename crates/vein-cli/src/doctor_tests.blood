@@ -191,3 +191,20 @@ test "vein_cli help names the variables that change behaviour and its claims hol
         assert check_remote("VEIN_REMOTE_ALLOW_INSECURE_TOKEN", "secret")?
     }
 }
+
+test "vein_cli doctor reports the token the remote would really use and never prints one" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-doctor-remote")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let stock = check_program(dir, "blood")?
+        let remote = std.path.join(dir, "remote")
+        std.sys.Fs.make_dir_all(remote)?
+        let found = check_doctor_with(dir, [("VEIN_BLOOD_BIN", stock.clone()), ("VEIN_REMOTE_URL", "file://$remote"), ("VEIN_REMOTE_TOKEN", "hunter2"), ("VEIN_REMOTE_WRITE", "0")])?.text()
+        assert found.contains("\nremote: file://$remote (read-only, no token)\nremote health: healthy (directory)\n")
+        assert !found.contains("hunter2")
+        let served = check_doctor_with(dir, [("VEIN_BLOOD_BIN", stock.clone()), ("VEIN_REMOTE_URL", "http://127.0.0.1:1/?key=hunter2"), ("VEIN_REMOTE_TOKEN", "hunter2"), ("VEIN_REMOTE_WRITE", "1")])?.text()
+        assert served.contains("\nremote: http://127.0.0.1:1/ (read-write, token set)\nremote health: warning: unreachable\n")
+        assert !served.contains("hunter2")
+    }
+}

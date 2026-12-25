@@ -26,7 +26,6 @@ pub fn CasStore.join_flight(store: CasStore, probe: vein_core.ProbeId, timeout_m
             .None => Flight { lock: vein_sys.FileLock.acquire(path, timeout_ms)?, coalesced: true },
         }
     } catch {
-        vein_sys.LockError.Timeout { path: at, .. } => fail StoreError.Lock { detail: "timed out on $at" },
-        vein_sys.LockError.Io { path: at, detail } => fail StoreError.Lock { detail: "$at: $detail" },
+        e => fail store_lock_error(e),
     }
 }

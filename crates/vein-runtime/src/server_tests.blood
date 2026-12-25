@@ -52,6 +52,7 @@ priv fn check_statuses(base: str) -> Vec<u64> needs { std.sys.Net, std.sys.Clock
         check_status(.Head, "$base/v1/blobs/$good", "sesame", ""),
         check_status(.Head, "$base/v1/blobs/$other", "sesame", ""),
         check_status(.Delete, "$base/v1/blobs/$good", "sesame", ""),
+        check_status(.Get, "$base/v1/blobs/${good.replace("a", "A").replace("b", "B").replace("c", "C").replace("d", "D").replace("e", "E").replace("f", "F")}", "sesame", ""),
     ]
 }
 
@@ -79,6 +80,7 @@ struct ServerRun {
     pushed: str
     pulled: str
     guessed: str
+    health: Vec<str>
 }
 
 priv fn check_against(port: u64, origin: CasStore, reader: CasStore, digest: vein_core.Digest) -> ServerRun needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
@@ -88,7 +90,8 @@ priv fn check_against(port: u64, origin: CasStore, reader: CasStore, digest: vei
     let pushed = check_push(origin, config, "unit", digest)
     let pulled = check_pull(reader, config, "unit", true)
     let guessed = check_pull(reader, check_config(base, "guess"), "unit", true)
-    ServerRun { statuses, pushed, pulled, guessed }
+    let health: Vec<str> = [check_health(config), check_health(check_config(base, "guess"))]
+    ServerRun { statuses, pushed, pulled, guessed, health }
 }
 
 priv fn check_session(root: str, origin: CasStore, reader: CasStore, digest: vein_core.Digest) -> ServerRun needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
@@ -115,14 +118,15 @@ test "vein_runtime server authenticates, verifies uploads and round trips with t
         let reader = CasStore.open(std.path.join(t.path(), "reader"))?
         let digest = check_publish(origin, "unit")?
         let run = check_session(served.root(), origin, reader, digest)
-        assert run.statuses == [200, 401, 401, 401, 400, 404, 400, 400, 400, 413, 400, 201, 200, 200, 404, 405]
+        assert run.statuses == [200, 401, 401, 401, 400, 404, 400, 400, 400, 413, 400, 201, 200, 200, 404, 405, 400]
+        assert run.health == ["healthy", "warning: health check answered 401"]
         assert run.pushed == "pushed"
         assert run.pulled == "pulled"
         assert run.guessed == "remote refused: GET answered 401"
         assert reader.has_blob(digest_of_text("artifact of unit"))
         assert served.has_blob(digest_of_text("hello"))
         assert !path_exists(std.path.join(t.path(), "escape"))
-        assert served.usage()?.blobs.count == 2
+        assert measured(served, .Blobs)?.count == 2
     }
 }
 

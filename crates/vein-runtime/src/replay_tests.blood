@@ -129,7 +129,7 @@ priv fn check_complete_replays(root: str, variant: str) needs { std.os.Libc, std
         let (probe, digest) = check_hostile(store, variant)?
         let shared = std.path.join(root, "shared")
         let url = "file://$shared"
-        store.push(RemoteConfig.parse(url, "", true, false)?, probe, digest)?
+        store.push(parse_remote(url, "", true, false, false)?, probe, digest)?
         std.sys.Fs.remove(out)?
         let local = check_fake(home, ws, compiler, "build", "60000")
         check_that(local.starts_with("miss exit=0"), "$variant replayed from the local store: $local")?
@@ -223,12 +223,6 @@ priv fn check_peak(command: str, set: Vec<(str, str)>, recorded: bool, ordinary:
     }
     let found = check_recorded_peaks(store)
     check_that(found == if recorded { 1 } else { 0 }, "$command ordinary=$ordinary recorded $found peaks")?
-    if command != "test" {
-        let probe = check_only_probe(store)?
-        let generations = store.probe_generations(probe)
-        let peak = store.load_generation(generations[0])?.peak_rss_bytes
-        check_that((peak > 0) == recorded, "$command ordinary=$ordinary stored a peak of $peak")?
-    }
 }
 
 test "vein_runtime peak memory is recorded unless a daemon may have compiled" {

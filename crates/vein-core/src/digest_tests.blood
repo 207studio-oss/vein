@@ -48,7 +48,7 @@ test "domains separate identical fields" {
 test "the hasher prefixes schema and domain with length prefixes" {
     let raw = std.bytes.Bytes.new()
     raw.push_u64_le(6)
-    raw.push_str("vein-1")
+    raw.push_str("vein-2")
     raw.push_u64_le(1)
     raw.push_str("d")
     raw.push_u64_le(7)

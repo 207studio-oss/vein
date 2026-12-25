@@ -31,13 +31,12 @@ pub fn run_passthrough(args: [str], root: str, cwd: str) -> u8 needs { std.os.Li
         }
         relay(outcome)
     } catch {
-        vein_runtime.DriverError.CompilerNotFound { detail } => {
-            complain("cannot find the blood compiler: $detail")
-            COMPILER_MISSING_EXIT
-        }
-        vein_runtime.DriverError.Execution { detail } => {
-            complain("cannot run the blood compiler: $detail")
-            1
+        e => {
+            complain(e.render())
+            match e {
+                .CompilerNotFound { .. } => COMPILER_MISSING_EXIT,
+                .Execution { .. } => 1,
+            }
         }
     }
 }

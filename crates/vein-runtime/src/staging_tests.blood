@@ -75,7 +75,7 @@ priv fn check_names(dir: str) -> str needs { std.sys.Fs } {
 }
 
 priv fn check_generation_count(store: CasStore) -> u64 needs { std.sys.Fs } fails { StoreError } {
-    store.usage()?.generations.count
+    measured(store, .Generations)?.count
 }
 
 priv fn check_disturbed_run(command: str, passing: str, artifact: str, ordinary: bool) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, CheckFailed } {
@@ -285,7 +285,7 @@ test "vein_runtime a default output the compiler names differently is built with
         let t = std.test.TempDir.with_prefix("vein-staged-name")?
         defer std.test.TempDir.close_quiet(move t)
         let on = check_bench(t.path(), false)?
-        check_write(std.path.join(on.ws, "package.blood"), "/*\n    entry: \"old.main\"\n*/\n$FIXTURE_MANIFEST")?
+        check_write(std.path.join(on.ws, "package.blood"), "Package {\n    name: \"tiny\"\n    entry: \"old.main\"\n}\n")?
         let result = check_in(on, "build")
         check_that(result.starts_with("miss exit=0 out=ok: built tiny.main -> tiny err="), result)?
         check_that(result.ends_with("note=not stored: the output name cannot be determined"), result)?
@@ -301,7 +301,7 @@ priv fn check_logging_toolchain(root: str) -> std.sys.EnvPatch needs { std.sys.E
     let wrapper = std.path.join(root, "tools/blood")
     let text = check_read(wrapper)?
     check_write(wrapper, text.replace("exec '", "echo \"$$*\" >> \"$$(dirname \"$$0\")/argv\"\nexec '"))?
-    set_file_bits(wrapper, true)?
+    vein_sys.set_file_executable(wrapper, true)?
     check_settle()
     patch
 }
@@ -356,7 +356,7 @@ priv fn check_half_commit(base: str, existed: bool) needs { std.os.Libc, std.sys
     check_write(std.path.join(second, "occupied"), "x")?
     if existed {
         check_write(first, "old")?
-        set_file_bits(first, true)?
+        vein_sys.set_file_executable(first, true)?
     }
     let staged: Vec<(str, str)> = []
     for dest in [first.clone(), second.clone()] {

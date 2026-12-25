@@ -223,7 +223,7 @@ priv fn materialize_session(store: CasStore, session: vein_core.Session, staging
         let dest = std.path.join(staging, entry.path.rel())
         std.sys.Fs.make_dir_all(vein_sys.parent_dir(dest) ?? staging)?
         let _ = std.sys.Fs.copy_file_with(store.blob_path(entry.blob), dest, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default })?
-        if entry.executable { set_file_bits(dest, true)? }
+        if entry.executable { vein_sys.set_file_executable(dest, true)? }
     }
     true
 }

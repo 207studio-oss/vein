@@ -69,23 +69,6 @@ pub fn RootMap.relativize(m: RootMap, absolute: str) -> Option<vein_core.RPath> 
     best
 }
 
-pub struct Exclusions {
-    pub names: Vec<str>
-    pub paths: Vec<str>
-    pub sources_only: bool = false
-}
-
-pub fn Exclusions.none() -> Exclusions {
-    let names: Vec<str> = []
-    let paths: Vec<str> = []
-    Exclusions { names, paths }
-}
-
-pub fn Exclusions.workspace() -> Exclusions {
-    let paths: Vec<str> = []
-    Exclusions { names: [".git", ".blood", ".swarm-logs"], paths }
-}
-
 pub fn root_value_of(path: str) -> vein_core.Digest { digest_of_text(path) }
 
 pub fn env_value_digest(value: [u8]) -> vein_core.Digest { vein_core.Digest.hash_bytes(value) }
@@ -102,50 +85,6 @@ priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-priv fn tree_walk(cache: DigestCache, dir: str, prefix: str, excluded: Exclusions, mut hasher: vein_core.CanonicalHasher) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
-    let listing = std.sys.Fs.list_lossless(dir)?
-    if !listing.invalid.is_empty() { fail PathError { path: dir.clone() } }
-    let names = [entry.name.clone() for entry in listing.entries]
-    names.sort()
-    for name in names {
-        if excluded.names.contains(name) { continue }
-        let path = std.path.join(dir, name)
-        if excluded.paths.contains(path) { continue }
-        let relative: str = if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
-        let meta = std.sys.Fs.lstat(path)?
-        if meta.kind is .Dir {
-            tree_walk(cache, path, relative, excluded, mut hasher)?
-        } else if meta.kind is .File {
-            if excluded.sources_only && !is_source_name(name) { continue }
-            let .Some(digest) = cache.digest(path)? else { fail PathError { path: path.clone() } }
-            hasher.str("file")
-            hasher.str(relative)
-            hasher.bool(meta.mode & EXEC_MASK != 0)
-            hasher.digest(digest)
-        } else if meta.kind is .Symlink {
-            if excluded.sources_only && !is_source_name(name) && !is_directory(path) { continue }
-            hasher.str("link")
-            hasher.str(relative)
-            hasher.str(std.sys.Fs.read_link(path)?)
-            if path_exists(path) {
-                let followed = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
-                if !(followed.kind is .File) { fail PathError { path: path.clone() } }
-                let .Some(digest) = cache.digest(path)? else { fail PathError { path: path.clone() } }
-                hasher.bool(followed.mode & EXEC_MASK != 0)
-                hasher.digest(digest)
-            }
-        } else {
-            fail PathError { path: path.clone() }
-        }
-    }
-}
-
-pub fn tree_digest_of(cache: DigestCache, dir: str, excluded: Exclusions) -> vein_core.Digest needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
-    let hasher = vein_core.CanonicalHasher.new("tree")
-    tree_walk(cache, dir, "", excluded, mut hasher)?
-    hasher.finish()
-}
-
 priv fn read_digest(cache: DigestCache, roots: RootMap, p: vein_core.RPath) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } {
     let path = roots.resolve(p)?
     try {
@@ -155,58 +94,14 @@ priv fn read_digest(cache: DigestCache, roots: RootMap, p: vein_core.RPath) -> O
     }
 }
 
-priv fn may_exist(roots: RootMap, p: vein_core.RPath) -> bool needs { std.sys.Fs } {
-    let .Some(path) = roots.resolve(p) else { return true }
-    try {
-        let _ = std.sys.Fs.lstat(path)?
-        true
-    } catch {
-        std.sys.IoError { kind, .. } => !(kind is .NotFound | .NotDir),
-    }
-}
-
-priv fn read_tree(cache: DigestCache, roots: RootMap, p: vein_core.RPath, excluded: Exclusions) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } {
-    let path = roots.resolve(p)?
-    try {
-        .Some(tree_digest_of(cache, path, excluded)?)
-    } catch {
-        std.sys.IoError { .. } => .None,
-        PathError { .. } => .None,
-    }
-}
-
-priv fn current_env(name: str) -> Option<vein_core.Digest> needs { std.sys.Env } {
-    let value = std.sys.Env.var_bytes(name)?
-    .Some(env_value_digest(value.view_of()))
-}
-
-pub layer FsOracle(move store: CasStore, move roots: RootMap, move excluded: Exclusions): vein_core.InputOracle needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    fn read_file(path: vein_core.RPath) -> Option<vein_core.Digest> { read_digest(store.digest_cache(), roots, path) }
-    fn exists(path: vein_core.RPath) -> bool { may_exist(roots, path) }
-    fn env_digest(name: str) -> Option<vein_core.Digest> { current_env(name) }
-    fn tree_digest(path: vein_core.RPath) -> Option<vein_core.Digest> { read_tree(store.digest_cache(), roots, path, excluded) }
-    fn root_value_digest(root: vein_core.Root) -> Option<vein_core.Digest> {
-        let path = roots.lookup(root)?
-        .Some(root_value_of(path))
-    }
-    fn has_blob(digest: vein_core.Digest) -> bool { store.has_blob(digest) }
-}
-
 priv fn snapshot_read(cache: DigestCache, roots: RootMap, p: vein_core.RPath, files: Map<str, vein_core.Digest>) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } {
     if p.root() == .Ws && files.get_view(p.rel()) is .Some(known) { return .Some(known.to_owned()) }
     read_digest(cache, roots, p)
 }
 
-priv fn snapshot_tree(cache: DigestCache, roots: RootMap, p: vein_core.RPath, excluded: Exclusions, tree: vein_core.Digest) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } {
-    if p.root() == .Ws && p.rel().is_empty() { return .Some(tree) }
-    read_tree(cache, roots, p, excluded)
-}
-
-pub layer SnapshotOracle(move store: CasStore, move roots: RootMap, move excluded: Exclusions, move files: Map<str, vein_core.Digest>, tree: vein_core.Digest): vein_core.InputOracle needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+pub layer SnapshotOracle(move store: CasStore, move roots: RootMap, move files: Map<str, vein_core.Digest>, tree: vein_core.Digest): vein_core.InputOracle needs { std.sys.Fs, std.sys.Clock } {
     fn read_file(path: vein_core.RPath) -> Option<vein_core.Digest> { snapshot_read(store.digest_cache(), roots, path, files) }
-    fn exists(path: vein_core.RPath) -> bool { may_exist(roots, path) }
-    fn env_digest(name: str) -> Option<vein_core.Digest> { current_env(name) }
-    fn tree_digest(path: vein_core.RPath) -> Option<vein_core.Digest> { snapshot_tree(store.digest_cache(), roots, path, excluded, tree) }
+    fn tree_digest(path: vein_core.RPath) -> Option<vein_core.Digest> { if path.root() == .Ws && path.rel().is_empty() { .Some(tree) } else { .None } }
     fn root_value_digest(root: vein_core.Root) -> Option<vein_core.Digest> {
         let path = roots.lookup(root)?
         .Some(root_value_of(path))

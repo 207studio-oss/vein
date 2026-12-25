@@ -6,7 +6,7 @@ priv fn check_settle() needs { std.sys.Clock } {
 
 priv fn check_uncached(compiler: Compiler, scratch: str) -> vein_core.Digest needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, PathError } {
     std.sys.Fs.remove_tree(scratch)?
-    compiler.identity(DigestCache.open(scratch))?
+    measure_toolchain(DigestCache.open(scratch), compiler)?.digest
 }
 
 priv fn check_measured(compiler: Compiler, cache: DigestCache, scratch: str) -> ToolchainState needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, PathError, CheckFailed } {
@@ -115,7 +115,7 @@ priv fn check_overwrite(path: str, text: str) needs { std.sys.Fs } fails { std.s
 
 priv fn check_std_digest(prefix: str, cache: DigestCache) -> vein_core.Digest needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, PathError } {
     check_settle()
-    Compiler { path: std.path.join(prefix, "bin/blood") }.identity(cache)?
+    measure_toolchain(cache, Compiler { path: std.path.join(prefix, "bin/blood") })?.digest
 }
 
 priv fn check_std_history(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, PathError, CheckFailed } {
@@ -181,7 +181,7 @@ priv fn check_workspace(ws: str) needs { std.sys.Fs } fails { std.sys.IoError } 
     check_write(std.path.join(ws, "blood-lint.json"), "{}")?
     check_write(std.path.join(ws, "notes.txt"), "notes")?
     check_write(std.path.join(ws, "tool.sh"), "#!/bin/sh\n")?
-    set_file_bits(std.path.join(ws, "tool.sh"), true)?
+    vein_sys.set_file_executable(std.path.join(ws, "tool.sh"), true)?
     check_write(std.path.join(ws, ".git/config.blood"), "ignored")?
     check_write(std.path.join(ws, ".blood/package.blood"), "ignored")?
     check_write(std.path.join(ws, ".swarm-logs/x.blood"), "ignored")?
@@ -191,33 +191,43 @@ priv fn check_workspace(ws: str) needs { std.sys.Fs } fails { std.sys.IoError } 
     std.sys.Fs.symlink("../notes.txt", std.path.join(ws, "crates/note-link"))?
 }
 
-priv fn check_against_reference(ws: str, scratch: str, sources_only: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, PathError, CheckFailed } {
-    let store = std.path.join(ws, "store")
-    let output = std.path.join(ws, "bin/out")
-    let excluded = Exclusions { names: [".git", ".blood", ".swarm-logs"], paths: [store.clone(), output.clone()], sources_only }
-    let listing = Exclusions { names: [".git", ".blood", ".swarm-logs"], paths: [store.clone()] }
-    let cache = DigestCache.open(std.path.join(scratch, "reference"))
-    let rules = WalkRules { names: [".git", ".blood", ".swarm-logs"], hidden: [store.clone()], untraced: [output.clone()], sources_only }
-    let index = DigestIndex.load(DigestCache.open(std.path.join(scratch, "packed")), "index", ws)
-    let found = WorkspaceSnapshot.take(mut index, ws, rules)?
-    let old = trace_inputs(cache, ws, excluded)?
-    check_that(found.reads == old.reads, "reads")?
-    check_that(found.sources == old.sources && found.sources.len() == 8, "sources ${found.sources.len()}")?
-    check_that(found.tree == tree_digest_of(cache, ws, excluded)?, "tree digest")?
-    check_that([m.path.clone() for m in found.manifests] == find_manifests(ws, listing)?, "manifests")?
+priv fn check_snapshot(ws: str, cache: str, sources_only: bool) -> WorkspaceSnapshot needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    let rules = WalkRules { names: [".git", ".blood", ".swarm-logs"], hidden: [std.path.join(ws, "store")], untraced: [std.path.join(ws, "bin/out")], sources_only }
+    let index = DigestIndex.load(DigestCache.open(cache), "index", ws)
+    WorkspaceSnapshot.take(mut index, ws, rules)?
 }
 
-test "vein_runtime snapshot equals the reference walks" {
+priv fn check_snapshot_contents(ws: str, cache: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, PathError, CheckFailed } {
+    let sources = check_snapshot(ws, cache, true)?
+    let everything = check_snapshot(ws, cache, false)?
+    let traced: Vec<str> = [source.path.rel().clone() for source in sources.sources]
+    let listed = std.text.join(traced, " ")
+    check_that(listed == "blood-lint.json crates/one/package.blood crates/one/src/deep/er/a.blood crates/one/src/link.blood crates/one/src/z.blood crates/two/package.blood package.lock workspace.blood", "sources: $listed")?
+    let manifests: Vec<str> = [manifest.path[ws.len() + 1..manifest.path.len()].clone() for manifest in sources.manifests]
+    check_that(std.text.join(manifests, " ") == "crates/one/package.blood crates/two/package.blood workspace.blood", "manifests")?
+    check_that(sources.reads.len() == sources.sources.len() + 1 && everything.sources == sources.sources, "reads")?
+
+    for ignored in [".git/config.blood", ".blood/package.blood", "store/package.blood", "bin/out"] {
+        check_write(std.path.join(ws, ignored), "changed")?
+    }
+    check_that(check_snapshot(ws, cache, false)?.tree == everything.tree, "excluded paths are not part of the tree")?
+    check_write(std.path.join(ws, "notes.txt"), "other notes")?
+    check_that(check_snapshot(ws, cache, true)?.tree == sources.tree, "a source walk ignores other files")?
+    check_that(check_snapshot(ws, cache, false)?.tree != everything.tree, "a full walk sees every file")?
+    check_write(std.path.join(ws, "crates/one/src/z.blood"), "namespace one\n// edited\n")?
+    let edited = check_snapshot(ws, cache, true)?.tree
+    check_that(edited != sources.tree, "a source edit changes the tree")?
+    vein_sys.set_file_executable(std.path.join(ws, "crates/one/src/z.blood"), true)?
+    check_that(check_snapshot(ws, cache, true)?.tree != edited, "the executable bit is part of the tree")?
+}
+
+test "vein_runtime snapshot records exactly the traced files of a workspace" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-snapshot")?
         defer std.test.TempDir.close_quiet(move t)
         let ws = std.path.join(std.sys.Fs.resolve(t.path())?, "ws")
         check_workspace(ws)?
-        check_against_reference(ws, t.path(), true)?
-        check_against_reference(ws, t.path(), false)?
-        check_settle()
-        check_against_reference(ws, t.path(), true)?
-        check_against_reference(ws, t.path(), false)?
+        check_snapshot_contents(ws, std.path.join(t.path(), "cache"))?
     }
 }
 
@@ -255,7 +265,7 @@ test "vein_runtime digest index is written once and only when something changed"
 
 priv fn check_reference_probe(job: Job, found: Invocation) -> (vein_core.UnitId, vein_core.ProbeId) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, PathError, StoreError } {
     let cache = DigestCache.open(std.path.join(job.store.root(), "reference"))
-    let toolchain = job.exec.compiler.identity(cache)?
+    let toolchain = measure_toolchain(cache, job.exec.compiler)?.digest
     let unit = vein_core.UnitSpec {
         package: "tiny@",
         kind: found.kind,

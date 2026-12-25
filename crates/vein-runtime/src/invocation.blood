@@ -35,7 +35,7 @@ priv fn takes_value(kind: vein_core.UnitKind, flag: str) -> bool {
         .Build => "-o --emit --opt --lto --pgo --emit-header --rt-prefix --state-type --target".split(" ").contains(flag),
         .Test => "-k --tag --skip-tag --engine --timeout --slowest --trials --shrink-probes".split(" ").contains(flag),
         .Lint => flag == "--entry",
-        .Check | .Run => false,
+        .Check => false,
     }
 }
 
@@ -45,7 +45,7 @@ priv fn is_switch(kind: vein_core.UnitKind, flag: str) -> bool {
         .Build => "--dev --release --asan --tsan --ubsan".split(" ").contains(flag),
         .Test => "--exact -x --fail-fast --all-reaching --list --dev --release --guard --asan --tsan --ubsan --show-output".split(" ").contains(flag),
         .Lint => flag == "--dead" || flag == "--dry-run",
-        .Check | .Run => false,
+        .Check => false,
     }
 }
 

@@ -44,11 +44,6 @@ priv fn mark_key(mark: FileMark) -> str {
     "${mark.size} ${mark.modified_ns} ${mark.ino} ${mark.dev} ${mark.changed_ns}"
 }
 
-priv fn mark_is_settled(mark: FileMark, now_ns: i64, window_ns: i64) -> bool {
-    let newest = if mark.changed_ns > mark.modified_ns { mark.changed_ns } else { mark.modified_ns }
-    now_ns - newest >= window_ns
-}
-
 priv fn index_path(cache: DigestCache, kind: str, name: str) -> str {
     "${cache.dir}/$kind/${digest_of_text(name).to_hex()}"
 }
@@ -169,7 +164,7 @@ priv fn index_digest(mut index: DigestIndex, path: str, before: FileMark) -> Opt
     let digest = hash_file(path)?
     index.hashed += 1
     let .Some(after) = follow_mark(path)? else { return .None }
-    if mark_key(after) == key && mark_is_settled(before, started_ns, index.window_ns) {
+    if mark_key(after) == key && stamps_are_settled(before.modified_ns, before.changed_ns, started_ns, index.window_ns) {
         record_entry(mut index, path, key, digest)
     } else {
         index.unsettled += 1

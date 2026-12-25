@@ -4,7 +4,7 @@ const COORDINATION_TIMEOUT_MS: u64 = 60_000
 const LONGEST_ADMISSION_BACKOFF_MS: u64 = 500
 const DEFAULT_HEADROOM_BYTES: u64 = 2_147_483_648
 const DEFAULT_SWAP_CEILING_BYTES: u64 = 4_294_967_296
-const LEASE_MAGIC: str = "VEIN-LEASE-1"
+const LEASE_MAGIC: str = "VEIN-LEASE-2"
 
 pub linear struct LeaseGuard {
     priv lock: vein_sys.FileLock
@@ -31,38 +31,19 @@ pub fn LeaseTable.open(store: CasStore) -> LeaseTable {
     LeaseTable { dir: store.path("leases") }
 }
 
-priv fn phase_tag(phase: vein_core.Phase) -> str {
-    match phase {
-        .Front => "front",
-        .Back => "back",
-        .Link => "link",
-    }
-}
-
-priv fn phase_from_tag(tag: str) -> Option<vein_core.Phase> {
-    match tag {
-        "front" => .Some(.Front),
-        "back" => .Some(.Back),
-        "link" => .Some(.Link),
-        _ => .None,
-    }
-}
-
 priv fn encode_lease(lease: vein_core.Lease) -> str {
-    "$LEASE_MAGIC\n${lease.unit.digest.to_hex()}\n${phase_tag(lease.phase)}\n${lease.bytes}\n${lease.cpu_slots}\n${lease.family}\n"
+    "$LEASE_MAGIC\n${lease.unit.digest.to_hex()}\n${lease.bytes}\n${lease.cpu_slots}\n${lease.family}\n"
 }
 
 priv fn decode_lease(text: str) -> Option<vein_core.Lease> {
     let lines = text.split("\n")
-    if lines.len() != 7 || lines[0] != LEASE_MAGIC { return .None }
-    let phase = phase_from_tag(lines[2])?
+    if lines.len() != 6 || lines[0] != LEASE_MAGIC { return .None }
     try {
         .Some(vein_core.Lease {
             unit: vein_core.UnitId { digest: vein_core.Digest.from_hex(lines[1])? },
-            family: lines[5].clone(),
-            phase,
-            bytes: std.num.parse_u64(lines[3])?,
-            cpu_slots: std.num.parse_u64(lines[4])?,
+            family: lines[4].clone(),
+            bytes: std.num.parse_u64(lines[2])?,
+            cpu_slots: std.num.parse_u64(lines[3])?,
         })
     } catch {
         vein_core.DigestError.InvalidLength(_) | vein_core.DigestError.InvalidHexByte(_) => .None,
@@ -117,9 +98,8 @@ pub fn LeaseTable.live(table: LeaseTable) -> Vec<vein_core.Lease> needs { std.sy
         let found = scan_leases(table.dir)?
         [lease.clone() for lease in found.live]
     } catch {
-        vein_sys.LockError.Timeout { path, .. } => fail StoreError.Lock { detail: "timed out on $path" },
-        vein_sys.LockError.Io { path, detail } => fail StoreError.Lock { detail: "$path: $detail" },
         std.sys.IoError { kind, path } => fail store_io(std.sys.io(kind, path)),
+        e => fail store_lock_error(e),
     }
 }
 
@@ -143,7 +123,7 @@ priv fn try_admit(dir: str, budget: vein_core.Budget, request: vein_core.Admissi
     let oversized = match vein_core.evaluate_admission(budget, found.live.view_of(), request) {
         .Admit => false,
         .AdmitOversizedSolo => true,
-        .Wait(_) => return .None,
+        .Wait => return .None,
     }
     .Some((create_lease(fresh_stem(dir), lease_of(request))?, oversized, found.live.len() + 1))
 }
@@ -152,7 +132,6 @@ priv fn lease_of(request: vein_core.AdmissionRequest) -> vein_core.Lease {
     vein_core.Lease {
         unit: request.unit,
         family: request.family.clone(),
-        phase: request.phase,
         bytes: request.predicted_bytes,
         cpu_slots: request.cpu_slots,
     }
@@ -178,9 +157,8 @@ pub fn LeaseTable.try_admit_solo(table: LeaseTable, request: vein_core.Admission
     let claimed = try {
         claim_solo(table.dir, request)?
     } catch {
-        vein_sys.LockError.Timeout { path, .. } => fail StoreError.Lock { detail: "timed out on $path" },
-        vein_sys.LockError.Io { path, detail } => fail StoreError.Lock { detail: "$path: $detail" },
         std.sys.IoError { kind, path } => fail store_io(std.sys.io(kind, path)),
+        e => fail store_lock_error(e),
     }
     match move claimed {
         .Some(guard) => .Acquired(guard, Admission { oversized: .None, waited_ms: 0 }),
@@ -200,9 +178,8 @@ pub fn LeaseTable.admit_with(
         let attempt = try {
             try_admit(table.dir, budget, request)?
         } catch {
-            vein_sys.LockError.Timeout { path, .. } => fail StoreError.Lock { detail: "timed out on $path" },
-            vein_sys.LockError.Io { path, detail } => fail StoreError.Lock { detail: "$path: $detail" },
             std.sys.IoError { kind, path } => fail store_io(std.sys.io(kind, path)),
+            e => fail store_lock_error(e),
         }
         let waited = (std.sys.Clock.now() - started) / 1_000_000
         match move attempt {
@@ -281,19 +258,7 @@ pub struct RssStore {
 
 pub fn RssStore.open(store: CasStore) -> RssStore { RssStore { dir: store.path("rss") } }
 
-priv fn rss_file(rss: RssStore, key: vein_core.RssKey) -> str {
-    let h = vein_core.CanonicalHasher.new("rss")
-    h.digest(key.unit.digest)
-    h.str(phase_tag(key.phase))
-    match key.warmth {
-        .Cold => h.u8(0),
-        .Warm { dirty_bucket } => {
-            h.u8(1)
-            h.u8(dirty_bucket)
-        }
-    }
-    "${rss.dir}/${h.finish().to_hex()}"
-}
+priv fn rss_file(rss: RssStore, unit: vein_core.UnitId) -> str { std.path.join(rss.dir, unit.digest.to_hex()) }
 
 priv fn read_peaks(path: str) -> Vec<u64> needs { std.sys.Fs } {
     let text = try {
@@ -327,23 +292,41 @@ priv fn append_peak(path: str, peak_bytes: u64) needs { std.sys.Fs } fails { std
     vein_sys.atomic_write(path, std.bytes.of_str(out).view_of())?
 }
 
-pub fn RssStore.record(rss: RssStore, key: vein_core.RssKey, peak_bytes: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
-    let path = rss_file(rss, key)
+pub fn RssStore.record(rss: RssStore, unit: vein_core.UnitId, peak_bytes: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+    let path = rss_file(rss, unit)
     try {
         let held = vein_sys.FileLock.acquire("$path.lock", COORDINATION_TIMEOUT_MS)?
         defer vein_sys.FileLock.release(move held)
         append_peak(path, peak_bytes)?
     } catch {
-        vein_sys.LockError.Timeout { path: at, .. } => fail StoreError.Lock { detail: "timed out on $at" },
-        vein_sys.LockError.Io { path: at, detail } => fail StoreError.Lock { detail: "$at: $detail" },
         std.sys.IoError { kind, path: at } => fail store_io(std.sys.io(kind, at)),
+        e => fail store_lock_error(e),
     }
 }
 
-pub fn RssStore.predict(rss: RssStore, key: vein_core.RssKey) -> u64 needs { std.sys.Fs } {
-    let predictor = vein_core.RssPredictor.new()
-    for peak in read_peaks(rss_file(rss, key)) {
-        predictor.record(key, peak)
+pub struct RssPeaks {
+    pub key: str
+    pub peaks: Vec<u64>
+}
+
+pub fn RssStore.listing(rss: RssStore) -> Vec<RssPeaks> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    try {
+        for entry in std.sys.Fs.list(rss.dir)? {
+            if !entry.name.contains(".") { names.push(entry.name.clone()) }
+        }
+    } catch {
+        std.sys.IoError { .. } => return [],
     }
-    predictor.predict(key)
+    names.sort()
+    let found: Vec<RssPeaks> = []
+    for name in names {
+        let peaks = read_peaks(std.path.join(rss.dir, name))
+        if !peaks.is_empty() { found.push(RssPeaks { key: name.clone(), peaks }) }
+    }
+    found
+}
+
+pub fn RssStore.predict(rss: RssStore, unit: vein_core.UnitId) -> u64 needs { std.sys.Fs } {
+    vein_core.predicted_rss_bytes(read_peaks(rss_file(rss, unit)).view_of())
 }

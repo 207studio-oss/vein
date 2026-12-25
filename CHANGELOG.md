@@ -4,21 +4,34 @@ All notable changes to VEIN are documented here. The format follows [Keep a Chan
 
 ## Unreleased
 
+### Changed
+
+- **Existing caches start cold.** The schema version is now `vein-2` and generations are stored as `VEIN-GEN-2`, so records written by earlier versions are never looked up, and recorded memory peaks start again. `vein status` still lists the old files in `rss/`; they are never read for admission and can be deleted. `vein verify` reports old generations as corrupt until `vein gc` removes them. Upgrade a `vein serve` host together with its clients.
+- Generations no longer store peak memory, duration or creation time, so every stored field is covered by the generation digest.
+- A compile's predicted memory is the largest of its last 8 recorded peaks, or 1 GiB without history.
+- `vein status` prints live leases as `<family> <size>, <n> cpu`. Lease records are `VEIN-LEASE-2`; while an older VEIN holds a lease in the same store, admission waits for it.
+
+## v0.2.0 - 2026-12-25
+
+Universal multi-platform release on **Blood 0.0.22** with native Windows execution CI, universal target caching, byte-identical SHA-256 gates on every host, and zero miss-path overhead.
+
 ### Added
 
-- **Windows runtime support (`vein-sys`, `vein-runtime`).** Implemented Windows path handling (`\` separators, drive-letter absolute paths, `parent_dir`, `;`-delimited `PATH`), `.exe` discovery without POSIX execute bits, `LOCALAPPDATA`/`USERPROFILE`/`TEMP` defaults, `IoChild.wait`/`abort` child process waiting in place of `wait4_rusage`, Windows lock/private-directory paths, `.exe`/`.dll`/`.lib` default output naming, and `LIB` in `FIXED_ENV`. Cross-compiled `vein.exe` and verified live cache `miss` → `hit` replay and `vein doctor` on Windows x64 (`207_Studio`).
+- **First-class Windows x86-64 support & native CI (`windows-latest`).** Full Windows runtime support (`vein-sys`, `vein-runtime`), `lld-link`/`link`/`LLVM-C.dll`/`VCToolsInstallDir`/`WindowsSdkDir` toolchain keying, and a native `windows-latest` CI job building `vein.exe` on official Blood `0.0.22` and verifying execution, cache hit replay, space-containing paths, and `stock == miss == hit` SHA-256 byte-identicality.
+- **Universal target caching.** All valid `--target` triples (Linux, macOS, Windows, iOS, WASM/WASI, Android) are now cacheable, with `wasm-ld`/`WASI_SYSROOT` keying and `.wasm` default output detection.
+- **Per-host SHA-256 byte-identicality CI gate.** Every CI host (`ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15`, `windows-latest`) verifies `stock == vein miss == vein hit` byte-for-byte.
 
 ### Changed
 
-- **VEIN wires `$VEIN_HOME/objs` into `BLOOD_OBJ_CACHE` automatically** (when `BLOOD_OBJ_CACHE` is unset and neither `VEIN_OBJ_CACHE=0` nor `VEIN_EPHEMERAL` is set) and excludes `BLOOD_OBJ_CACHE` from the cache key, letting cold worktrees and new commits reuse unchanged `.o` shards across builds with byte-identical outputs.
-- **VEIN auto-sizes `BLOOD_JOBS` from admission CPU slots and active leases.** When `BLOOD_JOBS` is unset (and `VEIN_AUTO_JOBS` is not `0`/`off`/`false`), VEIN sets `BLOOD_JOBS` to `max(1, slots / active_leases)` so solo true first builds use all cores while concurrent compiles share capacity without oversubscribing. `BLOOD_JOBS` is excluded from the cache key because it only changes parallelism, not output bytes.
-- **Incremental edits in a worktree with a saved session skip redundant `.blood` snapshots.** Automatic `VEIN_FORK` still snapshots cold/first builds of 1.5 s or more, and refreshes existing sessions only on compiles of 10 s or more (`VEIN_FORK=1` still snapshots every compile).
-- **CI runs on macOS and Linux arm64 in addition to Linux x86-64**, plus a Windows IR cross-compile gate (`x86_64-pc-windows-msvc`).
+- **Upgraded baseline to Blood `0.0.22`** (official ThinLTO+PGO binaries on Linux x64/arm64, macOS arm64, and Windows x64).
+- **Eliminated miss-path overhead.** Synchronous `.blood` session snapshots now default to off (`VEIN_FORK` defaults to `Never`; `VEIN_FORK=1` or `VEIN_FORK=auto` remains available), `BLOOD_OBJ_CACHE` is no longer diverted away from Blood's shared `~/.cache/blood/objs` by default, and toolchain hashing overlaps compilation whenever the toolchain summary is uncached (including after compiler/SDK upgrades).
+- **VEIN auto-sizes `BLOOD_JOBS` from admission CPU slots and active leases.** Solo cold builds use all available cores while concurrent compiles share capacity without oversubscribing (`BLOOD_JOBS` is excluded from the cache key). On Blood `0.0.22`, VEIN beats stock even on zero-cache cold builds (`1.33×` faster, `0.21%` wrapper overhead) and real 1-line code edits (`1.06×` faster) while staying 100% byte-identical.
 
 ### Fixed
 
-- **On macOS, `vein-blood-driver` compiles about as fast as stock `blood`.** `scripts/sync-driver.sh` built the driver without the ThinLTO and PGO that Blood's macOS release uses, so on an Apple M4 it retired about 35% more instructions on a one-line-edit rebuild. The script now does an instrumented, a training and an optimised pass on macOS (`VEIN_DRIVER_PGO=0` opts out). Linux keeps the plain build unless `VEIN_DRIVER_PGO=1` is set.
-- **On macOS, replacing the `clang` or `ld` on `PATH` no longer replays an old result.** Blood runs `clang` from `PATH`, but with Xcode or the Command Line Tools present VEIN only hashed the tools inside them, so a changed Homebrew, Nix or ccache `clang` could still hit. Both `PATH` tools are now part of the toolchain identity. Existing macOS entries miss once after upgrading if these tools were not already covered.
+- **Removed non-byte-identical precompiled `std` archive widening** from `patches/vein-driver.patch` that broke Linux sealing and increased binary size.
+- **Isolated `DEVELOPER_DIR` and `PATH` in toolchain tests** (`evidence_tests.blood`, `exec_tests.blood`), eliminating macOS CI timeouts (`23,633 ms -> 115 ms`).
+- **On macOS, replacing `clang`, `ld`, or `wasm-ld` on `PATH` invalidates the toolchain key.**
 
 ## v0.1.0 - 2026-12-24
 

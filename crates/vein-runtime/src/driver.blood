@@ -90,18 +90,13 @@ priv fn elapsed_ms(since: u64) -> u64 needs { std.sys.Clock } {
     (std.sys.Clock.now() - since) / 1_000_000
 }
 
-priv fn exclusions_for(prepared: Prepared) -> Exclusions {
-    let paths: Vec<str> = [p.clone() for p in prepared.excluded_paths]
-    Exclusions { names: [".git", ".blood", ".swarm-logs"], paths, sources_only: prepared.invocation.kind != .Test }
-}
-
 priv fn roots_for(prepared: Prepared) -> RootMap {
     let roots = RootMap.new()
     roots.bind(.Ws, prepared.checkout.root)
     roots
 }
 
-priv fn walk_rules(store: CasStore, checkout: Checkout, kind: vein_core.UnitKind, excluded_paths: Vec<str>) -> WalkRules {
+priv fn walk_rules(store: CasStore, kind: vein_core.UnitKind, excluded_paths: Vec<str>) -> WalkRules {
     let untraced: Vec<str> = []
     for i in 1..excluded_paths.len() {
         untraced.push(excluded_paths[i].clone())
@@ -115,7 +110,7 @@ priv fn walk_rules(store: CasStore, checkout: Checkout, kind: vein_core.UnitKind
 }
 
 priv fn take_snapshot(job: Job, prepared: Prepared, mut index: DigestIndex) -> WorkspaceSnapshot needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
-    let rules = walk_rules(job.store, job.checkout, prepared.invocation.kind, prepared.excluded_paths)
+    let rules = walk_rules(job.store, prepared.invocation.kind, prepared.excluded_paths)
     WorkspaceSnapshot.take(mut index, job.checkout.root, rules)?
 }
 
@@ -206,7 +201,7 @@ priv fn exclusion_paths(job: Job, invocation: Invocation) -> Vec<str> fails { De
 priv fn gather_facts(job: Job, invocation: Invocation, excluded_paths: Vec<str>, mut index: DigestIndex) -> Gathered needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Declined, std.sys.IoError, PathError } {
     let checkout = job.checkout
     let here = working_dir(checkout)
-    let rules = walk_rules(job.store, checkout, invocation.kind, excluded_paths)
+    let rules = walk_rules(job.store, invocation.kind, excluded_paths)
     let snapshot = try {
         WorkspaceSnapshot.take(mut index, checkout.root, rules)?
     } catch {
@@ -230,7 +225,7 @@ priv fn session_lineage(root: str, manifests: Vec<ManifestFile>) -> str needs { 
     let parts: Vec<str> = []
     for manifest in manifests {
         let rel: str = below(root, manifest.path) ?? manifest.path.clone()
-        parts.push("$rel=${digest_of_text(manifest.text).to_hex()}")
+        parts.push("$rel=${(manifest.digest ?? digest_of_text("")).to_hex()}")
     }
     parts.sort()
     let lock = std.path.join(root, "package.lock")
@@ -314,18 +309,13 @@ priv fn moved_since(job: Job, prepared: Prepared, mut index: DigestIndex) -> boo
     }
 }
 
-priv fn holds_against(store: CasStore, prepared: Prepared, snapshot: WorkspaceSnapshot, move generation: vein_core.Generation, with_blobs: bool) -> Option<vein_core.Generation> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+priv fn holds_against(store: CasStore, prepared: Prepared, snapshot: WorkspaceSnapshot, move generation: vein_core.Generation) -> Option<vein_core.Generation> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let files = snapshot.files.clone()
-    provide { SnapshotOracle(store.duplicate(), roots_for(prepared), exclusions_for(prepared), files, snapshot.tree) } {
+    provide { SnapshotOracle(store.duplicate(), roots_for(prepared), files, snapshot.tree) } {
         try {
-            if with_blobs {
-                .Some(vein_core.validate(generation)?.into_inner())
-            } else {
-                vein_core.validate_inputs(generation)?
-                .Some(generation)
-            }
+            .Some(vein_core.validate(generation)?)
         } catch {
-            vein_core.ValidationError.FileMismatch(_) | vein_core.ValidationError.UnexpectedFile(_) | vein_core.ValidationError.EnvMismatch(_) => .None,
+            vein_core.ValidationError.FileMismatch(_) => .None,
             vein_core.ValidationError.TreeMismatch(_) | vein_core.ValidationError.RootValueMismatch(_) | vein_core.ValidationError.MissingBlob(_) => .None,
         }
     }
@@ -413,7 +403,7 @@ priv fn replay_generation(job: Job, prepared: Prepared, digest: vein_core.Digest
     let replayed: Looked = try {
         let loaded = store.load_generation(digest)?
         if contract_refusal(prepared, loaded) is .Some(_) { return .Absent }
-        let .Some(generation) = holds_against(store, prepared, prepared.evidence.snapshot, move loaded, true) else { return .Absent }
+        let .Some(generation) = holds_against(store, prepared, prepared.evidence.snapshot, move loaded) else { return .Absent }
         let stdout = store.get_blob(generation.stdout)?
         let stderr = store.get_blob(generation.stderr)?
         let .Some(dests) = replayed_destinations(prepared, generation.outputs) else { return .Absent }
@@ -479,12 +469,23 @@ priv fn compiler_command(exec: ExecutionSpec, args: [str], cwd: str, blood_jobs:
     spec
 }
 
-pub fn run_daemon_command(action: str) -> i32 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { DriverError } {
+@derive(Copy, Eq, Show)
+pub enum DaemonAction { Start, Stop, Status }
+
+pub fn DaemonAction.name(action: DaemonAction) -> str {
+    match action {
+        .Start => "start",
+        .Stop => "stop",
+        .Status => "status",
+    }
+}
+
+pub fn DaemonAction.run(action: DaemonAction) -> i32 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { DriverError } {
     let exec = with_bundle(ExecutionSpec.resolve(Compiler.locate()?), default_store_root())
     refuse_daemon(exec)?
     let spec = vein_sys.CommandSpec.new(exec.compiler.path)
     spec.arg("daemon")
-    spec.arg(action)
+    spec.arg(action.name())
     apply_daemon_env(mut spec, "1", exec.vein_driver && shared_requested().is_some())
     apply_bundle_env(mut spec, exec.lib_bundle)
     let out = try {
@@ -506,7 +507,11 @@ priv fn inherit_child(exec: ExecutionSpec, args: [str], cwd: str) -> i32 needs {
         std.sys.arg(mut cmd, arg)
     }
     cmd.cwd = cwd.clone()
-    cmd.env = .Some(inherited_environment(exec))
+    cmd.env = .Some(try {
+        vein_sys.child_environment(compiler_command(exec, args, cwd, .None, .None))?
+    } catch {
+        e => fail DriverError.Execution { detail: process_detail(e) },
+    })
     let options = std.sys.SpawnOptions {
         stdin: .Inherit,
         stdout: .Inherit,
@@ -554,7 +559,7 @@ priv fn output_held(paths: Vec<str>) -> DriverError needs { std.sys.Env } {
     DriverError.Execution { detail: "another build holds the output ${std.text.join(paths, ", ")} or its lock under ${output_lock_location()} is unusable; the compiler was not started" }
 }
 
-priv fn bypass(exec: ExecutionSpec, args: [str], cwd: str, why: str) -> RunOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+priv fn bypass(exec: ExecutionSpec, args: [str], cwd: str, why: str) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
     let started = std.sys.Clock.now()
     let here: str = try {
         std.sys.Fs.resolve(cwd)?
@@ -599,13 +604,9 @@ priv fn capture_outputs(store: CasStore, prepared: Prepared, staging: Staging, n
     tainted
 }
 
-priv fn own_peak(job: Job, prepared: Prepared, measured: Option<u64>) -> Option<u64> needs { std.sys.Env } {
-    if daemon_may_compile(job.exec, prepared.invocation.kind, job.args.view_of()) { .None } else { measured }
-}
-
 priv fn record_peak(job: Job, prepared: Prepared, measured: Option<u64>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    if own_peak(job, prepared, measured) is .Some(peak) {
-        let _: Result<(), StoreError> = try RssStore.open(job.store).record(rss_key(prepared), peak)
+    if measured is .Some(peak) && !daemon_may_compile(job.exec, prepared.invocation.kind, job.args.view_of()) {
+        let _: Result<(), StoreError> = try RssStore.open(job.store).record(prepared.unit, peak)
     }
 }
 
@@ -615,7 +616,7 @@ struct Baseline {
 }
 
 priv fn stamp_rules(job: Job, prepared: Prepared) -> WalkRules {
-    walk_rules(job.store, job.checkout, prepared.invocation.kind, prepared.excluded_paths)
+    walk_rules(job.store, prepared.invocation.kind, prepared.excluded_paths)
 }
 
 priv fn compile_baseline(job: Job, prepared: Prepared) -> Baseline needs { std.sys.Fs } {
@@ -761,9 +762,6 @@ priv fn publish(job: Job, prepared: Prepared, staging: Staging, out: vein_sys.Pr
         stdout: store.put_bytes(out.stdout.view_of())?,
         stderr: store.put_bytes(out.stderr.view_of())?,
         exit_code: out.exit_code,
-        peak_rss_bytes: own_peak(job, prepared, out.max_rss_bytes) ?? 0,
-        duration_ms: out.duration_ms,
-        created_unix: vein_sys.now_unix(),
     }
     if contract_refusal(prepared, generation) is .Some(why) { fail Declined { why: "not stored: $why" } }
     let digest = store.put_generation(generation)?
@@ -811,12 +809,12 @@ priv fn configured_remote() -> Remote needs { std.sys.Env } {
 
 priv fn inputs_still_match(store: CasStore, prepared: Prepared, generation: vein_core.Generation) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let files = prepared.evidence.snapshot.files.clone()
-    provide { SnapshotOracle(store.duplicate(), roots_for(prepared), exclusions_for(prepared), files, prepared.evidence.snapshot.tree) } {
+    provide { SnapshotOracle(store.duplicate(), roots_for(prepared), files, prepared.evidence.snapshot.tree) } {
         try {
             vein_core.validate_inputs(generation)?
             true
         } catch {
-            vein_core.ValidationError.FileMismatch(_) | vein_core.ValidationError.UnexpectedFile(_) | vein_core.ValidationError.EnvMismatch(_) => false,
+            vein_core.ValidationError.FileMismatch(_) => false,
             vein_core.ValidationError.TreeMismatch(_) | vein_core.ValidationError.RootValueMismatch(_) | vein_core.ValidationError.MissingBlob(_) => false,
         }
     }
@@ -865,10 +863,6 @@ priv fn snapshot_quietly(store: CasStore, prepared: Prepared, sources: Vec<vein_
     let _: Result<SnapshotOutcome, StoreError> = try store.snapshot_session(prepared.checkout.root, prepared.session_unit, sources.view_of())
 }
 
-priv fn rss_key(prepared: Prepared) -> vein_core.RssKey {
-    vein_core.RssKey { unit: prepared.unit, phase: .Back, warmth: .Cold }
-}
-
 priv fn release_admission(move admitted: Option<LeaseGuard>) needs { std.sys.Fs } {
     match move admitted {
         .Some(guard) => LeaseGuard.release(move guard),
@@ -886,10 +880,8 @@ priv fn admission_request(store: CasStore, prepared: Prepared) -> vein_core.Admi
     vein_core.AdmissionRequest {
         unit: prepared.unit,
         family: prepared.checkout.cwd_rel.clone(),
-        phase: .Back,
-        predicted_bytes: RssStore.open(store).predict(rss_key(prepared)),
+        predicted_bytes: RssStore.open(store).predict(prepared.unit),
         cpu_slots: 1,
-        priority: false,
     }
 }
 

@@ -142,3 +142,65 @@ test "vein_cli bench retries a prime that did not save and gives up after a boun
         assert check_order(dir)?.starts_with("prime prime")
     }
 }
+
+const CHECK_ENV_REPORT: str = "seen=$$(env | grep -E '^(VEIN_SERVE_WRITE_TOKEN|VEIN_EPHEMERAL|BLOOD_DB|BLOOD_DAEMON|BLOOD_KEPT)=' | sort | tr '\\n' ' ')\necho \"$$1: $$seen\" >> \"$$(dirname \"$$0\")/env.log\"\necho same > \"$$(dirname \"$$0\")/app\"\n"
+
+test "vein_cli bench keeps the caller's VEIN_ settings and BLOOD_DB from every child" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-bench-env")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let compiler = check_script(dir, "compiler", CHECK_ENV_REPORT)?
+        let vein = check_script(dir, "fake-vein", CHECK_ENV_REPORT)?
+        let bench = Bench { base: dir.clone(), compiler, vein }
+        let patch = std.sys.EnvPatch.new()
+            .set("VEIN_SERVE_WRITE_TOKEN", "leaked")?
+            .set("VEIN_EPHEMERAL", "1")?
+            .set("BLOOD_DB", "/leaked")?
+            .set("BLOOD_DAEMON", "1")?
+            .set("BLOOD_KEPT", "yes")?
+        provide { std.sys.Env.Overlay(patch) } {
+            let _ = plain_build(bench, dir)?
+            let _ = vein_build(bench, Settings { home: dir.clone() }, dir)?
+            prime(bench, dir)?
+            assert run_timed(server_command(bench))?.exit_code == 0
+            assert run_timed(watch_command(bench, dir, dir))?.exit_code == 0
+        }
+        let clean = "BLOOD_DAEMON=0 BLOOD_KEPT=yes "
+        assert std.sys.Fs.read_text(std.path.join(dir, "env.log"))? == "build: $clean\nblood: $clean\ntoolchain: $clean\nserve: $clean\nwatch: $clean\n"
+    }
+}
+
+priv fn check_helper_parent(dir: str) needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { BenchError } {
+    let bench = Bench { base: dir.clone(), compiler: "unused", vein: std.path.join(dir, "fake-vein") }
+    let _ = start_helper(watch_command(bench, dir, dir), std.path.join(dir, "watch.log"))?
+    std.sys.Clock.sleep(std.time.millis(60_000))
+}
+
+test "vein_cli bench watch helper stops with its supervised parent" {
+    provide { std.os.Libc, std.sys.Host } {
+        if std.sys.Env.var("VEIN_CLI_BENCH_PARENT") is .Some(dir) {
+            check_helper_parent(dir)?
+            return
+        }
+        let t = std.test.TempDir.with_prefix("vein-cli-bench-group")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let vein = check_script(dir, "fake-vein", "echo $$$$ > '$dir/helper'\nexec sleep 60\n")?
+        let bench = Bench { base: dir.clone(), compiler: "unused", vein }
+        assert parse(watch_command(bench, dir, dir).args.view_of())? is .Watch { supervised: true, .. }
+        let parent = vein_sys.CommandSpec.new("/bin/sh")
+        for arg in ["-c", "exec \"$$@\" > /dev/null 2>&1", "sh"] {
+            parent.arg(arg)
+        }
+        parent.arg(std.sys.Fs.resolve(std.sys.Process.self_path()?)?)
+        for arg in std.os.args() {
+            parent.arg(arg)
+        }
+        parent.env("VEIN_CLI_BENCH_PARENT", dir)
+        let ready = std.path.join(dir, "helper")
+        let started = std.sys.Clock.now()
+        assert supervise(mut parent) { => check_written(ready) || std.sys.Clock.now() - started > 20_000_000_000 }? == 0
+        assert check_gone(check_number(ready)?)
+    }
+}

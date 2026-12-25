@@ -51,30 +51,18 @@ priv fn generation() -> Generation fails { RPathError } {
     Generation {
         unit: UnitId { digest: d("u") },
         probe: ProbeId { digest: d("p") },
-        reads: [Read.Absent { path: at("x")? }, Read.Env { name: "E", value: .None }],
+        reads: [Read.File { path: at("x")?, digest: d("x") }, Read.Tree { path: at("t")?, digest: d("t") }],
         outputs: [artifact("b")?, artifact("a")?],
         stdout: d("out"),
         stderr: d("out"),
         exit_code: 0,
-        peak_rss_bytes: 1,
-        duration_ms: 2,
-        created_unix: 3,
     }
-}
-
-test "telemetry does not affect the generation digest" {
-    let base = generation()?
-    let later = generation()?
-    later.peak_rss_bytes = 999
-    later.duration_ms = 999
-    later.created_unix = 999
-    assert base.digest() == later.digest()
 }
 
 test "reads, outputs and exit code affect the generation digest" {
     let base = generation()?.digest()
     let reads = generation()?
-    reads.reads.push(Read.Absent { path: at("y")? })
+    reads.reads.push(Read.File { path: at("y")?, digest: d("y") })
     assert reads.digest() != base
     let outputs = generation()?
     outputs.outputs.push(artifact("c")?)
@@ -138,30 +126,4 @@ test "session rejects duplicate source paths and store entries" {
     let files: Vec<SourceFile> = [SourceFile { path: at("a")?, digest: d("1") }, SourceFile { path: at("a")?, digest: d("2") }]
     assert session_error(move files, []) == "session lists source file twice: Ws:a"
     assert session_error([], [artifact("s")?, artifact("s")?]) == "session lists store entry twice: Ws:s"
-}
-
-priv fn view_error(name: str, move entries: Vec<OutputArtifact>) -> str {
-    try {
-        let _v = View.new(name, [], move entries)?
-        "ok"
-    } catch {
-        e => e.render()
-    }
-}
-
-test "view rejects empty names and duplicate destinations" {
-    assert view_error("", []) == "view name is empty"
-    let clash = artifact("bin")?
-    clash.blob = d("different")
-    assert view_error("v", [artifact("bin")?, clash]) == "view has two entries for Ws:bin"
-}
-
-test "view pins a deterministic set of generations and entries" {
-    let low = d("g1")
-    let high = d("g2")
-    let v = View.new("main", [high, low, high], [artifact("b")?, artifact("a")?])?
-    assert v.name() == "main"
-    assert v.generations().len() == 2
-    assert v.generations()[0] < v.generations()[1]
-    assert v.entries()[0].path.rel() == "a"
 }

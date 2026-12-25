@@ -77,7 +77,7 @@ priv fn daemon_refusal() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys
 }
 
 priv fn watch_rules(on: Watched) -> WalkRules {
-    walk_rules(on.store, on.checkout, on.invocation.kind, on.excluded_paths)
+    walk_rules(on.store, on.invocation.kind, on.excluded_paths)
 }
 
 priv fn ancestor_stamps(root: str, mut marks: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {

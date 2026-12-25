@@ -63,11 +63,13 @@ test "paths order by root then rel" {
 }
 
 test "every root tag decodes to itself and unknown tags do not" {
-    for tag in 0..6 {
+    for tag in 0..2 {
         let .Some(root) = Root.from_tag(tag.to_u8()) else { fail RPathError.EmptySegment }
         assert root.tag() == tag.to_u8()
     }
-    assert Root.from_tag(6) is .None
+    for tag in 2..6 {
+        assert Root.from_tag(tag.to_u8()) is .None
+    }
     assert Root.from_tag(255) is .None
 }
 
@@ -80,7 +82,7 @@ priv fn token_digest(a: ArgToken) -> Digest {
 test "literal and path tokens with equal text hash differently" {
     let lit = token_digest(.Literal("src"))
     assert lit != token_digest(.Path(RPath.new(.Ws, "src")?))
-    assert token_digest(.Path(RPath.new(.Ws, "src")?)) != token_digest(.Path(RPath.new(.Tmp, "src")?))
+    assert token_digest(.Path(RPath.new(.Ws, "src")?)) != token_digest(.Path(RPath.new(.Store, "src")?))
 }
 
 test "errors and paths render readably" {

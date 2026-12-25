@@ -12,14 +12,14 @@ VEIN is a content-addressed cache in front of the Blood compiler. Version 0.1.0 
 
 | Crate | Role | Depends on |
 | :--- | :--- | :--- |
-| `vein-core` | Pure domain model: BLAKE3 digests and canonical hashing (`digest.blood`), cache identities `UnitSpec`/`ProbeSpec` and generations (`model.blood`), the binary codec (`codec.blood`), workspace-relative paths (`path.blood`), replay validation and fork selection (`validate.blood`), memory predictions (`sched.blood`) and byte sizes (`size.blood`). It uses no system services; validation asks an abstract `InputOracle` that `vein-runtime` provides. | nothing |
+| `vein-core` | Pure domain model: BLAKE3 digests and canonical hashing (`digest.blood`), cache identities `UnitSpec`/`ProbeSpec` and generations (`model.blood`), the binary codec (`codec.blood`), workspace-relative paths (`path.blood`), replay validation and fork selection (`validate.blood`), memory admission (`sched.blood`) and byte sizes (`size.blood`). It uses no system services; validation asks an abstract `InputOracle` that `vein-runtime` provides. | nothing |
 | `vein-sys` | OS layer: atomic writes and owner-only (0700) directories (`fs_ops.blood`), exclusive file locks with timed back-off (`lock.blood`), child processes with exit status and peak RSS (`process.blood`), host memory and pressure (`memory.blood`) and host triples (`platform.blood`). | `vein-core` |
-| `vein-runtime` | The cache: store (`store.blood`), workspace snapshots (`snapshot.blood`), toolchain identity (`toolchain.blood`), manifest checks (`checkout.blood`), invocation classification (`invocation.blood`), the run pipeline (`driver.blood`), output staging and locks (`staging.blood`, `outputs.blood`), singleflight (`singleflight.blood`), admission (`leases.blood`), sessions (`session.blood`, `fork_policy.blood`), library bundles (`bundle.blood`), the remote client (`remote.blood`), the cache server (`server.blood`) and `vein watch` (`watch.blood`). | `vein-core`, `vein-sys`, Blood's `http` and `tls` packages |
+| `vein-runtime` | The cache: store (`store.blood`), workspace snapshots (`snapshot.blood`), toolchain identity (`toolchain.blood`), manifest parsing and checks (`manifest.blood`, `checkout.blood`), invocation classification (`invocation.blood`), the run pipeline (`driver.blood`), output staging and locks (`staging.blood`, `outputs.blood`), singleflight (`singleflight.blood`), admission (`leases.blood`), sessions (`session.blood`, `fork_policy.blood`), library bundles (`bundle.blood`), the remote client (`remote.blood`), the cache server (`server.blood`) and `vein watch` (`watch.blood`). | `vein-core`, `vein-sys`, Blood's `http` and `tls` packages |
 | `vein-cli` | The `vein` command (`cli.blood`) and its reports. | all of the above |
 
 ## The store
 
-The store root is `$VEIN_HOME`, or `$HOME/.cache/vein` when it is unset (`store.blood`). Opening it creates:
+The store root is `$VEIN_HOME`, or `$HOME/.cache/vein` when it is unset (`store.blood`). `StoreCategory` is the registry of its directories; opening the store creates them from it, except `staging/` and `lib/`, which appear when first used:
 
 | Directory | Contents |
 | :--- | :--- |
@@ -27,16 +27,20 @@ The store root is `$VEIN_HOME`, or `$HOME/.cache/vein` when it is unset (`store.
 | `generations/` | Encoded generations (one stored compile result) named by their digest |
 | `probes/` | For each cache key, the generations recorded under it |
 | `sessions/` | Snapshots of a worktree's `.blood/store-main`, per session unit |
-| `views/` | Named roots that pin generations and blobs against garbage collection |
 | `digest_cache/` | File-identity → digest records and indexes for the workspace and toolchain walks, and the compiler version record |
-| `rss/` | Peak-RSS history per compile unit, for admission |
+| `rss/` | The last 8 peak RSS values of each compile unit, in a file named by its unit id |
 | `leases/` | Live admission leases |
-| `locks/` | Flight locks, probe record locks and the GC gate |
+| `locks/` | Flight locks, probe record locks, library bundle locks and the GC locks |
+| `objs/` | The compiler's object cache (`BLOOD_OBJ_CACHE`) |
 | `tmp/` | Staging for objects being ingested |
+| `staging/` | Compiler outputs before they are stored and installed |
+| `lib/` | Sealed library bundles (mode 0700) |
 
-Digests are 32-byte BLAKE3 values written as 64 lowercase hex characters. Canonical identities hash a schema version (`vein-1`) and a domain name before their fields (`digest.blood`, `model.blood`). Objects are written atomically (temporary file, then rename) and verified when read: a blob must hash to its name, a generation must re-encode to its digest (`store.blood`). Encoded records start with a magic string (`VEIN-GEN-1`, `VEIN-SESSION-1`, `VEIN-VIEW-1`, `VEIN-INDEX-1`).
+A file-identity record is written only once the file has been still for 100 ms. When both its modification and change times have no sub-second part, as on a file system with whole-second stamps, it must be at least 2 s old.
 
-Builds hold a shared lease on the store; `vein gc` takes it exclusively, so collection never runs underneath a build.
+Digests are 32-byte BLAKE3 values written as 64 lowercase hex characters. Canonical identities hash a schema version (`vein-2`) and a domain name before their fields (`digest.blood`, `model.blood`). Objects are written atomically (temporary file, then rename) and verified when read: a blob must hash to its name, a generation must re-encode to its digest (`store.blood`). Encoded records start with a magic string (`VEIN-GEN-2`, `VEIN-SESSION-1`, `VEIN-INDEX-1`), and live lease records with `VEIN-LEASE-2`. A generation holds only fields its digest covers: the unit, probe, reads, outputs, stdout, stderr and exit code.
+
+Builds hold a shared lease on the store; `vein gc` takes it exclusively, so collection never runs underneath a build. A lock that fails for any reason other than another holder is reported at once as a store I/O error.
 
 ## Cache keys
 
@@ -74,9 +78,15 @@ A bypass runs the compiler with the original arguments and environment, inheriti
 
 ### Native link inputs and target OSes
 
-Blood's `Ffi` manifest block has four `Link` blocks: `common`, `linux`, `macos` and `windows`. For a given target Blood merges `common` with the target OS's block and never reads the paths in the others; it only validates them as text. VEIN does not trace C sources, libraries or linker flags, so any of `c_sources`, `include_dirs`, `lib_dirs`, `ld_flags`, `c_flags`, `libs` or `frameworks` in a block the compile reads makes the run a bypass (`checkout.blood`).
+Blood's `Ffi` manifest block has four `Link` blocks: `common`, `linux`, `macos` and `windows`. For a given target Blood merges `common` with the target OS's block and never reads the paths in the others; it only validates them as text. VEIN does not trace C sources, libraries or linker flags, so any of `c_sources`, `include_dirs`, `lib_dirs`, `ld_flags`, `c_flags`, `libs` or `frameworks` in a block the compile reads makes the run a bypass (`manifest.blood`).
 
-The target OS is the `--target` spelling's OS component when one is given (`linux`, `windows`, or a `darwin`/`macos` prefix, as in Blood's own target parser), otherwise the host OS. Before looking for link fields, VEIN blanks the `Link` blocks of the other OSes. It keeps every block when it cannot tell which one is read: when `BLOOD_NATIVE_TARGET` is set (Blood may substitute the host for a spelling it does not accept), when the target names no OS VEIN recognizes, or when the manifest contains text its scanner does not follow (raw or interpolated strings, character literals, unbalanced braces). The manifest's bytes are part of the snapshot, so editing an inactive block still changes the key.
+The target OS is the `--target` spelling's OS component when one is given (`linux`, `windows`, or a `darwin`/`macos` prefix, as in Blood's own target parser), otherwise the host OS. The `Link` blocks of the other OSes are ignored. Every block counts when VEIN cannot tell which one is read: when `BLOOD_NATIVE_TARGET` is set (Blood may substitute the host for a spelling it does not accept) or the target names no OS VEIN recognizes. The manifest's bytes are part of the snapshot, so editing an inactive block still changes the key.
+
+### Manifests
+
+`manifest.blood` reads each `package.blood` and `workspace.blood` in one tokenizer pass into typed facts: the toolchain pin, the native link fields with the OS block they sit in, the string values, and the top-level `name` and `entry`. A field is a word followed by `:`, with any whitespace or `//` comments between them, so layout never hides one, and text inside a comment or string is never a field.
+
+The run bypasses when a link field counts for the target, when a string points outside the workspace, or when the pin does not match (below). A manifest with syntax outside the model also bypasses, and the note names what was found: a raw, prefixed or block string, a multi-line string, an escape sequence, interpolation, an unknown token, a duplicate or non-string `toolchain`, or unbalanced braces.
 
 ### Toolchain pins
 
@@ -118,7 +128,7 @@ A stored generation is replayed only if all of these hold (`driver.blood`, `vali
 
 - It decodes and re-encodes to the digest it is stored under, and names the expected unit and probe.
 - Its exit code is 0, it read the same workspace tree that was just snapshotted, and its outputs fill exactly the output slots this build plans: no output for `check`, `test` or `lint`, and for `build` only the `-o`/`--emit-header` paths or the default output name for the entry.
-- Every recorded read still matches: file and tree digests against the live snapshot, environment values, root paths.
+- Every recorded read still matches: file digests and the workspace tree digest against the live snapshot (no other tree read is answered), root paths.
 - Every blob it needs exists. Output blobs are copied into staging and re-hashed before anything is installed; stdout and stderr are re-hashed when read.
 - Outputs are installed by atomic rename after all of them were staged, and only under the output locks.
 
@@ -132,7 +142,7 @@ Each probe has a flight lock at `locks/flight-<probe>` (`singleflight.blood`). T
 
 ### Admission
 
-Before compiling, VEIN asks for a lease in `leases/` sized by the unit's predicted peak RSS: the larger of an exponentially weighted average and the recent peaks recorded in `rss/` (last 8), or a default of 1 GiB for a compile with no history (`sched.blood`, `leases.blood`). A lease is granted when it fits the live budget: CPU slots and memory headroom from the host, optionally capped by `VEIN_MEM_LIMIT`. A process waits up to 10 minutes for admission; if it is not admitted, the compiler is not started.
+Before compiling, VEIN asks for a lease in `leases/` sized by the unit's predicted peak RSS: the largest peak recorded in `rss/` (last 8), or 1 GiB for a compile with no history (`sched.blood`, `leases.blood`). With no other live lease it is admitted at once, even if it is larger than the limit, and then runs alone. Beside other leases it waits while the host is squeezed (critical pressure, little available memory, or heavy swapping), while the CPU slots are taken, or while its predicted peak does not fit both under the limit together with the reserved memory and in the memory available now. The limit and the CPU slots come from the host, optionally capped by `VEIN_MEM_LIMIT`. A process waits up to 10 minutes for admission; if it is not admitted, the compiler is not started. A held lease whose record cannot be read blocks admission until its owner exits.
 
 Host memory comes from `/proc/meminfo` and `/proc/pressure/memory` (PSI) on Linux, and from `sysctl` (`hw.memsize`, `vm.swapusage`, `kern.memorystatus_vm_pressure_level`) and `vm_stat` on macOS (`memory.blood`). If they cannot be read, VEIN assumes 4 GiB total, 1 GiB available and elevated pressure. `vein doctor` prints both the snapshot and the resulting budget.
 
@@ -178,7 +188,7 @@ On pull, a generation must decode, match its digest, name the requested probe, h
 
 ## Garbage collection and verification
 
-`vein gc` (`store.blood`) keeps everything reachable from `views/`, removes unreferenced blobs older than 10 minutes and leftovers in `tmp/`, and, while the store is still over the cap, deletes the generation and session records with the oldest modification time (and the blobs only they referenced) until the store is at 80% of the cap. It then prunes probe records whose generations are gone. The default cap is `VEIN_CAP`, else 20 GiB.
+`vein gc` (`store.blood`) holds the store exclusively. It removes unreferenced blobs older than 10 minutes and leftovers in `tmp/`. The size it compares with the cap covers blobs, generation and session records and `objs/`. While that is over the cap, it deletes generation and session records (and the blobs only they referenced) together with files in `objs/`, oldest modification time first, until the total is at 80% of the cap. Files in `objs/` younger than 10 minutes, or ending in `.lock`, are never deleted. It then prunes probe records whose generations are gone. The default cap is `VEIN_CAP`, else 20 GiB.
 
 `vein verify` re-hashes every blob and checks every generation's digest and that the blobs it needs exist; it exits 1 if anything is corrupt or missing.
 

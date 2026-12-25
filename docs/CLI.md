@@ -54,7 +54,7 @@ Prints one line per check and exits 1 if any check is unusable. Warnings do not 
 | `library bundle: …` | `ready at`, `not created yet at … ; run vein toolchain prime --deps`, `unused, stock blood does not take one`, or `disabled by VEIN_LIB_BUNDLE=0` |
 | `compiler version: <banner>` | The compiler's own `--version` line, asked with `BLOOD_TOOLCHAIN=local` so a pinned workspace cannot redirect it |
 | `store: <root> (write, read, delete ok)` | A probe object was written, read back and deleted |
-| `remote: <endpoint> (read-only\|read-write, token set\|no token)` and `remote health: …` | Remote configuration and a `/v1/health` request (or a directory listing for `file://`) |
+| `remote: <endpoint> (read-only\|read-write, token set\|no token)` and `remote health: …` | Remote configuration and a `/v1/health` request (or a directory listing for `file://`). A `file://` remote uses no token. A failed request prints `warning: unreachable` without the transport error, which can repeat the URL |
 
 Failing lines read `compiler: UNUSABLE, …`, `daemon: UNUSABLE, …` (for example `VEIN_DAEMON=on` without `vein-blood-driver`) or `store: UNUSABLE at …`.
 
@@ -66,23 +66,29 @@ blobs         <count> <size>
 generations   …
 probes        …
 sessions      …
-views         …
 digest_cache  …
 rss           …
 leases        …
+locks         …
+objs          …
+tmp           …
+staging       …
+lib           …
 live leases: <n>
-  <front|back|link> <family> <size>, <n> cpu
+  <family> <size>, <n> cpu
 rss peaks: <n>
   <unit>  max <size> over <samples> samples
 ```
 
+There is one line for each store directory, with the number of files in it and their total size.
+
 ### `vein du`
 
-One line per store category plus `locks` and `tmp`, each with its size in bytes and in human units, then a `total` line.
+The same store directories as `vein status`, each with its size in bytes and in human units, then a `total` line that sums them.
 
 ### `vein verify`
 
-Re-hashes every blob and checks every generation's digest and that the blobs it needs exist. Prints `corrupt: <path>` and `missing: <digest>` for each problem, then `checked <n> blobs and <m> generations: <c> corrupt, <k> missing`. Exits 1 if anything is corrupt or missing.
+Re-hashes every blob and checks every generation's digest and that the blobs it needs exist. Prints `corrupt: <path>` and `missing: <digest>` for each problem, then `checked <n> blobs and <m> generations: <c> corrupt, <k> missing`. Exits 1 if anything is corrupt or missing. A generation written in an older format is reported as corrupt until `vein gc` removes it.
 
 ### `vein gc`
 
@@ -90,7 +96,7 @@ Re-hashes every blob and checks every generation's digest and that the blobs it 
 vein gc [--cap SIZE] [--dry-run]
 ```
 
-Keeps everything reachable from the store's views, removes unreferenced blobs older than 10 minutes and leftovers in `tmp/`, then deletes the oldest generation and session records until the store is at 80% of the cap. Prints `removed <n> records and <m> blobs` and `cap <cap>, size <before> -> <after>`; with `--dry-run` it lists each `would remove record|blob <path>` and changes nothing.
+Removes unreferenced blobs older than 10 minutes and leftovers in `tmp/`. The size compared with the cap covers blobs, generation and session records and `objs/`. While it is over the cap, the oldest of those records (with the blobs only they referenced) and files in `objs/` are deleted, until the total is at 80% of the cap. Files in `objs/` younger than 10 minutes, or ending in `.lock`, are never deleted. Prints `removed <n> records and <m> blobs` and `cap <cap>, size <before> -> <after>`; a file removed from `objs/` counts as a record. With `--dry-run` it lists each `would remove record|blob <path>` and changes nothing.
 
 The cap is `--cap`, else `VEIN_CAP`, else 20 GiB. Sizes are binary and case-insensitive: a plain number of bytes, or a number followed by `b`, `k`/`kb`/`kib`, `m`/`mb`/`mib`, `g`/`gb`/`gib` or `t`/`tb`/`tib` (`k` = 1024).
 
@@ -106,7 +112,7 @@ vein serve [--bind HOST:PORT] [--dir DIR] [--token TOKEN]
 | `--dir` | `$VEIN_HOME/remote-server` |
 | `--token` | `VEIN_SERVE_TOKEN`. `--token` is visible in `ps`; prefer the variable. |
 
-Starts the HTTP/1.1 cache server and prints `vein: serving <dir> on http://<host>:<port> (<auth>)`. With a token, every route, including `/v1/health`, needs `Authorization: Bearer <token>`. Set `VEIN_SERVE_WRITE_TOKEN` to require a separate token for uploads; reads then accept either token. Binding to a non-loopback address without a token is refused: `refusing to listen on <addr> without a token; set VEIN_SERVE_TOKEN` (exit 2). The server runs until it receives `SIGINT` or `SIGTERM`. Routes and verification are described in [ARCHITECTURE.md](ARCHITECTURE.md#vein-serve).
+Starts the HTTP/1.1 cache server and prints `vein: serving <dir> on http://<host>:<port> (<auth>)`. With a token, every route, including `/v1/health`, needs `Authorization: Bearer <token>`. Set `VEIN_SERVE_WRITE_TOKEN` to require a separate token for uploads; reads then accept either token. If `VEIN_SERVE_TOKEN` or `VEIN_SERVE_WRITE_TOKEN` is not valid UTF-8, the server does not start: it prints `vein: <variable> is not valid UTF-8` and exits 2. With `--token`, `VEIN_SERVE_TOKEN` is not read. Binding to a non-loopback address without a token is refused: `refusing to listen on <addr> without a token; set VEIN_SERVE_TOKEN` (exit 2). The server runs until it receives `SIGINT` or `SIGTERM`. Routes and verification are described in [ARCHITECTURE.md](ARCHITECTURE.md#vein-serve).
 
 ### `vein toolchain prime`
 
@@ -264,7 +270,7 @@ Other variables in the key include `CC`, `CFLAGS`, `LDFLAGS`, `CPATH`, `C_INCLUD
 | :--- | :--- |
 | `vein blood` | The compiler's exit code (or the replayed one); 127 if no compiler was found; 1 if it could not be run or VEIN failed around it (for example, admission or a held output lock) |
 | `vein doctor`, `status`, `du`, `verify`, `gc`, `toolchain prime` | 0, or 1 if a check failed |
-| `vein serve` | 0 after `SIGINT`/`SIGTERM`; 2 for a refused configuration (no token on a non-loopback address, bad address); 1 for runtime errors |
+| `vein serve` | 0 after `SIGINT`/`SIGTERM`; 2 for a refused configuration (no token on a non-loopback address, bad address, a token variable that is not UTF-8); 1 for runtime errors |
 | `vein daemon` | The compiler's exit code; 1 on error |
 | `vein watch`, `vein bench` | 0 on success, 1 on failure |
 | Any command | 2 for a usage error (unknown command or flag, missing value, bad size or address) |

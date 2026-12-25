@@ -18,12 +18,15 @@ pub fn own_executable() -> str needs { std.sys.Process, std.sys.Fs } fails { Sup
     }
 }
 
-pub fn spawn_child(argv: [str], cwd: str, output: std.sys.Stream, errors: std.sys.Stream, own_group: bool) -> u32 needs { std.sys.Process, std.sys.Env } fails { SuperviseError } {
-    let cmd = std.sys.command(argv[0])
-    for i in 1..argv.len() {
-        std.sys.arg(mut cmd, argv[i])
-    }
-    cmd.cwd = cwd.clone()
+pub fn spawn_child(spec: vein_sys.CommandSpec, output: std.sys.Stream, errors: std.sys.Stream, own_group: bool) -> u32 needs { std.sys.Process, std.sys.Env } fails { SuperviseError } {
+    let cmd = std.sys.command(spec.program)
+    cmd.args = spec.args.clone()
+    cmd.cwd = spec.cwd.clone()
+    cmd.env = .Some(try {
+        vein_sys.child_environment(spec)?
+    } catch {
+        _ => fail failed("cannot start ${spec.program}: bad environment entry"),
+    })
     let options = std.sys.SpawnOptions {
         stdin: .Null,
         stdout: output.clone(),
@@ -47,12 +50,13 @@ pub fn spawn_child(argv: [str], cwd: str, output: std.sys.Stream, errors: std.sy
     }
 }
 
-priv fn signal(target: str, name: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let spec = vein_sys.CommandSpec.new("/bin/kill")
-    for arg in ["-s", name.clone(), "--", target.clone()] {
-        spec.arg(arg)
+priv fn deliver(target: vein_sys.SignalTarget, number: i32) needs { std.os.Libc } fails { vein_sys.SignalError } {
+    try {
+        provide { std.sys.ProcSys } { vein_sys.send_signal(target, number)? }
+    } catch {
+        vein_sys.SignalError.NoSuchProcess => {}
+        e => fail e,
     }
-    let _: Result<vein_sys.ProcessOutput, vein_sys.ProcessError> = try vein_sys.run_command(spec)
 }
 
 pub fn exited(pid: u32) -> bool needs { std.os.Libc } {
@@ -78,40 +82,41 @@ priv fn reap(pid: u32) -> u8 needs { std.sys.Process } {
     }
 }
 
-priv fn stop(pid: u32, target: str) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    signal(target, "TERM")
-    let started = std.sys.Clock.now()
-    while !exited(pid) && std.sys.Clock.now() - started < TERM_GRACE_NS {
-        std.sys.Clock.sleep(std.time.millis(10))
+priv fn stop(pid: u32, target: vein_sys.SignalTarget) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Clock } fails { SuperviseError } {
+    if (try deliver(target, std.os.SIGTERM)) is .Ok(_) {
+        let started = std.sys.Clock.now()
+        while !exited(pid) && std.sys.Clock.now() - started < TERM_GRACE_NS {
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
     }
-    signal(target, "KILL")
+    try {
+        deliver(target, std.sys.SIGKILL)?
+    } catch {
+        e => if !exited(pid) { fail failed("cannot kill process $pid: $e") }
+    }
     reap(pid)
 }
 
-pub fn stop_child(pid: u32) needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let _ = stop(pid, "$pid")
+pub fn stop_child(pid: u32) needs { std.os.Libc, std.sys.Process, std.sys.Clock } fails { SuperviseError } {
+    let _ = stop(pid, .Process(pid))?
 }
 
-pub fn supervise(argv: [str], stop_requested: () -> bool) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { SuperviseError, std.sys.IoError } {
+pub fn supervise(mut spec: vein_sys.CommandSpec, stop_requested: () -> bool) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { SuperviseError, std.sys.IoError } {
     let temp: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
     let scratch = vein_sys.unique_staging_path(temp, "vein-supervised")
     std.sys.Fs.make_dir_all(scratch)?
     defer remove_tree_quietly(scratch)
-    let command: Vec<str> = ["/usr/bin/env", "TMPDIR=$scratch"]
-    for arg in argv {
-        command.push(arg.clone())
-    }
-    let pid = spawn_child(command.view_of(), ".", .Inherit, .Inherit, true)?
+    spec.env("TMPDIR", scratch)
+    let pid = spawn_child(spec, .Inherit, .Inherit, true)?
     while !exited(pid) {
         if stop_requested() {
-            let _ = stop(pid, "-$pid")
+            let _ = stop(pid, .Group(pid))?
             return 0
         }
         std.sys.Clock.sleep(std.time.millis(SUPERVISE_POLL_MS))
     }
-    let code = reap(pid)
-    signal("-$pid", "KILL")
-    code
+    let _ = try deliver(.Group(pid), std.sys.SIGKILL)
+    reap(pid)
 }
 
 pub fn remove_tree_quietly(path: str) needs { std.sys.Fs } {
@@ -132,13 +137,13 @@ priv fn close_quietly(move watcher: std.sys.SignalWatcher) needs { std.sys.Signa
 }
 
 priv fn supervise_until_signal(leading: [str]) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Signals } fails { SuperviseError, std.sys.IoError } {
-    let argv: Vec<str> = [own_executable()?]
+    let spec = vein_sys.CommandSpec.new(own_executable()?)
     for arg in leading {
-        argv.push(arg.clone())
+        spec.arg(arg)
     }
     let watcher = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?
     defer close_quietly(move watcher)
-    let code = supervise(argv.view_of()) { => signalled(watcher) }?
+    let code = supervise(mut spec) { => signalled(watcher) }?
     code
 }
 

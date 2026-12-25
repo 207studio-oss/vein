@@ -44,9 +44,15 @@ priv fn check(mut problems: Vec<str>, held: bool, problem: str) {
     if !held { problems.push(problem.clone()) }
 }
 
-priv fn shared_env(mut spec: vein_sys.CommandSpec) {
+priv fn bench_spec(program: str) -> vein_sys.CommandSpec needs { std.sys.Env } {
+    let spec = vein_sys.CommandSpec.new(program)
+    for entry in std.sys.Env.vars_bytes() {
+        let name: str = std.text.from_utf8_slice(entry.key.view_of()) ?? ""
+        if name.starts_with("VEIN_") { spec.unset_env(name) }
+    }
     spec.unset_env("BLOOD_DB")
     spec.env("BLOOD_DAEMON", "0")
+    spec
 }
 
 priv fn run_timed(spec: vein_sys.CommandSpec) -> Timed needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
@@ -66,8 +72,8 @@ priv fn run_timed(spec: vein_sys.CommandSpec) -> Timed needs { std.sys.Process, 
     Timed { micros, exit_code: out.exit_code, log, said }
 }
 
-priv fn build_spec(program: str, leading: [str], project: str) -> vein_sys.CommandSpec {
-    let spec = vein_sys.CommandSpec.new(program)
+priv fn build_spec(program: str, leading: [str], project: str) -> vein_sys.CommandSpec needs { std.sys.Env } {
+    let spec = bench_spec(program)
     for arg in leading {
         spec.arg(arg)
     }
@@ -75,7 +81,6 @@ priv fn build_spec(program: str, leading: [str], project: str) -> vein_sys.Comma
         spec.arg(arg)
     }
     spec.cwd = project.clone()
-    shared_env(mut spec)
     spec
 }
 
@@ -84,12 +89,8 @@ priv fn vein_env(bench: Bench, mut spec: vein_sys.CommandSpec, settings: Setting
     spec.env("VEIN_BLOOD_BIN", bench.compiler)
     spec.env("VEIN_REMOTE_URL", settings.remote)
     spec.env("VEIN_REMOTE_WRITE", if settings.upload { "1" } else { "0" })
-    spec.unset_env("VEIN_REMOTE_TOKEN")
     spec.env("VEIN_LOG", "1")
-    match settings.fork {
-        .Some(mode) => spec.env("VEIN_FORK", mode),
-        .None => spec.unset_env("VEIN_FORK"),
-    }
+    if settings.fork is .Some(mode) { spec.env("VEIN_FORK", mode) }
 }
 
 priv fn plain_build(bench: Bench, project: str) -> Timed needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
@@ -109,10 +110,9 @@ priv fn vein_build(bench: Bench, settings: Settings, project: str) -> Timed need
 priv fn prime_within(bench: Bench, home: str, wait_ns: u64) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError } {
     let started = std.sys.Clock.now()
     while true {
-        let spec = vein_sys.CommandSpec.new(bench.vein)
+        let spec = bench_spec(bench.vein)
         spec.arg("toolchain")
         spec.arg("prime")
-        shared_env(mut spec)
         vein_env(bench, mut spec, Settings { home: home.clone() })
         let timed = run_timed(spec)?
         if timed.exit_code == 0 { return }
@@ -209,11 +209,19 @@ priv fn await_text(path: str, pid: u32, marker: str, count: u64) -> str needs { 
     fail setup("timed out waiting for '$marker' in $path")
 }
 
-priv fn start_helper(argv: [str], cwd: str, log: str) -> u32 needs { std.sys.Process, std.sys.Env } fails { BenchError } {
+priv fn start_helper(spec: vein_sys.CommandSpec, log: str) -> u32 needs { std.sys.Process, std.sys.Env } fails { BenchError } {
     try {
-        spawn_child(argv, cwd, .File { path: log.clone() }, .File { path: "$log.err" }, false)?
+        spawn_child(spec, .File { path: log.clone() }, .File { path: "$log.err" }, false)?
     } catch {
         SuperviseError.Failed { detail } => fail setup(detail),
+    }
+}
+
+priv fn stop_helper(pid: u32) needs { std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    try {
+        stop_child(pid)?
+    } catch {
+        SuperviseError.Failed { detail } => complain(detail),
     }
 }
 
@@ -381,15 +389,28 @@ priv fn measure_edits(bench: Bench, warm_home: str, mut problems: Vec<str>) -> P
     pairs
 }
 
-priv fn watch_command(bench: Bench, home: str) -> Vec<str> {
-    [
-        "/usr/bin/env", "-u", "BLOOD_DB", "-u", "VEIN_FORK", "BLOOD_DAEMON=0",
-        "VEIN_HOME=$home", "VEIN_BLOOD_BIN=${bench.compiler}", "VEIN_REMOTE_URL=", "VEIN_LOG=0",
-        bench.vein.clone(), "watch", "--poll-ms", "$WATCH_POLL_MS", "--", "build", "fx.main", "-o", ARTIFACT,
-    ]
+priv fn server_command(bench: Bench) -> vein_sys.CommandSpec needs { std.sys.Env } {
+    let spec = bench_spec(bench.vein)
+    for arg in ["serve", "--bind", "127.0.0.1:0", "--dir", std.path.join(bench.base, "served")] {
+        spec.arg(arg)
+    }
+    spec.env("VEIN_HOME", std.path.join(bench.base, "home-server"))
+    spec.cwd = bench.base.clone()
+    spec
 }
 
-priv fn measure_watch(bench: Bench, mut warming: Vec<u64>, mut problems: Vec<str>) -> Paired needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { BenchError, std.sys.IoError } {
+priv fn watch_command(bench: Bench, home: str, project: str) -> vein_sys.CommandSpec needs { std.sys.Env } {
+    let spec = bench_spec(bench.vein)
+    for arg in ["watch", SUPERVISED_FLAG, "--poll-ms", "$WATCH_POLL_MS", "--", "build", "fx.main", "-o", ARTIFACT] {
+        spec.arg(arg)
+    }
+    vein_env(bench, mut spec, Settings { home: home.clone() })
+    spec.env("VEIN_LOG", "0")
+    spec.cwd = project.clone()
+    spec
+}
+
+priv fn measure_watch(bench: Bench, mut warming: Vec<u64>, mut problems: Vec<str>) -> Paired needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { BenchError, std.sys.IoError } {
     let watched = std.path.join(bench.base, "watched")
     let plain = std.path.join(bench.base, "plain-watched")
     write_fixture(watched)?
@@ -397,9 +418,8 @@ priv fn measure_watch(bench: Bench, mut warming: Vec<u64>, mut problems: Vec<str
     let _ = plain_build(bench, plain)?
     let home = std.path.join(bench.base, "home-watch")
     let log = std.path.join(bench.base, "watch.log")
-    let command = watch_command(bench, home)
-    let pid = start_helper(command.view_of(), watched, log)?
-    defer stop_child(pid)
+    let pid = start_helper(watch_command(bench, home, watched), log)?
+    defer stop_helper(pid)
     let first = await_text(log, pid, "vein watch: cycle ", 1)?
     check(mut problems, first.contains(": miss, exit 0, "), "e. the first watch cycle: ${first.trim()}")
 
@@ -500,14 +520,10 @@ priv fn measure(bench: Bench, mut problems: Vec<str>) needs { std.sys.Process, s
     let warm = measure_warm(bench, warm_home, mut problems)?
 
     let server_log = std.path.join(bench.base, "serve.log")
-    let server: Vec<str> = [
-        "/usr/bin/env", "-u", "VEIN_SERVE_TOKEN", "VEIN_HOME=${std.path.join(bench.base, "home-server")}",
-        bench.vein.clone(), "serve", "--bind", "127.0.0.1:0", "--dir", std.path.join(bench.base, "served"),
-    ]
     let cold: Vec<(str, str, Paired)> = []
     {
-        let pid = start_helper(server.view_of(), bench.base, server_log)?
-        defer stop_child(pid)
+        let pid = start_helper(server_command(bench), server_log)?
+        defer stop_helper(pid)
         let url = served_url(await_text(server_log, pid, "http://", 1)?)?
         let file_remote = "file://${std.path.join(bench.base, "file-remote")}"
         cold = measure_cold(bench, warm_home, file_remote, url, mut problems)?

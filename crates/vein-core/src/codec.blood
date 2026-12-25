@@ -1,8 +1,7 @@
 namespace vein_core
 
-pub const GENERATION_MAGIC: str = "VEIN-GEN-1"
+pub const GENERATION_MAGIC: str = "VEIN-GEN-2"
 pub const SESSION_MAGIC: str = "VEIN-SESSION-1"
-pub const VIEW_MAGIC: str = "VEIN-VIEW-1"
 pub const INDEX_MAGIC: str = "VEIN-INDEX-1"
 pub const PROBE_INDEX_CAPACITY: u64 = 16
 
@@ -15,7 +14,6 @@ pub enum CodecError {
     InvalidUtf8,
     InvalidPath(RPathError),
     InvalidSession(SessionError),
-    InvalidView(ViewError),
     InvalidIndex,
     NonCanonical,
 }
@@ -30,7 +28,6 @@ pub fn CodecError.render(e: CodecError) -> str {
         .InvalidUtf8 => "string is not valid UTF-8",
         .InvalidPath(inner) => "invalid path: ${inner.render()}",
         .InvalidSession(inner) => "invalid session: ${inner.render()}",
-        .InvalidView(inner) => "invalid view: ${inner.render()}",
         .InvalidIndex => "probe index has duplicates or too many entries",
         .NonCanonical => "encoding is not canonical",
     }
@@ -69,16 +66,6 @@ priv fn put_digest(mut out: std.bytes.Bytes, d: Digest) {
     out.push_bytes(d.as_bytes())
 }
 
-priv fn put_opt_digest(mut out: std.bytes.Bytes, d: Option<Digest>) {
-    match d {
-        .Some(v) => {
-            out.push_byte(1)
-            put_digest(mut out, v)
-        }
-        .None => out.push_byte(0),
-    }
-}
-
 priv const EXIT_BIAS: i64 = 2_147_483_648
 
 priv fn put_exit_code(mut out: std.bytes.Bytes, code: i32) {
@@ -114,15 +101,6 @@ priv fn put_read(mut out: std.bytes.Bytes, r: Read) {
             put_path(mut out, path)
             put_digest(mut out, digest)
         }
-        .Absent { path } => {
-            out.push_byte(1)
-            put_path(mut out, path)
-        }
-        .Env { name, value } => {
-            out.push_byte(2)
-            put_str(mut out, name)
-            put_opt_digest(mut out, value)
-        }
         .Tree { path, digest } => {
             out.push_byte(3)
             put_path(mut out, path)
@@ -149,9 +127,6 @@ pub fn encode_generation(g: Generation) -> Vec<u8> {
     put_digest(mut out, g.stdout)
     put_digest(mut out, g.stderr)
     put_exit_code(mut out, g.exit_code)
-    out.push_u64_le(g.peak_rss_bytes)
-    out.push_u64_le(g.duration_ms)
-    out.push_u64_le(g.created_unix)
     std.bytes.Bytes.into_vec(move out)
 }
 
@@ -165,15 +140,6 @@ pub fn encode_session(s: Session) -> Vec<u8> {
         put_digest(mut out, file.digest)
     }
     put_artifacts(mut out, s.store_entries())
-    std.bytes.Bytes.into_vec(move out)
-}
-
-pub fn encode_view(v: View) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
-    put_magic(mut out, VIEW_MAGIC)
-    put_str(mut out, v.name())
-    put_digests(mut out, v.generations())
-    put_artifacts(mut out, v.entries())
     std.bytes.Bytes.into_vec(move out)
 }
 
@@ -245,10 +211,6 @@ priv fn take_digest(input: [u8], mut c: Cursor) -> Digest fails { CodecError } {
     Digest.from_bytes(bytes)
 }
 
-priv fn take_opt_digest(input: [u8], mut c: Cursor) -> Option<Digest> fails { CodecError } {
-    if take_bool(input, mut c)? { .Some(take_digest(input, mut c)?) } else { .None }
-}
-
 priv fn take_root(input: [u8], mut c: Cursor) -> Root fails { CodecError } {
     let tag = take_u8(input, mut c)?
     let .Some(root) = Root.from_tag(tag) else { fail CodecError.UnknownTag(tag) }
@@ -263,7 +225,7 @@ priv fn take_path(input: [u8], mut c: Cursor) -> RPath fails { CodecError } {
 
 priv const MIN_ARTIFACT_BYTES: u64 = 50
 priv const MIN_SOURCE_BYTES: u64 = 41
-priv const MIN_READ_BYTES: u64 = 10
+priv const MIN_READ_BYTES: u64 = 34
 
 priv fn take_artifacts(input: [u8], mut c: Cursor) -> Vec<OutputArtifact> fails { CodecError } {
     let n = take_count(input, mut c, MIN_ARTIFACT_BYTES)?
@@ -293,11 +255,6 @@ priv fn take_read(input: [u8], mut c: Cursor) -> Read fails { CodecError } {
         0 => {
             let path = take_path(input, mut c)?
             Read.File { path, digest: take_digest(input, mut c)? }
-        }
-        1 => Read.Absent { path: take_path(input, mut c)? },
-        2 => {
-            let name = take_str(input, mut c)?
-            Read.Env { name, value: take_opt_digest(input, mut c)? }
         }
         3 => {
             let path = take_path(input, mut c)?
@@ -330,11 +287,8 @@ pub fn decode_generation(input: [u8]) -> Generation fails { CodecError } {
     let stdout = take_digest(input, mut c)?
     let stderr = take_digest(input, mut c)?
     let exit_code = (take_le(input, mut c, 4)?.to_i64() - EXIT_BIAS).to_i32()
-    let peak_rss_bytes = take_le(input, mut c, 8)?
-    let duration_ms = take_le(input, mut c, 8)?
-    let created_unix = take_le(input, mut c, 8)?
     finish(input, c)?
-    Generation { unit, probe, reads, outputs, stdout, stderr, exit_code, peak_rss_bytes, duration_ms, created_unix }
+    Generation { unit, probe, reads, outputs, stdout, stderr, exit_code }
 }
 
 priv fn check_ascending_paths(artifacts: Vec<OutputArtifact>) fails { CodecError } {
@@ -360,24 +314,6 @@ pub fn decode_session(input: [u8]) -> Session fails { CodecError } {
     }
     check_ascending_paths(entries)?
     try { Session.new(unit, move files, move entries)? } catch { e => fail CodecError.InvalidSession(e) }
-}
-
-priv fn check_strictly_ascending(digests: Vec<Digest>) fails { CodecError } {
-    for i in 1..digests.len() {
-        if digests[i - 1] >= digests[i] { fail CodecError.NonCanonical }
-    }
-}
-
-pub fn decode_view(input: [u8]) -> View fails { CodecError } {
-    let c = Cursor { at: 0 }
-    take_magic(input, mut c, VIEW_MAGIC)?
-    let name = take_str(input, mut c)?
-    let generations = take_digests(input, mut c)?
-    let entries = take_artifacts(input, mut c)?
-    finish(input, c)?
-    check_strictly_ascending(generations)?
-    check_ascending_paths(entries)?
-    try { View.new(name, move generations, move entries)? } catch { e => fail CodecError.InvalidView(e) }
 }
 
 pub fn decode_probe_index(input: [u8]) -> ProbeIndex fails { CodecError } {

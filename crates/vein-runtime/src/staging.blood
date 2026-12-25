@@ -155,7 +155,7 @@ priv fn exact_default_name(entry: str, emit: vein_core.EmitKind, target: str) ->
             }
             .None
         }
-        .None | .Ir => .None,
+        .None => .None,
     }
 }
 

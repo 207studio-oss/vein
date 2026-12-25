@@ -122,7 +122,7 @@ test "vein_runtime store verify_all names a flipped byte and a missing blob" {
     }
 }
 
-test "vein_runtime gc keeps what a view reaches, evicts the oldest and dry run changes nothing" {
+test "vein_runtime gc evicts the oldest records first and dry run changes nothing" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-store-gc")?
         defer std.test.TempDir.close_quiet(move t)
@@ -143,9 +143,6 @@ test "vein_runtime gc keeps what a view reaches, evicts the oldest and dry run c
         }
         let orphan = store.put_bytes(std.bytes.of_str("nobody refers to this").view_of())?
         check_age(store.blob_path(orphan), 1000)?
-        let pinned: Vec<vein_core.Digest> = [generations[0]]
-        let entries: Vec<vein_core.OutputArtifact> = []
-        store.save_view(vein_core.View.new("release", pinned, entries)?)?
         let cap: u64 = 3600
         let planned = store.gc(cap, true)?
         assert check_exists(store.blob_path(orphan))
@@ -159,13 +156,39 @@ test "vein_runtime gc keeps what a view reaches, evicts the oldest and dry run c
         assert done.bytes_after == planned.bytes_after
         assert done.bytes_after <= cap / 5 * 4
         assert !check_exists(store.blob_path(orphan))
-        assert check_exists(store.blob_path(blobs[0]))
+        assert !check_exists(store.blob_path(blobs[0]))
         assert !check_exists(store.blob_path(blobs[1]))
-        assert !check_exists(store.blob_path(blobs[2]))
+        assert check_exists(store.blob_path(blobs[2]))
         assert check_exists(store.blob_path(blobs[3]))
-        let usage = store.usage()?
-        assert usage.blobs.bytes + usage.generations.bytes + usage.views.bytes == done.bytes_after
+        assert measured(store, .Blobs)?.bytes + measured(store, .Generations)?.bytes == done.bytes_after
         assert store.verify_all()?.missing.len() == 0
+    }
+}
+
+test "vein_runtime verify flags an older generation format until gc removes it" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-old-format")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let blob = store.put_bytes(std.bytes.of_str("output").view_of())?
+        let generation = check_generation("current", blob, 6)
+        let kept = store.put_generation(generation)?
+        let encoded = vein_core.encode_generation(generation)
+        let older = std.bytes.Bytes.new()
+        older.push_str("VEIN-GEN-1")
+        older.push_bytes(encoded.view_of()[vein_core.GENERATION_MAGIC.len()..encoded.len()])
+        for _ in 0..24 {
+            older.push_byte(0)
+        }
+        let old = store.path("generations/${digest_of_text("older").to_hex()}")
+        vein_sys.atomic_write(old, older.view_of())?
+        let flagged = store.verify_all()?
+        assert flagged.corrupt.len() == 1 && flagged.corrupt.contains(old)
+        let swept = store.gc(1_000_000, false)?
+        assert swept.removed_records.len() == 1 && swept.removed_records.contains(old)
+        assert !check_exists(old)
+        assert store.load_generation(kept)?.unit == generation.unit
+        assert store.verify_all()?.corrupt.len() == 0
     }
 }
 
@@ -197,7 +220,7 @@ test "vein_runtime gc keeps a young blob through cap pressure even when its reco
         let swept = store.gc(1, false)?
         assert swept.removed_records.len() == 1 && swept.removed_blobs.len() == 0
         assert check_exists(store.blob_path(blob))
-        assert swept.bytes_after == store.usage()?.blobs.bytes
+        assert swept.bytes_after == measured(store, .Blobs)?.bytes
         check_age(store.blob_path(blob), 1000)?
         let later = store.gc(1, false)?
         assert later.removed_blobs.len() == 1 && later.bytes_after == 0
@@ -260,22 +283,164 @@ test "vein_runtime gc deletes nothing when a record cannot be read" {
     }
 }
 
-test "vein_runtime gc keeps a corrupt record that a view pins" {
+priv fn check_listed(store: CasStore, category: StoreCategory) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    for row in store.listing()? {
+        if row.category == category { return row.usage.bytes }
+    }
+    0
+}
+
+test "vein_runtime usage counts every store directory, objs included" {
     provide { std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("vein-store-pinned")?
+        let t = std.test.TempDir.with_prefix("vein-store-listing")?
         defer std.test.TempDir.close_quiet(move t)
         let store = CasStore.open(std.path.join(t.path(), "home"))?
-        let body = std.bytes.of_str("pinned artifact")
-        let blob = store.put_bytes(body.view_of())?
-        let generation = store.put_generation(check_generation("unit", blob, body.len()))?
-        let pinned: Vec<vein_core.Digest> = [generation]
-        let entries: Vec<vein_core.OutputArtifact> = []
-        store.save_view(vein_core.View.new("release", pinned, entries)?)?
-        let record = store.path("generations/${generation.to_hex()}")
-        check_write(record, "not a generation")?
-        let swept = store.gc(1_000_000, false)?
-        assert !swept.removed_records.contains(record)
-        assert check_exists(record)
+        assert !check_exists(store.path("lib")) && !check_exists(store.path("views"))
+        check_write(std.path.join(store.obj_cache_dir(), "ab/object"), "12345")?
+        for category in StoreCategory.all() {
+            check_write(std.path.join(store.dir(category), "counted"), "xyz")?
+        }
+        assert check_listed(store, .Objs)? == 8
+        for category in StoreCategory.all() {
+            assert category == .Objs || check_listed(store, category)? == 3
+        }
+    }
+}
+
+test "vein_runtime gc counts objs against the cap and evicts only old unlocked files" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-objs")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        let older = std.path.join(store.obj_cache_dir(), "aa/older")
+        let old = std.path.join(store.obj_cache_dir(), "old")
+        let fresh = std.path.join(store.obj_cache_dir(), "fresh")
+        let locked = std.path.join(store.obj_cache_dir(), "held.lock")
+        for path in [older.clone(), old.clone(), fresh.clone(), locked.clone()] {
+            check_write(path, std.text.join(["0123456789" for _ in 0..10], ""))?
+        }
+        check_age(older, 1000)?
+        check_age(old, 2000)?
+        check_age(locked, 1000)?
+        let within = store.gc(400, true)?
+        assert within.removed_records.len() == 0 && within.bytes_before == 400
+        let trimmed = store.gc(399, true)?
+        assert trimmed.removed_records.len() == 1 && trimmed.removed_records.contains(older) && trimmed.bytes_after == 300
+        for path in [older.clone(), old.clone(), fresh.clone(), locked.clone()] {
+            assert check_exists(path)
+        }
+        let swept = store.gc(1, false)?
+        assert swept.bytes_before == 400 && swept.bytes_after == 200 && swept.removed_records.len() == 2
+        assert !check_exists(older) && !check_exists(old)
+        assert check_exists(fresh) && check_exists(locked)
+    }
+}
+
+priv layer DeniedStoreLockFs: std.sys.Fs needs { std.sys.Fs } {
+    fn lock(_fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, "injected")
+    }
+    ..
+}
+
+priv fn check_refused_build(store: CasStore) -> str needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let lease = store.lease_build()?
+        StoreLease.release(move lease)
+        "granted"
+    } catch {
+        StoreError.Io { detail } => detail.clone(),
+        other => other.render(),
+    }
+}
+
+priv fn check_refused_gc(store: CasStore) -> str needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let lease = store.lease_gc(LEASE_TIMEOUT_MS)?
+        GcLease.release(move lease)
+        "granted"
+    } catch {
+        StoreError.Io { detail } => detail.clone(),
+        other => other.render(),
+    }
+}
+
+test "vein_runtime a lock error that is not contention fails at once as store I/O" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-store-denied")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        provide { DeniedStoreLockFs } {
+            let started = std.sys.Clock.now()
+            let locks = OutputLocks.none()
+            defer OutputLocks.release(move locks)
+            assert locks.ensure([std.path.join(t.path(), "out")], LEASE_TIMEOUT_MS) == .TimedOut
+            assert check_refused_build(store).contains("injected")
+            assert check_refused_gc(store).contains("injected")
+            assert (std.sys.Clock.now() - started) / 1_000_000 < 20_000
+        }
+    }
+}
+
+test "vein_runtime rss listing returns the recorded peaks of each key" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-rss-listing")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(std.path.join(t.path(), "home"))?
+        check_write(store.path("rss/bb"), "30\n")?
+        check_write(store.path("rss/aa"), "10\n20\n")?
+        check_write(store.path("rss/aa.lock"), "")?
+        check_write(store.path("rss/cc"), "not a number\n")?
+        let found = RssStore.open(store).listing()
+        assert found.len() == 2
+        assert found[0].key == "aa" && found[0].peaks == [10, 20]
+        assert found[1].key == "bb" && found[1].peaks == [30]
+    }
+}
+
+priv fn whole_seconds(at: std.time.Timestamp) -> std.time.Timestamp {
+    std.time.Timestamp { ns: at.ns / 1_000_000_000 * 1_000_000_000 }
+}
+
+priv layer CoarseStampFs: std.sys.Fs needs { std.sys.Fs } {
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let found = std.sys.Fs.stat_follow_os(path)?
+        found.modified = whole_seconds(found.modified)
+        found.changed = whole_seconds(found.changed)
+        found
+    }
+    ..
+}
+
+test "vein_runtime a whole-second stamp is trusted only once it is two seconds old" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-coarse")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "input")
+        check_write(path, "fresh")?
+        let cache = DigestCache.with_window(std.path.join(t.path(), "cache"), 0)
+        let index = DigestIndex.load(cache, "index", t.path())
+        provide { CoarseStampFs } {
+            assert cache.digest(path)? == .Some(digest_of_text("fresh"))
+            assert !check_exists(record_path(cache, path))
+            let .Some(young) = follow_mark(path)? else { return }
+            assert index_digest(mut index, path, young)? == .Some(digest_of_text("fresh"))
+            assert index.unsettled == 1
+            std.sys.Clock.sleep(std.time.millis(2100))
+            assert cache.digest(path)? == .Some(digest_of_text("fresh"))
+            assert check_exists(record_path(cache, path))
+            let .Some(aged) = follow_mark(path)? else { return }
+            assert index_digest(mut index, path, aged)? == .Some(digest_of_text("fresh"))
+            assert index.unsettled == 1 && known_digest(index, path, mark_key(aged)).is_some()
+        }
+        check_write(path, "again")?
+        let fine = DigestCache.with_window(std.path.join(t.path(), "fine"), 0)
+        assert fine.digest(path)? == .Some(digest_of_text("again"))
+        assert check_exists(record_path(fine, path))
+        let exact = DigestIndex.load(fine, "index", t.path())
+        let .Some(mark) = follow_mark(path)? else { return }
+        assert index_digest(mut exact, path, mark)? == .Some(digest_of_text("again"))
+        assert exact.unsettled == 0
     }
 }
 

@@ -183,7 +183,7 @@ priv fn check_child_sees(on: Rig, round: u64, set: Vec<(str, str)>, expected: st
         let direct: Vec<str> = ["run"]
         let _ = run_uncached(direct.view_of(), on.ws)?
         check_that(check_last_call(on.tools) == "run root=$expected", "uncached: ${check_last_call(on.tools)}")?
-        check_that(run_daemon_command("status")? == 0, "daemon command")?
+        check_that(DaemonAction.Status.run()? == 0, "daemon command")?
         check_that(check_last_call(on.tools) == "daemon status root=$expected", "daemon: ${check_last_call(on.tools)}")?
     }
 }
@@ -329,7 +329,7 @@ priv fn check_every_entry(on: Rig, compiler: str) -> Vec<str> needs { std.os.Lib
     }
     found.push(uncached)
     let daemon: str = try {
-        "exit ${run_daemon_command("status")?}"
+        "exit ${DaemonAction.Status.run()?}"
     } catch {
         DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } => detail.clone(),
     }
@@ -482,7 +482,7 @@ test "vein_runtime a bundle that appears during the compile stores nothing on ei
             check_write(std.path.join(on.tools, "seal"), FIRST_KEY)?
             let disturbed = check_built(on)?
             check_that(disturbed == "miss plain the library bundles changed while the compiler ran", "ordinary=$ordinary: $disturbed")?
-            check_that(on.store.usage()?.generations.count == 0, "ordinary=$ordinary: stored a disturbed run")?
+            check_that(measured(on.store, .Generations)?.count == 0, "ordinary=$ordinary: stored a disturbed run")?
             check_that(check_built(on)? == "miss bundled", "ordinary=$ordinary: the next build compiles")?
             check_that(check_built(on)? == "hit bundled", "ordinary=$ordinary: and is stored")?
         }

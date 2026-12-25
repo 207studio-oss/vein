@@ -6,9 +6,17 @@ priv fn check_roots(ws: str) -> RootMap {
     roots
 }
 
-priv fn check_reads(store: CasStore, ws: str, move generation: vein_core.Generation) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+priv fn check_snapshot_of(store: CasStore, ws: str) -> WorkspaceSnapshot needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
+    let rules = WalkRules { names: [".git", ".blood", ".swarm-logs"], hidden: [], untraced: [] }
+    let index = DigestIndex.load(store.digest_cache(), "index", ws)
+    WorkspaceSnapshot.take(mut index, ws, rules)?
+}
+
+priv fn check_reads(store: CasStore, ws: str, move generation: vein_core.Generation) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, PathError } {
     let owned = CasStore.open(store.root()) catch { other => return other.render() }
-    provide { FsOracle(owned, check_roots(ws), Exclusions.workspace()) } {
+    let snapshot = check_snapshot_of(store, ws)?
+    let files = snapshot.files.clone()
+    provide { SnapshotOracle(owned, check_roots(ws), files, snapshot.tree) } {
         try {
             let _ = vein_core.validate(generation)?
             "valid"
@@ -24,13 +32,12 @@ priv fn check_observed(store: CasStore, ws: str, blob: vein_core.Digest) -> vein
     let .Some(main) = store.digest_cache().digest(source)? else { fail PathError { path: source.clone() } }
     generation.reads = [
         .File { path: check_path("src/main.blood"), digest: main },
-        .Absent { path: check_path("blood-lint.json") },
-        .Tree { path: check_path("src"), digest: tree_digest_of(store.digest_cache(), std.path.join(ws, "src"), Exclusions.workspace())? },
+        .Tree { path: check_path(""), digest: check_snapshot_of(store, ws)?.tree },
     ]
     generation
 }
 
-test "vein_runtime oracle invalidates on edit, add, delete and mode change" {
+test "vein_runtime snapshot oracle invalidates on edit, add, delete and mode change" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-oracle")?
         defer std.test.TempDir.close_quiet(move t)
@@ -40,37 +47,41 @@ test "vein_runtime oracle invalidates on edit, add, delete and mode change" {
         check_write(source, "one")?
         check_write(std.path.join(ws, "src/util.blood"), "util")?
         let blob = store.put_bytes(std.bytes.of_str("bytes").view_of())?
-        assert check_reads(store, ws, check_observed(store, ws, blob)?) == "valid"
+        assert check_reads(store, ws, check_observed(store, ws, blob)?)? == "valid"
 
         let edited = check_observed(store, ws, blob)?
         check_write(source, "two")?
-        assert check_reads(store, ws, edited) == "file changed or unreadable: Ws:src/main.blood"
+        assert check_reads(store, ws, edited)? == "file changed or unreadable: Ws:src/main.blood"
 
         let added = check_observed(store, ws, blob)?
         let extra = std.path.join(ws, "src/extra.blood")
         check_write(extra, "new")?
-        assert check_reads(store, ws, added) == "directory tree changed or unreadable: Ws:src"
+        assert check_reads(store, ws, added)? == "directory tree changed or unreadable: Ws:"
 
         let deleted = check_observed(store, ws, blob)?
         std.sys.Fs.remove(extra)?
-        assert check_reads(store, ws, deleted) == "directory tree changed or unreadable: Ws:src"
+        assert check_reads(store, ws, deleted)? == "directory tree changed or unreadable: Ws:"
 
         let chmodded = check_observed(store, ws, blob)?
-        set_file_bits(std.path.join(ws, "src/util.blood"), true)?
-        assert check_reads(store, ws, chmodded) == "directory tree changed or unreadable: Ws:src"
+        vein_sys.set_file_executable(std.path.join(ws, "src/util.blood"), true)?
+        assert check_reads(store, ws, chmodded)? == "directory tree changed or unreadable: Ws:"
 
         let linted = check_observed(store, ws, blob)?
         check_write(std.path.join(ws, "blood-lint.json"), "{}")?
-        assert check_reads(store, ws, linted) == "file expected to be absent now exists: Ws:blood-lint.json"
+        assert check_reads(store, ws, linted)? == "directory tree changed or unreadable: Ws:"
         std.sys.Fs.remove(std.path.join(ws, "blood-lint.json"))?
 
         let ignored = check_observed(store, ws, blob)?
         check_write(std.path.join(ws, "src/.blood/cache"), "noise")?
-        assert check_reads(store, ws, ignored) == "valid"
+        assert check_reads(store, ws, ignored)? == "valid"
+
+        let subtree = check_observed(store, ws, blob)?
+        subtree.reads = [.Tree { path: check_path("src"), digest: check_snapshot_of(store, ws)?.tree }]
+        assert check_reads(store, ws, subtree)? == "directory tree changed or unreadable: Ws:src"
 
         let damaged = check_observed(store, ws, blob)?
         check_flip(store.blob_path(blob), 0)?
-        assert check_reads(store, ws, damaged) == "store blob is missing: ${blob.to_hex()}"
+        assert check_reads(store, ws, damaged)? == "store blob is missing: ${blob.to_hex()}"
     }
 }
 

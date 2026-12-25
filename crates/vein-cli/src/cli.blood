@@ -101,7 +101,7 @@ pub enum Command {
     Serve { bind: Bind, dir: Option<str>, token: Option<str> }
     Blood { args: Vec<str> }
     Prime { deps: bool }
-    Daemon { action: str }
+    Daemon { action: vein_runtime.DaemonAction }
     Watch { poll_ms: u64, args: Vec<str>, supervised: bool }
     Bench { supervised: bool }
 }
@@ -301,8 +301,13 @@ priv fn parse_watch(args: [str]) -> Command fails { UsageError } {
 priv fn parse_daemon(args: [str]) -> Command fails { UsageError } {
     if args.len() == 2 && asks_help(args[1]) { return .Help }
     if args.len() != 2 { fail UsageError.Daemon }
-    let action: str = args[1].clone()
-    if action != "start" && action != "stop" && action != "status" { fail UsageError.Daemon }
+    let name: str = args[1].clone()
+    let action: vein_runtime.DaemonAction = match name {
+        "start" => .Start,
+        "stop" => .Stop,
+        "status" => .Status,
+        _ => fail UsageError.Daemon,
+    }
     .Daemon { action }
 }
 
@@ -369,13 +374,20 @@ priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, st
         .Gc { cap, dry_run } => gc_report(root, resolve_cap(cap, std.sys.Env.var("VEIN_CAP"))?, dry_run).emit(),
         .Serve { bind, dir, token } => {
             let served: str = dir ?? std.path.join(root, "remote-server")
-            run_serve(bind, served, serve_tokens(token))
+            try {
+                run_serve(bind, served, serve_tokens(token)?)
+            } catch {
+                UnreadableToken { variable } => {
+                    complain("$variable is not valid UTF-8")
+                    2
+                }
+            }
         }
         .Blood { args } => run_passthrough(args.view_of(), root, "."),
         .Prime { deps } => if deps { prime_deps_report(root, ".").emit() } else { prime_report(root).emit() },
         .Daemon { action } => {
             try {
-                let code = vein_runtime.run_daemon_command(action)?
+                let code = action.run()?
                 if code < 0 { 1 } else if code > 255 { 1 } else { code.to_u8() }
             } catch {
                 e => {

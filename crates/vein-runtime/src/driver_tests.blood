@@ -40,7 +40,7 @@ priv fn check_toolchain(root: str) -> std.sys.EnvPatch needs { std.sys.Env, std.
         }
         std.sys.Fs.make_dir_all(developer)?
         check_write(wrapper, "#!/bin/sh\n$restore\nexec '$real' \"$$@\"\n")?
-        set_file_bits(wrapper, true)?
+        vein_sys.set_file_executable(wrapper, true)?
         check_settle()
     }
     std.sys.EnvPatch.new().set("VEIN_BLOOD_BIN", wrapper)?.set("DEVELOPER_DIR", developer)?.set("VEIN_DRIVER", "0")?.set("VEIN_DAEMON", "0")?
@@ -160,12 +160,12 @@ test "vein_runtime driver never caches a compile error and bypasses unsafe reque
         check_that(first.disposition == .Miss && second.disposition == .Miss, "first.disposition == .Miss && second.disposition == .Miss")?
         check_that(first.exit_code != 0 && second.exit_code == first.exit_code, "first.exit_code != 0 && second.exit_code == first.exit_code")?
         check_that("${check_text(first.stdout.clone())}${check_text(first.stderr.clone())}".contains("type_mismatch"), "check_text(first.stdout.clone())check_text(first.stderr.clone()).contains(type_mismatch)")?
-        check_that(store.usage()?.generations.count == 0, "store.usage()?.generations.count == 0")?
+        check_that(measured(store, .Generations)?.count == 0, "measured(store, .Generations)?.count == 0")?
         check_fixture(ws)?
         let ran = check_run(store, ws, "run")?
         check_that(ran.disposition == .Bypass && ran.exit_code == 0, "ran.disposition == .Bypass && ran.exit_code == 0")?
         check_that(check_run(store, ws, "lint --fix")?.disposition == .Bypass, "check_run(store, ws, lint --fix)?.disposition == .Bypass")?
-        check_that(store.usage()?.generations.count == 0, "store.usage()?.generations.count == 0")?
+        check_that(measured(store, .Generations)?.count == 0, "measured(store, .Generations)?.count == 0")?
     }
 }
 
@@ -212,7 +212,7 @@ test "vein_runtime driver replays a pure suite from its second run and in a seco
         check_that(cold.disposition == .Miss && cold.exit_code == 0, "cold.disposition == .Miss && cold.exit_code == 0")?
         check_that(check_text(cold.stdout.clone()).contains("executed=1"), "check_text(cold.stdout.clone()).contains(executed=1)")?
         check_that(cold.note.contains("not every test verdict was reused"), "cold.note.contains(not every test verdict was reused)")?
-        check_that(store.usage()?.generations.count == 0, "store.usage()?.generations.count == 0")?
+        check_that(measured(store, .Generations)?.count == 0, "measured(store, .Generations)?.count == 0")?
         let second = check_run(store, ws, "test")?
         check_that(second.disposition == .Miss && second.note == "", "second.disposition == .Miss && second.note == ")?
         check_that(check_text(second.stdout.clone()).contains("executed=0"), "check_text(second.stdout.clone()).contains(executed=0)")?
@@ -242,7 +242,7 @@ test "vein_runtime driver never replays a suite whose test reads outside the wor
         check_that(second.disposition == .Miss && second.exit_code == 0, "second.disposition == .Miss && second.exit_code == 0")?
         check_that(check_text(second.stdout.clone()).contains("executed=1"), "check_text(second.stdout.clone()).contains(executed=1)")?
         check_that(check_text(second.stdout.clone()).contains("cached=1"), "check_text(second.stdout.clone()).contains(cached=1)")?
-        check_that(store.usage()?.generations.count == 0, "store.usage()?.generations.count == 0")?
+        check_that(measured(store, .Generations)?.count == 0, "measured(store, .Generations)?.count == 0")?
         check_write(outside, "bad")?
         let broken = check_run(store, ws, "test")?
         check_that(broken.disposition == .Miss && broken.exit_code == 1, "broken.disposition == .Miss && broken.exit_code == 1")?
@@ -266,7 +266,7 @@ test "vein_runtime driver replays the first run of a worktree hydrated with verd
         let reused = check_run_with_policy(store, commented, "test", "auto")?
         check_that(reused.forked && reused.disposition == .Miss && reused.note == "", "reused.forked && reused.disposition == .Miss && reused.note == ")?
         check_that(has_live_store(commented), "has_live_store(commented)")?
-        check_that(reused.timings.snapshot_ms == 0 && store.usage()?.sessions.count == 1, "a cheap forked run does not snapshot again")?
+        check_that(reused.timings.snapshot_ms == 0 && measured(store, .Sessions)?.count == 1, "a cheap forked run does not snapshot again")?
         check_that(check_text(reused.stdout.clone()).contains("cached=1"), "check_text(reused.stdout.clone()).contains(cached=1)")?
         check_that(check_run(store, commented, "test")?.disposition == .Hit, "check_run(store, commented, test)?.disposition == .Hit")?
     }
@@ -292,37 +292,37 @@ test "vein_runtime driver snapshots automatically only after an expensive compil
         let store = check_store(std.path.join(t.path(), "home"))?
         let compiler = std.path.join(t.path(), "fake-blood")
         check_write(compiler, FAKE_COMPILER)?
-        set_file_bits(compiler, true)?
+        vein_sys.set_file_executable(compiler, true)?
 
         let cheap = std.path.join(t.path(), "cheap")
         check_project(cheap, "cheap")?
         check_that(check_run_automatic(store, cheap, "check", compiler, "auto")?.disposition == .Miss, "check_run_automatic(store, cheap, check, compiler, auto)?.disposition == .Miss")?
-        check_that(store.usage()?.sessions.count == 0, "store.usage()?.sessions.count == 0")?
+        check_that(measured(store, .Sessions)?.count == 0, "measured(store, .Sessions)?.count == 0")?
 
         let never = std.path.join(t.path(), "never")
         check_project(never, "never")?
         check_write(std.path.join(never, "slow"), "")?
         check_that(check_run_automatic(store, never, "check", compiler, "")?.disposition == .Miss, "check_run_automatic(store, never, check, compiler, )?.disposition == .Miss")?
-        check_that(store.usage()?.sessions.count == 0, "store.usage()?.sessions.count == 0")?
+        check_that(measured(store, .Sessions)?.count == 0, "measured(store, .Sessions)?.count == 0")?
 
         let costly = std.path.join(t.path(), "costly")
         check_project(costly, "costly")?
         check_write(std.path.join(costly, "slow"), "")?
         let expensive = check_run_automatic(store, costly, "check", compiler, "auto")?
         check_that(expensive.disposition == .Miss && !expensive.forked, "expensive.disposition == .Miss && !expensive.forked")?
-        check_that(store.usage()?.sessions.count == 1, "store.usage()?.sessions.count == 1")?
+        check_that(measured(store, .Sessions)?.count == 1, "measured(store, .Sessions)?.count == 1")?
 
         let next = std.path.join(t.path(), "next")
         check_project(next, "next")?
         let forked = check_run_automatic(store, next, "check", compiler, "auto")?
         check_that(forked.disposition == .Miss && forked.forked, "forked.disposition == .Miss && forked.forked")?
-        check_that(store.usage()?.sessions.count == 1, "store.usage()?.sessions.count == 1")?
+        check_that(measured(store, .Sessions)?.count == 1, "measured(store, .Sessions)?.count == 1")?
 
         let always = std.path.join(t.path(), "always")
         check_project(always, "always")?
         let kept = check_run_automatic(store, always, "check", compiler, "1")?
         check_that(kept.disposition == .Miss && kept.forked, "kept.disposition == .Miss && kept.forked")?
-        check_that(store.usage()?.sessions.count == 2, "store.usage()?.sessions.count == 2")?
+        check_that(measured(store, .Sessions)?.count == 2, "measured(store, .Sessions)?.count == 2")?
     }
 }
 
@@ -423,7 +423,7 @@ test "vein_runtime driver waits on another process building the same probe and r
             check_that(followed == "coalesced 0 true", "followed == coalesced 0 true")?
         }
         check_that(check_file(binary) == built, "check_file(binary) == built")?
-        check_that(store.usage()?.generations.count == 1, "store.usage()?.generations.count == 1")?
+        check_that(measured(store, .Generations)?.count == 1, "measured(store, .Generations)?.count == 1")?
     }
 }
 
@@ -486,6 +486,6 @@ test "vein_runtime driver bypasses an operand outside the workspace" {
         let outside = check_run(store, ws, "check $other")?
         check_that(outside.disposition == .Bypass, "outside.disposition == .Bypass")?
         check_that(outside.note.starts_with("operand is outside the workspace"), "outside.note.starts_with(operand is outside the workspace)")?
-        check_that(store.usage()?.generations.count == 0, "store.usage()?.generations.count == 0")?
+        check_that(measured(store, .Generations)?.count == 0, "measured(store, .Generations)?.count == 0")?
     }
 }

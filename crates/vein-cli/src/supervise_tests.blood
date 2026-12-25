@@ -14,6 +14,14 @@ priv fn check_written(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+priv fn check_command(argv: [str]) -> vein_sys.CommandSpec {
+    let spec = vein_sys.CommandSpec.new(argv[0])
+    for i in 1..argv.len() {
+        spec.arg(argv[i])
+    }
+    spec
+}
+
 priv fn check_gone(pid: u32) -> bool needs { std.sys.Process, std.sys.Clock } {
     for _ in 0..500 {
         if !vein_sys.pid_alive(pid) { return true }
@@ -30,7 +38,8 @@ test "vein_cli stopping a supervised command kills its whole group and removes i
         let ready = std.path.join(dir, "child")
         let argv: Vec<str> = ["/bin/sh", "-c", CHECK_TREE, "sh", dir.clone()]
         let started = std.sys.Clock.now()
-        let code = supervise(argv.view_of()) { => check_written(ready) || std.sys.Clock.now() - started > 20_000_000_000 }?
+        let spec = check_command(argv.view_of())
+        let code = supervise(mut spec) { => check_written(ready) || std.sys.Clock.now() - started > 20_000_000_000 }?
         assert code == 0
         assert check_gone(check_number(ready)?)
         assert check_gone(check_number(std.path.join(dir, "grandchild"))?)
@@ -43,7 +52,8 @@ test "vein_cli stopping a supervised command kills its whole group and removes i
 test "vein_cli supervise returns the status of a command that ends by itself" {
     provide { std.os.Libc, std.sys.Host } {
         let argv: Vec<str> = ["/bin/sh", "-c", "exit 7"]
-        assert supervise(argv.view_of()) { => false }? == 7
+        let spec = check_command(argv.view_of())
+        assert supervise(mut spec) { => false }? == 7
     }
 }
 
@@ -75,5 +85,53 @@ test "vein_cli own_executable is the running program even when another vein is f
         let out = vein_sys.run_command(spec)?
         assert out.exit_code == 0
         assert std.sys.Fs.read_text(report)? == running
+    }
+}
+
+test "vein_cli supervise runs a program whose path contains an equals sign" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-cli-equals")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.path.join(std.sys.Fs.resolve(t.path())?, "a=b")
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(std.path.join(dir, "script"), "#!/bin/sh\nexit 7\n")?
+        let program = std.path.join(dir, "program")
+        vein_sys.atomic_install_file(std.path.join(dir, "script"), program, true)?
+        let spec = vein_sys.CommandSpec.new(program)
+        assert supervise(mut spec) { => false }? == 7
+    }
+}
+
+priv fn check_sleeper() -> u32 needs { std.sys.Process, std.sys.Env } fails { SuperviseError } {
+    let spec = vein_sys.CommandSpec.new("/bin/sleep")
+    spec.arg("30")
+    spawn_child(spec, .Null, .Null, false)?
+}
+
+test "vein_cli stops a child although TMPDIR is not writable" {
+    provide { std.os.Libc, std.sys.Host } {
+        let patch = std.sys.EnvPatch.new().set("TMPDIR", "/dev/null/unwritable")?
+        provide { std.sys.Env.Overlay(patch) } {
+            let pid = check_sleeper()?
+            let started = std.sys.Clock.now()
+            stop_child(pid)?
+            assert std.sys.Clock.now() - started < 4_000_000_000
+            assert !vein_sys.pid_alive(pid)
+        }
+    }
+}
+
+test "vein_cli reports a child it cannot kill instead of waiting for it" {
+    provide { std.os.Libc, std.sys.Host } {
+        let pid = check_sleeper()?
+        let refused: str = try {
+            let _ = stop(pid, .Process(1))?
+            ""
+        } catch {
+            SuperviseError.Failed { detail } => detail.clone(),
+        }
+        assert refused.starts_with("cannot kill process $pid: ")
+        assert !exited(pid)
+        stop_child(pid)?
     }
 }
