@@ -91,7 +91,7 @@ test "vein_runtime toolchain summary always equals the uncached identity" {
         let t = std.test.TempDir.with_prefix("vein-summary")?
         defer std.test.TempDir.close_quiet(move t)
         let root = std.sys.Fs.resolve(t.path())?
-        let patch = std.sys.EnvPatch.new().set("DEVELOPER_DIR", std.path.join(root, "developer"))?
+        let patch = std.sys.EnvPatch.new().set("DEVELOPER_DIR", std.path.join(root, "developer"))?.set("PATH", std.path.join(root, "no-bin"))?
         provide { std.sys.Env.Overlay(patch) } { check_toolchain_history(root)? }
     }
 }

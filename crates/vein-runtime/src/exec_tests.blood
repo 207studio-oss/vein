@@ -175,7 +175,7 @@ test "vein_runtime host tools without Xcode include the linkers and newest clang
         let t = std.test.TempDir.with_prefix("vein-host-tools")?
         defer std.test.TempDir.close_quiet(move t)
         let bin = std.path.join(std.sys.Fs.resolve(t.path())?, "bin")
-        for name in ["mold", "ld.mold", "ld.lld", "ld.lld-19", "clang-17", "clang-19", "clang-tidy-20"] {
+        for name in ["clang", "ld", "mold", "ld.mold", "ld.lld", "ld.lld-19", "clang-17", "clang-19", "clang-tidy-20"] {
             check_program_text(std.path.join(bin, name), "#!/bin/sh\n")?
         }
         let patch = std.sys.EnvPatch.new().set("PATH", bin)?
@@ -186,6 +186,8 @@ test "vein_runtime host tools without Xcode include the linkers and newest clang
             }
             assert !found.contains(std.path.join(bin, "clang-17"))
             assert !found.contains(std.path.join(bin, "clang-tidy-20"))
+            let selected = host_tool_paths_for(t.path())
+            assert selected.contains(std.path.join(bin, "clang")) && selected.contains(std.path.join(bin, "ld"))
         }
     }
 }

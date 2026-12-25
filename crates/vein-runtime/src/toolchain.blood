@@ -266,6 +266,9 @@ priv fn host_tool_paths_for(developer: str) -> Vec<str> needs { std.sys.Env, std
         for tool in ["usr/bin/clang", "usr/bin/ld", "Toolchains/XcodeDefault.xctoolchain/usr/bin/clang", "Toolchains/XcodeDefault.xctoolchain/usr/bin/ld", "SDKs/MacOSX.sdk/SDKSettings.json"] {
             paths.push(std.path.join(developer, tool))
         }
+        for name in ["clang", "ld"] {
+            if program_path(name) is .Some(found) { paths.push(found.clone()) }
+        }
     } else {
         for tool in path_toolchain_tools() {
             paths.push(tool.clone())
