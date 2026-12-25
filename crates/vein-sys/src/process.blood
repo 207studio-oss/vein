@@ -78,7 +78,7 @@ priv fn signal_id(id: u32) -> i32 fails { SignalError } {
 }
 
 pub fn send_signal(target: SignalTarget, signal: i32) needs { std.sys.ProcSys } fails { SignalError } {
-    if is_windows() {
+    if std.os.target() is .Windows {
         fail SignalError.Unsupported
     }
     let pid = match target {

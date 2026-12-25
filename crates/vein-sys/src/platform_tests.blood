@@ -50,7 +50,7 @@ test "vein_sys platform has a cache base only for an absolute home" {
     assert check_cache_base([("HOME", "")])? == .None
     assert check_cache_base([("HOME", "relative/home")])? == .None
     assert check_cache_base([("HOME", ".")])? == .None
-    assert check_cache_base([("HOME", "/home/dev")])? == .Some("/home/dev/.cache/vein")
+    assert check_cache_base([("HOME", "/var/tmp/vein-home")])? == .Some("/var/tmp/vein-home/.cache/vein")
 }
 
 priv fn check_uname() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError, std.Malformed } {
