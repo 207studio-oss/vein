@@ -86,8 +86,7 @@ priv fn store_lock_error(e: vein_sys.LockError) -> StoreError {
 
 pub fn default_store_root() -> str needs { std.sys.Env } {
     if std.sys.Env.var("VEIN_HOME") is .Some(home) && !home.is_empty() { return home.clone() }
-    let home: str = std.sys.Env.var("HOME") ?? "."
-    std.path.join(home, ".cache/vein")
+    vein_sys.default_cache_base()
 }
 
 pub fn CasStore.open(root: str) -> CasStore needs { std.sys.Fs } fails { StoreError } {
@@ -147,7 +146,7 @@ priv fn ingest(s: CasStore, path: str, staging: str, needles: [str]) -> PutResul
         std.sys.Fs.remove(staging)?
     } else {
         let target = s.blob_path(digest)
-        std.sys.Fs.make_dir_all(std.path.parent(target) ?? ".")?
+        std.sys.Fs.make_dir_all(vein_sys.parent_dir(target) ?? ".")?
         std.sys.Fs.rename(staging, target)?
     }
     PutResult { digest, size, tainted }
@@ -194,7 +193,7 @@ priv fn stage_copy(blob: str, staging: str, d: vein_core.Digest, executable: boo
 }
 
 pub fn CasStore.stage_blob(s: CasStore, d: vein_core.Digest, dest: str, executable: bool) -> str needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
-    let parent: str = std.path.parent(dest) ?? "."
+    let parent: str = vein_sys.parent_dir(dest) ?? "."
     let dir: str = if parent.is_empty() { "." } else { parent }
     let staging = vein_sys.unique_staging_path(dir, "vein-out")
     let blob = s.blob_path(d)
@@ -402,8 +401,7 @@ pub fn CasStore.list_sessions(s: CasStore, unit: vein_core.UnitId) -> Vec<vein_c
 }
 
 priv fn leaf_of(path: str) -> str {
-    let parts = path.split("/")
-    parts[parts.len() - 1].clone()
+    vein_sys.leaf_segment(path)
 }
 
 priv fn leaf_digest(path: str) -> Option<vein_core.Digest> {

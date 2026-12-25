@@ -75,7 +75,18 @@ priv fn output_lock_dir_in(base: str, owner: u32) -> Option<str> needs { std.sys
     if private_dir(dir) { .Some(dir.clone()) } else { .None }
 }
 
-priv fn output_lock_dir() -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+priv fn output_lock_dir() -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    if vein_sys.is_windows() {
+        let base = vein_sys.temp_dir()
+        let root = std.path.join(base, "vein-locks")
+        let dir = std.path.join(root, "outputs")
+        return try {
+            std.sys.Fs.make_dir_all(dir)?
+            if std.sys.Fs.lstat(dir)?.kind is .Dir { .Some(dir.clone()) } else { .None }
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+    }
     let .Some(owner) = std.os.current_euid() else { return .None }
     output_lock_dir_in(lock_base(owner), owner)
 }
@@ -84,7 +95,10 @@ priv fn lock_base(owner: u32) -> str {
     if owner == 0 { ROOT_LOCK_BASE.clone() } else { LOCK_BASE.clone() }
 }
 
-priv fn output_lock_location() -> str {
+priv fn output_lock_location() -> str needs { std.sys.Env } {
+    if vein_sys.is_windows() {
+        return std.path.join(std.path.join(vein_sys.temp_dir(), "vein-locks"), "outputs")
+    }
     let .Some(owner) = std.os.current_euid() else { return "the VEIN lock directory" }
     "${lock_base(owner)}/vein-$owner/outputs"
 }
@@ -165,7 +179,7 @@ pub fn OutputLocks.covers(locks: OutputLocks, path: str) -> bool needs { std.sys
     false
 }
 
-pub fn OutputLocks.ensure(mut locks: OutputLocks, paths: Vec<str>, timeout_ms: u64) -> LockState needs { std.sys.Fs, std.sys.Clock } {
+pub fn OutputLocks.ensure(mut locks: OutputLocks, paths: Vec<str>, timeout_ms: u64) -> LockState needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
     let wanted = output_keys(paths)
     let missing: Vec<str> = [k.clone() for k in wanted if !locks.keys.contains(k)]
     if missing.is_empty() { return .Ready }
@@ -221,9 +235,9 @@ priv fn default_output_stem(entry: str) -> Option<str> {
 pub fn default_output_names(entry: str, emit: vein_core.EmitKind) -> Option<Vec<str>> {
     let stem = default_output_stem(entry)?
     let names: Vec<str> = match emit {
-        .Exe => ["$stem"],
-        .Dylib | .Cdylib => ["lib$stem.dylib", "lib$stem.so"],
-        .Staticlib => ["lib$stem.a"],
+        .Exe => ["$stem", "$stem.exe"],
+        .Dylib | .Cdylib => ["lib$stem.dylib", "lib$stem.so", "$stem.dll"],
+        .Staticlib => ["lib$stem.a", "$stem.lib"],
         .None | .Ir => [],
     }
     .Some(names)

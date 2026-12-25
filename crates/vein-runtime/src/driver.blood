@@ -120,10 +120,10 @@ priv fn take_snapshot(job: Job, prepared: Prepared, mut index: DigestIndex) -> W
 }
 
 priv fn path_token(checkout: Checkout, value: str) -> Option<vein_core.ArgToken> {
-    if !value.starts_with("/") { return .None }
+    if !vein_sys.is_abs_path(value) { return .None }
     let roots = RootMap.new()
     roots.bind(.Ws, checkout.root)
-    let inside = roots.relativize(std.path.normalize(value))?
+    let inside = roots.relativize(vein_sys.normalize_path(value))?
     .Some(vein_core.ArgToken.Path(inside.clone()))
 }
 
@@ -153,8 +153,8 @@ priv fn key_tokens(checkout: Checkout, args: [str]) -> Vec<vein_core.ArgToken> {
 }
 
 priv fn output_path(prepared_root: str, cwd: str, value: str) -> str fails { Declined } {
-    let joined: str = if value.starts_with("/") { value.clone() } else { std.path.join(cwd, value) }
-    let absolute = std.path.normalize(joined)
+    let joined: str = if vein_sys.is_abs_path(value) { value.clone() } else { std.path.join(cwd, value) }
+    let absolute = vein_sys.normalize_path(joined)
     if below(prepared_root, absolute).is_none() { fail Declined { why: "output is outside the workspace: $value" } }
     absolute
 }
@@ -513,25 +513,34 @@ priv fn inherit_child(exec: ExecutionSpec, args: [str], cwd: str) -> i32 needs {
         own_group: false,
         reset_sigpipe: true,
     }
-    let pid = try {
-        let child = std.sys.spawn_io(cmd, options)?
-        let pid = child.pid()
-        match std.sys.IoChild.detach(move child) {
-            .Ok(_) => pid,
-            .Err(refused) => {
-                let std.sys.IoDetachError { child: orphan, error } = move refused
-                std.sys.IoChild.abort(move orphan)
-                fail error
-            },
+    let status = if vein_sys.is_windows() {
+        try {
+            let child = std.sys.spawn_io(cmd, options)?
+            std.sys.IoChild.wait(move child)?
+        } catch {
+            std.sys.IoError { kind, path } => fail DriverError.Execution { detail: "${std.sys.IoKind.message(kind)}: $path" },
         }
-    } catch {
-        std.sys.IoError { kind, path } => fail DriverError.Execution { detail: "${std.sys.IoKind.message(kind)}: $path" },
-    }
-    let status = try {
-        let (status, _) = std.perf.wait4_rusage(pid.to_i32())?
-        status
-    } catch {
-        std.os.Errno { code } => fail DriverError.Execution { detail: "wait4 failed with errno $code" },
+    } else {
+        let pid = try {
+            let child = std.sys.spawn_io(cmd, options)?
+            let pid = child.pid()
+            match std.sys.IoChild.detach(move child) {
+                .Ok(_) => pid,
+                .Err(refused) => {
+                    let std.sys.IoDetachError { child: orphan, error } = move refused
+                    std.sys.IoChild.abort(move orphan)
+                    fail error
+                },
+            }
+        } catch {
+            std.sys.IoError { kind, path } => fail DriverError.Execution { detail: "${std.sys.IoKind.message(kind)}: $path" },
+        }
+        try {
+            let (status, _) = std.perf.wait4_rusage(pid.to_i32())?
+            status
+        } catch {
+            std.os.Errno { code } => fail DriverError.Execution { detail: "wait4 failed with errno $code" },
+        }
     }
     match status {
         .Code { code } => code.to_i32(),
@@ -540,7 +549,7 @@ priv fn inherit_child(exec: ExecutionSpec, args: [str], cwd: str) -> i32 needs {
     }
 }
 
-priv fn output_held(paths: Vec<str>) -> DriverError {
+priv fn output_held(paths: Vec<str>) -> DriverError needs { std.sys.Env } {
     DriverError.Execution { detail: "another build holds the output ${std.text.join(paths, ", ")} or its lock under ${output_lock_location()} is unusable; the compiler was not started" }
 }
 
@@ -663,8 +672,8 @@ priv fn plan_staging(job: Job, prepared: Prepared, locks: OutputLocks) -> Stagin
     let dests: Vec<str> = []
     for value in shown {
         if file_name_of(value).is_none() { return unstaged(job.args.view_of(), unknown) }
-        let joined: str = if value.starts_with("/") { value.clone() } else { std.path.join(here, value) }
-        let dest = std.path.normalize(joined)
+        let joined: str = if vein_sys.is_abs_path(value) { value.clone() } else { std.path.join(here, value) }
+        let dest = vein_sys.normalize_path(joined)
         if !locks.covers(dest) { return unstaged(job.args.view_of(), "not stored: the output was not locked during the compile") }
         dests.push(dest.clone())
     }

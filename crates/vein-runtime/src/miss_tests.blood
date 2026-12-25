@@ -19,7 +19,7 @@ priv fn check_appears(path: str, limit: u64) -> bool needs { std.sys.Fs, std.sys
     false
 }
 
-priv fn check_lock_file(key: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { CheckFailed } {
+priv fn check_lock_file(key: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { CheckFailed } {
     let .Some(dir) = output_lock_dir() else { fail CheckFailed { what: "no output lock directory" } }
     output_lock_path(dir, key)
 }

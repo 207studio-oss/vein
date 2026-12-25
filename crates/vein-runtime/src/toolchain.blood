@@ -14,15 +14,15 @@ priv fn process_detail(e: vein_sys.ProcessError) -> str {
     }
 }
 
-priv fn parent_of(path: str) -> str { std.path.parent(path) ?? "." }
+priv fn parent_of(path: str) -> str { vein_sys.parent_dir(path) ?? "." }
 
 priv fn leaf_name(path: str) -> str {
-    let parts = path.split("/")
-    parts[parts.len() - 1].clone()
+    vein_sys.leaf_segment(path)
 }
 
 pub fn Compiler.is_vein_driver(c: Compiler) -> bool {
-    leaf_name(c.path) == "vein-blood-driver"
+    let leaf = lowered(leaf_name(c.path))
+    leaf == "vein-blood-driver" || leaf == "vein-blood-driver.exe"
 }
 
 priv const DRIVER_NAME: str = "vein-blood-driver"
@@ -45,25 +45,31 @@ priv fn resolved_compiler(path: str) -> Compiler needs { std.sys.Fs } fails { Dr
 
 priv fn installed_driver(exe_dir: Option<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var("VEIN_DRIVER") == .Some("0") { return .None }
-    if exe_dir is .Some(dir) && std.path.is_abs(dir) {
-        let beside = std.path.join(dir, DRIVER_NAME)
-        if executable_at(beside) { return .Some(beside) }
+    if exe_dir is .Some(dir) && vein_sys.is_abs_path(dir) {
+        for name in vein_sys.exe_candidates(DRIVER_NAME) {
+            let beside = std.path.join(dir, name)
+            if executable_at(beside) { return .Some(beside) }
+        }
     }
-    let home = std.sys.Env.var("HOME") ?? ""
-    if !std.path.is_abs(home) { return .None }
-    let local = std.path.join(home, ".local/bin/$DRIVER_NAME")
-    if executable_at(local) { .Some(local) } else { .None }
+    let home = vein_sys.user_home_dir() ?? ""
+    if !vein_sys.is_abs_path(home) { return .None }
+    for name in vein_sys.exe_candidates(DRIVER_NAME) {
+        let local = std.path.join(home, ".local/bin/$name")
+        if executable_at(local) { return .Some(local) }
+    }
+    .None
 }
 
 priv fn search_dirs() -> Vec<str> needs { std.sys.Env } {
     let dirs: Vec<str> = []
     let .Some(raw) = std.sys.Env.var_bytes("PATH") else { return dirs }
     let bytes = raw.view_of()
+    let sep = vein_sys.path_list_sep_byte()
     let start: u64 = 0
     for end in 0..=bytes.len() {
-        if end == bytes.len() || bytes[end] == ':' {
+        if end == bytes.len() || bytes[end] == sep {
             let dir = std.text.from_utf8_slice(bytes[start..end]) ?? ""
-            if std.path.is_abs(dir) { dirs.push(dir.clone()) }
+            if vein_sys.is_abs_path(dir) { dirs.push(dir.clone()) }
             start = end + 1
         }
     }
@@ -72,8 +78,10 @@ priv fn search_dirs() -> Vec<str> needs { std.sys.Env } {
 
 priv fn on_search_path(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     for dir in search_dirs() {
-        let candidate = std.path.join(dir, name)
-        if executable_at(candidate) { return .Some(candidate) }
+        for probe in vein_sys.exe_candidates(name) {
+            let candidate = std.path.join(dir, probe)
+            if executable_at(candidate) { return .Some(candidate) }
+        }
     }
     .None
 }
@@ -85,7 +93,7 @@ priv fn compiler_in(exe_dir: Option<str>) -> Compiler needs { std.sys.Env, std.s
         let .Some(found) = on_search_path("blood") else { fail DriverError.CompilerNotFound { detail: "program not found: blood" } }
         return resolved_compiler(found)?
     }
-    if !named.contains("/") {
+    if !vein_sys.has_path_sep(named) {
         let .Some(found) = on_search_path(named) else { fail DriverError.CompilerNotFound { detail: "program not found: $named" } }
         return resolved_compiler(found)?
     }

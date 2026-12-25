@@ -135,7 +135,7 @@ pub fn find_manifests(root: str, excluded: Exclusions) -> Vec<str> needs { std.s
 priv fn refuse_outside_operands(root: str, here: str, args: [str]) needs { std.sys.Fs } fails { Declined } {
     for arg in args {
         if arg.starts_with("-") { continue }
-        let joined: str = if arg.starts_with("/") { arg.clone() } else { std.path.join(here, arg) }
+        let joined: str = if vein_sys.is_abs_path(arg) { arg.clone() } else { std.path.join(here, arg) }
         if !path_exists(joined) { continue }
         let real = try {
             std.sys.Fs.resolve(joined)?
@@ -157,8 +157,8 @@ priv fn quoted_strings(line: str) -> Vec<str> {
 }
 
 priv fn leaves_root(root: str, manifest: str, value: str) -> bool {
-    let joined: str = if value.starts_with("/") { value.clone() } else { std.path.join(parent_of(manifest), value) }
-    below(root, std.path.normalize(joined)).is_none()
+    let joined: str = if vein_sys.is_abs_path(value) { value.clone() } else { std.path.join(parent_of(manifest), value) }
+    below(root, vein_sys.normalize_path(joined)).is_none()
 }
 
 @derive(Copy, Eq, Show)
@@ -333,7 +333,7 @@ pub fn manifest_objection(root: str, manifest: str, text: str, compiler_version:
             }
         }
         for value in quoted_strings(line) {
-            if (value.contains("..") || value.starts_with("/")) && leaves_root(root, manifest, value) {
+            if (value.contains("..") || vein_sys.is_abs_path(value)) && leaves_root(root, manifest, value) {
                 return .Some("manifest refers outside the workspace: $value")
             }
         }

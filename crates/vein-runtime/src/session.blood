@@ -221,7 +221,7 @@ priv fn materialize_session(store: CasStore, session: vein_core.Session, staging
     for entry in session.store_entries() {
         if entry.path.root() != .Store || !store.has_blob(entry.blob) { return false }
         let dest = std.path.join(staging, entry.path.rel())
-        std.sys.Fs.make_dir_all(std.path.parent(dest) ?? staging)?
+        std.sys.Fs.make_dir_all(vein_sys.parent_dir(dest) ?? staging)?
         let _ = std.sys.Fs.copy_file_with(store.blob_path(entry.blob), dest, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default })?
         if entry.executable { set_file_bits(dest, true)? }
     }

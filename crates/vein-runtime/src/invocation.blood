@@ -78,7 +78,7 @@ priv fn apply_value(mut found: Invocation, flag: str, value: str) -> bool {
             found.emit = kind
         }
         "--target" => {
-            if value.contains("android") || (!value.contains("apple-darwin") && !value.contains("linux")) { return false }
+            if value.contains("android") || (!value.contains("apple-darwin") && !value.contains("linux") && !value.contains("windows")) { return false }
             found.target = value.clone()
         }
         "--pgo" => return value == "off",
@@ -145,7 +145,7 @@ pub fn classify(args: [str]) -> Classification {
     .Cacheable(found)
 }
 
-priv const FIXED_ENV: str = "SDKROOT MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET DEVELOPER_DIR TOOLCHAINS CC CFLAGS LDFLAGS CPATH C_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX CCC_OVERRIDE_OPTIONS SOURCE_DATE_EPOCH NO_COLOR CLICOLOR CLICOLOR_FORCE FORCE_COLOR TERM COLORTERM COLUMNS CI AGENT TZ VEIN_EPHEMERAL LD_RUN_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH INCLUDE ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_ROOT NDK_HOME TVOS_DEPLOYMENT_TARGET WATCHOS_DEPLOYMENT_TARGET XROS_DEPLOYMENT_TARGET VEIN_DAEMON_PROFILE"
+priv const FIXED_ENV: str = "SDKROOT MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET DEVELOPER_DIR TOOLCHAINS CC CFLAGS LDFLAGS CPATH C_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX CCC_OVERRIDE_OPTIONS SOURCE_DATE_EPOCH NO_COLOR CLICOLOR CLICOLOR_FORCE FORCE_COLOR TERM COLORTERM COLUMNS CI AGENT TZ VEIN_EPHEMERAL LD_RUN_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH INCLUDE LIB ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_ROOT NDK_HOME TVOS_DEPLOYMENT_TARGET WATCHOS_DEPLOYMENT_TARGET XROS_DEPLOYMENT_TARGET VEIN_DAEMON_PROFILE"
 
 priv const UNTRACKABLE_ENV: str = "BLOOD_DB BLOOD_STD_STORE BLOOD_SYSROOT BLOOD_STD_SNAPSHOT BLOOD_REPO_ROOT BLOOD_PGO_GENERATE BLOOD_PGO_USE BLOOD_MUSL_SYSROOT BLOOD_UPDATE_TEST_CTRL BLOOD_LIBLLVM BLOOD_LLVM_BIN"
 
@@ -275,8 +275,8 @@ priv fn bypass_outputs(args: [str], cwd: str) -> Vec<str> {
     let paths: Vec<str> = []
     for name in names {
         if name.is_empty() { continue }
-        let joined: str = if name.starts_with("/") { name.clone() } else { std.path.join(cwd, name) }
-        let placed = std.path.normalize(joined)
+        let joined: str = if vein_sys.is_abs_path(name) { name.clone() } else { std.path.join(cwd, name) }
+        let placed = vein_sys.normalize_path(joined)
         if !paths.contains(placed) { paths.push(placed) }
     }
     paths

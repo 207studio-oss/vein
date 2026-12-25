@@ -14,7 +14,8 @@ pub struct RootMap {
 pub fn RootMap.new() -> RootMap { RootMap { bindings: [] } }
 
 pub fn RootMap.bind(mut m: RootMap, root: vein_core.Root, absolute: str) {
-    let trimmed: str = if absolute.len() > 1 && absolute.ends_with("/") { absolute[0..absolute.len() - 1].clone() } else { absolute.clone() }
+    let clean = if vein_sys.is_windows() { vein_sys.slash_path(absolute) } else { absolute.clone() }
+    let trimmed: str = if clean.len() > 1 && clean.ends_with("/") { clean[0..clean.len() - 1].clone() } else { clean.clone() }
     let next: Vec<RootBinding> = []
     for binding in m.bindings {
         if binding.root != root { next.push(RootBinding { root: binding.root, path: binding.path.clone() }) }
@@ -37,10 +38,12 @@ pub fn RootMap.resolve(m: RootMap, p: vein_core.RPath) -> Option<str> {
 }
 
 priv fn below(base: str, absolute: str) -> Option<str> {
-    if absolute == base { return .Some("") }
-    let prefix: str = if base.ends_with("/") { base.clone() } else { "$base/" }
-    if !absolute.starts_with(prefix) { return .None }
-    .Some(absolute[prefix.len()..absolute.len()].clone())
+    let b = if vein_sys.is_windows() { vein_sys.slash_path(base) } else { base.clone() }
+    let a = if vein_sys.is_windows() { vein_sys.slash_path(absolute) } else { absolute.clone() }
+    if a == b { return .Some("") }
+    let prefix: str = if b.ends_with("/") { b.clone() } else { "$b/" }
+    if !a.starts_with(prefix) { return .None }
+    .Some(a[prefix.len()..a.len()].clone())
 }
 
 pub fn rpath_of(root: vein_core.Root, rel: str) -> Option<vein_core.RPath> {

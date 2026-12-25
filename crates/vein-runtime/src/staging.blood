@@ -1,7 +1,7 @@
 namespace vein_runtime
 
 priv fn sibling_path(dest: str, prefix: str) -> str needs { std.sys.Fs, std.sys.Clock } {
-    let parent: str = std.path.parent(dest) ?? "."
+    let parent: str = vein_sys.parent_dir(dest) ?? "."
     let dir: str = if parent.is_empty() { "." } else { parent }
     vein_sys.unique_staging_path(dir, prefix)
 }
@@ -101,9 +101,15 @@ priv fn discard_staging(root: str) needs { std.sys.Fs } {
 }
 
 priv fn file_name_of(shown: str) -> Option<str> {
-    let parts = shown.split("/")
-    let last: str = parts[parts.len() - 1].clone()
+    let last = vein_sys.leaf_segment(shown)
     if last.is_empty() || last == "." || last == ".." { .None } else { .Some(last.clone()) }
+}
+
+priv fn target_is_windows(target: str) -> bool needs { std.sys.Env } {
+    let named: str = if target == "host" { std.sys.Env.var("BLOOD_NATIVE_TARGET") ?? "" } else { target.clone() }
+    let wanted: str = named.trim().clone()
+    if wanted.is_empty() { return vein_sys.is_windows() }
+    wanted.contains("windows")
 }
 
 priv fn library_suffix(target: str) -> Option<str> needs { std.sys.Env, std.os.Libc } {
@@ -113,22 +119,44 @@ priv fn library_suffix(target: str) -> Option<str> needs { std.sys.Env, std.os.L
         return match std.os.target() {
             .MacOs => .Some(".dylib"),
             .Linux => .Some(".so"),
-            .Windows | .Wasm => .None,
+            .Windows => .Some(".dll"),
+            .Wasm => .None,
         }
     }
     if wanted.contains("android") { return .None }
     if wanted.contains("darwin") || wanted.contains("macos") { return .Some(".dylib") }
     if wanted.contains("linux") { return .Some(".so") }
+    if wanted.contains("windows") { return .Some(".dll") }
     .None
 }
 
 priv fn exact_default_name(entry: str, emit: vein_core.EmitKind, target: str) -> Option<str> needs { std.sys.Env, std.os.Libc } {
     let names = default_output_names(entry, emit)?
-    let suffix: str = if emit == .Dylib || emit == .Cdylib { library_suffix(target)? } else { "" }
-    for name in names {
-        if name.ends_with(suffix) { return .Some(name.clone()) }
+    let win = target_is_windows(target)
+    match emit {
+        .Exe => {
+            for name in names {
+                if win && name.ends_with(".exe") { return .Some(name.clone()) }
+                if !win && !name.ends_with(".exe") { return .Some(name.clone()) }
+            }
+            .None
+        }
+        .Dylib | .Cdylib => {
+            let suffix = library_suffix(target)?
+            for name in names {
+                if name.ends_with(suffix) { return .Some(name.clone()) }
+            }
+            .None
+        }
+        .Staticlib => {
+            let suffix: str = if win { ".lib" } else { ".a" }
+            for name in names {
+                if name.ends_with(suffix) { return .Some(name.clone()) }
+            }
+            .None
+        }
+        .None | .Ir => .None,
     }
-    .None
 }
 
 priv fn staged_args(args: [str], outputs: Vec<StagedOutput>, redirected: bool) -> Vec<str> {
@@ -207,8 +235,7 @@ priv fn replace_bytes(text: [u8], needle: str, replacement: str) -> Vec<u8> {
 }
 
 priv fn shown_dir(shown: str) -> str {
-    let parts = shown.split("/")
-    let name: str = parts[parts.len() - 1].clone()
+    let name = vein_sys.leaf_segment(shown)
     shown[0..shown.len() - name.len()].clone()
 }
 
