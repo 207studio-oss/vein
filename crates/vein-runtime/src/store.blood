@@ -91,7 +91,7 @@ pub fn default_store_root() -> str needs { std.sys.Env } {
 
 pub fn CasStore.open(root: str) -> CasStore needs { std.sys.Fs } fails { StoreError } {
     try {
-        for name in ["blobs", "generations", "probes", "sessions", "views", "digest_cache", "rss", "leases", "locks", "tmp"] {
+        for name in ["blobs", "generations", "probes", "sessions", "views", "digest_cache", "rss", "leases", "locks", "objs", "tmp"] {
             std.sys.Fs.make_dir_all(std.path.join(root, name))?
         }
         CasStore { root: std.sys.Fs.resolve(root)? }
@@ -105,6 +105,8 @@ pub fn CasStore.root(s: CasStore) -> str { s.root.clone() }
 pub fn CasStore.duplicate(s: CasStore) -> CasStore { CasStore { root: s.root.clone() } }
 
 pub fn CasStore.path(s: CasStore, rel: str) -> str { std.path.join(s.root, rel) }
+
+pub fn CasStore.obj_cache_dir(s: CasStore) -> str { s.path("objs") }
 
 pub fn CasStore.digest_cache(s: CasStore) -> DigestCache { DigestCache.open(s.path("digest_cache")) }
 

@@ -465,7 +465,7 @@ priv fn replayed_outcome(found: Replayed, disposition: Disposition) -> RunOutcom
     }
 }
 
-priv fn compiler_command(exec: ExecutionSpec, args: [str], cwd: str, blood_jobs: Option<u64>) -> vein_sys.CommandSpec {
+priv fn compiler_command(exec: ExecutionSpec, args: [str], cwd: str, blood_jobs: Option<u64>, obj_cache: Option<str>) -> vein_sys.CommandSpec {
     let spec = vein_sys.CommandSpec.new(exec.compiler.path)
     for arg in args {
         spec.arg(arg)
@@ -475,6 +475,7 @@ priv fn compiler_command(exec: ExecutionSpec, args: [str], cwd: str, blood_jobs:
     apply_daemon_env(mut spec, enabled, shared)
     apply_bundle_env(mut spec, exec.lib_bundle)
     if blood_jobs is .Some(jobs) { spec.env("BLOOD_JOBS", "$jobs") }
+    if obj_cache is .Some(dir) { spec.env("BLOOD_OBJ_CACHE", dir) }
     spec
 }
 
@@ -706,7 +707,7 @@ priv fn settle_compile(job: Job, prepared: Prepared, mut staging: Staging, mut o
         staging = unstaged(job.args.view_of(), "not stored: the output name cannot be determined")
         let admitted = admit(job.store, prepared)?
         let Admitted { guard, waited: _, blood_jobs } = move admitted
-        let running = start_compile(compiler_command(job.exec, job.args.view_of(), job.cwd, blood_jobs), .Some(move guard))?
+        let running = start_compile(compiler_command(job.exec, job.args.view_of(), job.cwd, blood_jobs, resolve_obj_cache(job.store)), .Some(move guard))?
         out = finish_compile(move running, mut timings)?
         return
     }
@@ -991,7 +992,7 @@ priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locke
     let staging_root: str = staging.root.clone()
     defer discard_staging(staging_root)
     let baseline = compile_baseline(job, prepared)
-    let running = start_compile(compiler_command(job.exec, staging.args.view_of(), job.cwd, blood_jobs), .Some(move guard))?
+    let running = start_compile(compiler_command(job.exec, staging.args.view_of(), job.cwd, blood_jobs, resolve_obj_cache(store)), .Some(move guard))?
     let out = finish_compile(move running, mut timings)?
     settle_compile(job, prepared, mut staging, mut out, mut timings)?
     let publishing = std.sys.Clock.now()
@@ -1238,7 +1239,7 @@ priv fn bootstrap(job: Job, invocation: Invocation, mut index: DigestIndex) -> B
     defer discard_staging(staging_root)
     let baseline = compile_baseline(job, prepared)
     let blood_jobs = resolve_auto_jobs(host_cpu_slots(), 1)
-    let running = start_compile(compiler_command(job.exec, staging.args.view_of(), job.cwd, blood_jobs), move lease)?
+    let running = start_compile(compiler_command(job.exec, staging.args.view_of(), job.cwd, blood_jobs, resolve_obj_cache(job.store)), move lease)?
     .Ran(overlap_miss(job, mut prepared, move cold, move running, mut staging, baseline, locks, locked, mut index, mut timings)?)
 }
 

@@ -47,3 +47,33 @@ test "vein_runtime auto BLOOD_JOBS scales with active leases, honors overrides a
         }
     }
 }
+
+test "vein_runtime auto BLOOD_OBJ_CACHE targets store objs, honors overrides and stays out of cache key" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-obj-cache")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = CasStore.open(t.path())?
+        let expected = store.obj_cache_dir()
+        assert path_exists(expected)
+        let clear = std.sys.EnvPatch.new().unset("BLOOD_OBJ_CACHE").unset("VEIN_OBJ_CACHE").unset("VEIN_EPHEMERAL")
+        provide { std.sys.Env.Overlay(clear) } {
+            assert resolve_obj_cache(store) == .Some(expected.clone())
+        }
+        let user_set = std.sys.EnvPatch.new().set("BLOOD_OBJ_CACHE", "/custom/objs")?.unset("VEIN_OBJ_CACHE").unset("VEIN_EPHEMERAL")
+        provide { std.sys.Env.Overlay(user_set) } {
+            assert resolve_obj_cache(store) == .None
+            let env = compile_env()
+            for item in env {
+                assert item.name != "BLOOD_OBJ_CACHE"
+            }
+        }
+        let disabled = std.sys.EnvPatch.new().unset("BLOOD_OBJ_CACHE").set("VEIN_OBJ_CACHE", "0")?.unset("VEIN_EPHEMERAL")
+        provide { std.sys.Env.Overlay(disabled) } {
+            assert resolve_obj_cache(store) == .None
+        }
+        let ephemeral = std.sys.EnvPatch.new().unset("BLOOD_OBJ_CACHE").unset("VEIN_OBJ_CACHE").set("VEIN_EPHEMERAL", "1")?
+        provide { std.sys.Env.Overlay(ephemeral) } {
+            assert resolve_obj_cache(store) == .None
+        }
+    }
+}

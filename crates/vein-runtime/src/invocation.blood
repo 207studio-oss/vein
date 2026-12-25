@@ -165,7 +165,7 @@ priv fn compile_env() -> Vec<vein_core.EnvInput> needs { std.sys.Env } {
         } catch {
             std.Malformed { .. } => continue,
         }
-        if name != "BLOOD_DAEMON" && name != "BLOOD_JOBS" && (name.starts_with("BLOOD_") || fixed.contains(name)) {
+        if name != "BLOOD_DAEMON" && name != "BLOOD_JOBS" && name != "BLOOD_OBJ_CACHE" && (name.starts_with("BLOOD_") || fixed.contains(name)) {
             found.push(vein_core.EnvInput { name, value: .Some(env_value_digest(entry.value.view_of())) })
         }
     }
@@ -189,6 +189,19 @@ priv fn compute_auto_jobs(budget_slots: u64, active_leases: u64) -> u64 {
 priv fn resolve_auto_jobs(budget_slots: u64, active_leases: u64) -> Option<u64> needs { std.sys.Env } {
     if auto_jobs_disabled() { return .None }
     .Some(compute_auto_jobs(budget_slots, active_leases))
+}
+
+priv fn obj_cache_disabled() -> bool needs { std.sys.Env } {
+    if ephemeral_run() { return true }
+    if std.sys.Env.var_bytes("BLOOD_OBJ_CACHE") is .Some(value) && !value.is_empty() { return true }
+    let setting: str = (std.sys.Env.var("VEIN_OBJ_CACHE") ?? "").trim().clone()
+    setting == "0" || lowered(setting) == "off" || lowered(setting) == "false"
+}
+
+priv fn resolve_obj_cache(store: CasStore) -> Option<str> needs { std.sys.Env } {
+    if obj_cache_disabled() { return .None }
+    let dir = store.obj_cache_dir()
+    if dir.is_empty() { .None } else { .Some(dir) }
 }
 
 priv fn subcommand_at(args: [str]) -> Option<u64> {
