@@ -165,12 +165,30 @@ priv fn compile_env() -> Vec<vein_core.EnvInput> needs { std.sys.Env } {
         } catch {
             std.Malformed { .. } => continue,
         }
-        if name != "BLOOD_DAEMON" && (name.starts_with("BLOOD_") || fixed.contains(name)) {
+        if name != "BLOOD_DAEMON" && name != "BLOOD_JOBS" && (name.starts_with("BLOOD_") || fixed.contains(name)) {
             found.push(vein_core.EnvInput { name, value: .Some(env_value_digest(entry.value.view_of())) })
         }
     }
     found.sort()
     found
+}
+
+priv fn auto_jobs_disabled() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var_bytes("BLOOD_JOBS") is .Some(value) && !value.is_empty() { return true }
+    let setting: str = (std.sys.Env.var("VEIN_AUTO_JOBS") ?? "").trim().clone()
+    setting == "0" || lowered(setting) == "off" || lowered(setting) == "false"
+}
+
+priv fn compute_auto_jobs(budget_slots: u64, active_leases: u64) -> u64 {
+    let slots: u64 = if budget_slots == 0 { 1 } else { budget_slots }
+    let active: u64 = if active_leases == 0 { 1 } else { active_leases }
+    let share = slots / active
+    if share == 0 { 1 } else { share }
+}
+
+priv fn resolve_auto_jobs(budget_slots: u64, active_leases: u64) -> Option<u64> needs { std.sys.Env } {
+    if auto_jobs_disabled() { return .None }
+    .Some(compute_auto_jobs(budget_slots, active_leases))
 }
 
 priv fn subcommand_at(args: [str]) -> Option<u64> {

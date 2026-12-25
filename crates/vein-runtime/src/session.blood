@@ -249,6 +249,14 @@ pub fn has_live_store(ws: str) -> bool needs { std.sys.Fs } {
     path_exists(live_store_dir(ws)) || path_exists(std.path.join(ws, ".blood/store"))
 }
 
+pub fn CasStore.has_session(store: CasStore, unit: vein_core.UnitId) -> bool needs { std.sys.Fs } {
+    try {
+        !store.list_sessions(unit)?.is_empty()
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => false,
+    }
+}
+
 pub fn CasStore.hydrate_worktree(
     store: CasStore,
     ws: str,

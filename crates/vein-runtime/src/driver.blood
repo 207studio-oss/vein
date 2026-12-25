@@ -465,7 +465,7 @@ priv fn replayed_outcome(found: Replayed, disposition: Disposition) -> RunOutcom
     }
 }
 
-priv fn compiler_command(exec: ExecutionSpec, args: [str], cwd: str) -> vein_sys.CommandSpec {
+priv fn compiler_command(exec: ExecutionSpec, args: [str], cwd: str, blood_jobs: Option<u64>) -> vein_sys.CommandSpec {
     let spec = vein_sys.CommandSpec.new(exec.compiler.path)
     for arg in args {
         spec.arg(arg)
@@ -474,6 +474,7 @@ priv fn compiler_command(exec: ExecutionSpec, args: [str], cwd: str) -> vein_sys
     let (enabled, shared) = daemon_env(exec)
     apply_daemon_env(mut spec, enabled, shared)
     apply_bundle_env(mut spec, exec.lib_bundle)
+    if blood_jobs is .Some(jobs) { spec.env("BLOOD_JOBS", "$jobs") }
     spec
 }
 
@@ -695,8 +696,8 @@ priv fn settle_compile(job: Job, prepared: Prepared, mut staging: Staging, mut o
     if out.exit_code == 0 && staging.defaulted && reported_entry(out.stdout.view_of()) is .Some(entry) && default_name_for(prepared, entry) != file_name_of(staging.outputs[0].at) {
         staging = unstaged(job.args.view_of(), "not stored: the output name cannot be determined")
         let admitted = admit(job.store, prepared)?
-        let Admitted { guard, waited: _ } = move admitted
-        let running = start_compile(compiler_command(job.exec, job.args.view_of(), job.cwd), .Some(move guard))?
+        let Admitted { guard, waited: _, blood_jobs } = move admitted
+        let running = start_compile(compiler_command(job.exec, job.args.view_of(), job.cwd, blood_jobs), .Some(move guard))?
         out = finish_compile(move running, mut timings)?
         return
     }
@@ -868,6 +869,7 @@ priv fn release_admission(move admitted: Option<LeaseGuard>) needs { std.sys.Fs 
 linear struct Admitted {
     guard: LeaseGuard
     waited: bool
+    blood_jobs: Option<u64>
 }
 
 priv fn admission_request(store: CasStore, prepared: Prepared) -> vein_core.AdmissionRequest needs { std.sys.Fs } {
@@ -889,7 +891,8 @@ priv fn admit(store: CasStore, prepared: Prepared) -> Admitted needs { std.os.Li
     let request = admission_request(store, prepared)
     try {
         let (guard, admission) = LeaseTable.open(store).admit(request, ADMISSION_TIMEOUT_MS) { live_host_budget(host_cpu_slots()) }?
-        Admitted { guard, waited: admission.oversized.is_some() }
+        let slots: u64 = if admission.cpu_slots == 0 { host_cpu_slots() } else { admission.cpu_slots }
+        Admitted { guard, waited: admission.oversized.is_some(), blood_jobs: resolve_auto_jobs(slots, admission.active_leases) }
     } catch {
         StoreError.Io { detail } => fail admission_failed(detail),
         StoreError.Lock { detail } => fail admission_failed(detail),
@@ -956,13 +959,14 @@ priv fn planned_outputs(prepared: Prepared) -> Option<Vec<str>> {
 
 priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locked: bool, mut index: DigestIndex, mut remote: Remote, mut timings: Timings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, Declined } {
     let store = job.store
+    let had_store = has_live_store(prepared.checkout.root)
     let hydrating = std.sys.Clock.now()
     let policy = fork_policy()
     let forked = policy != .Never && hydrate_quietly(store, prepared, prepared.evidence.snapshot.sources)
     timings.hydrate_ms = elapsed_ms(hydrating)
     let admitting = std.sys.Clock.now()
     let admitted = admit(store, prepared)?
-    let Admitted { guard, waited } = move admitted
+    let Admitted { guard, waited, blood_jobs } = move admitted
     timings.admit_ms = elapsed_ms(admitting)
     if waited {
         let refreshed = try prepare(job, prepared.invocation, mut index, mut timings)
@@ -978,7 +982,7 @@ priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locke
     let staging_root: str = staging.root.clone()
     defer discard_staging(staging_root)
     let baseline = compile_baseline(job, prepared)
-    let running = start_compile(compiler_command(job.exec, staging.args.view_of(), job.cwd), .Some(move guard))?
+    let running = start_compile(compiler_command(job.exec, staging.args.view_of(), job.cwd, blood_jobs), .Some(move guard))?
     let out = finish_compile(move running, mut timings)?
     settle_compile(job, prepared, mut staging, mut out, mut timings)?
     let publishing = std.sys.Clock.now()
@@ -992,7 +996,8 @@ priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locke
     let note: str = if remote.note.is_empty() { recorded.note.clone() } else { "${recorded.note} remote: ${remote.note}" }
     timings.publish_ms = elapsed_ms(publishing)
     let snapshotting = std.sys.Clock.now()
-    if out.exit_code == 0 && undisturbed && snapshot_due(policy, out.duration_ms) { snapshot_quietly(store, prepared, prepared.evidence.snapshot.sources) }
+    let has_session = store.has_session(prepared.session_unit)
+    if out.exit_code == 0 && undisturbed && snapshot_due(policy, out.duration_ms, had_store, has_session) { snapshot_quietly(store, prepared, prepared.evidence.snapshot.sources) }
     timings.snapshot_ms = elapsed_ms(snapshotting)
     let done = Timings {
         compile_ms: timings.compile_ms,
@@ -1223,7 +1228,8 @@ priv fn bootstrap(job: Job, invocation: Invocation, mut index: DigestIndex) -> B
     let staging_root: str = staging.root.clone()
     defer discard_staging(staging_root)
     let baseline = compile_baseline(job, prepared)
-    let running = start_compile(compiler_command(job.exec, staging.args.view_of(), job.cwd), move lease)?
+    let blood_jobs = resolve_auto_jobs(host_cpu_slots(), 1)
+    let running = start_compile(compiler_command(job.exec, staging.args.view_of(), job.cwd, blood_jobs), move lease)?
     .Ran(overlap_miss(job, mut prepared, move cold, move running, mut staging, baseline, locks, locked, mut index, mut timings)?)
 }
 
@@ -1277,7 +1283,7 @@ priv fn overlap_miss(job: Job, mut prepared: Prepared, move cold: Cold, move run
     install_staged(staging, out.exit_code)?
     timings.publish_ms = elapsed_ms(publishing)
     let snapshotting = std.sys.Clock.now()
-    if identified && out.exit_code == 0 && undisturbed && snapshot_due(fork_policy(), out.duration_ms) { snapshot_quietly(job.store, prepared, prepared.evidence.snapshot.sources) }
+    if identified && out.exit_code == 0 && undisturbed && snapshot_due(fork_policy(), out.duration_ms, false, false) { snapshot_quietly(job.store, prepared, prepared.evidence.snapshot.sources) }
     timings.snapshot_ms = elapsed_ms(snapshotting)
     let done = Timings {
         compile_ms: timings.compile_ms,

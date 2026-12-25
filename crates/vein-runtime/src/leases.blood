@@ -18,6 +18,8 @@ pub struct LeaseTable {
 pub struct Admission {
     pub oversized: Option<bool>
     pub waited_ms: u64
+    pub active_leases: u64 = 1
+    pub cpu_slots: u64 = 0
 }
 
 pub linear enum SoloAdmission {
@@ -133,7 +135,7 @@ priv fn create_lease(stem: str, lease: vein_core.Lease) -> LeaseGuard needs { st
     }
 }
 
-priv fn try_admit(dir: str, budget: vein_core.Budget, request: vein_core.AdmissionRequest) -> Option<(LeaseGuard, bool)> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, vein_sys.LockError } {
+priv fn try_admit(dir: str, budget: vein_core.Budget, request: vein_core.AdmissionRequest) -> Option<(LeaseGuard, bool, u64)> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, vein_sys.LockError } {
     let held = vein_sys.FileLock.acquire(coordination_path(dir), COORDINATION_TIMEOUT_MS)?
     defer vein_sys.FileLock.release(move held)
     let found = scan_leases(dir)?
@@ -143,7 +145,7 @@ priv fn try_admit(dir: str, budget: vein_core.Budget, request: vein_core.Admissi
         .AdmitOversizedSolo => true,
         .Wait(_) => return .None,
     }
-    .Some((create_lease(fresh_stem(dir), lease_of(request))?, oversized))
+    .Some((create_lease(fresh_stem(dir), lease_of(request))?, oversized, found.live.len() + 1))
 }
 
 priv fn lease_of(request: vein_core.AdmissionRequest) -> vein_core.Lease {
@@ -204,7 +206,7 @@ pub fn LeaseTable.admit_with(
         }
         let waited = (std.sys.Clock.now() - started) / 1_000_000
         match move attempt {
-            .Some((guard, oversized)) => return (guard, Admission { oversized: .Some(oversized), waited_ms: waited }),
+            .Some((guard, oversized, active_leases)) => return (guard, Admission { oversized: .Some(oversized), waited_ms: waited, active_leases, cpu_slots: budget.admission_cpu_slots() }),
             .None => {}
         }
         if waited >= timeout_ms { fail StoreError.Lock { detail: "timed out waiting for memory admission" } }

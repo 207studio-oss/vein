@@ -155,12 +155,13 @@ priv fn bundle_compiler(compiler: Compiler) -> ExecutionSpec needs { std.sys.Env
     exec
 }
 
-priv fn run_priming(exec: ExecutionSpec, dir: str, here: str) -> vein_sys.ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
+priv fn run_priming(exec: ExecutionSpec, dir: str, here: str) -> vein_sys.ProcessOutput needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
     let args: Vec<str> = ["build", "--lib-bundle", dir.clone()]
     let sealing = spec_copy(exec)
     sealing.lib_bundle = dir.clone()
+    let blood_jobs = resolve_auto_jobs(host_cpu_slots(), 1)
     try {
-        vein_sys.run_command(compiler_command(sealing, args.view_of(), here))?
+        vein_sys.run_command(compiler_command(sealing, args.view_of(), here, blood_jobs))?
     } catch {
         e => fail DriverError.Execution { detail: process_detail(e) },
     }

@@ -1,6 +1,7 @@
 namespace vein_runtime
 
 priv const FORK_SNAPSHOT_THRESHOLD_MS: u64 = 1500
+priv const FORK_REFRESH_THRESHOLD_MS: u64 = 10_000
 
 @derive(Copy, Eq, Show)
 priv enum ForkPolicy { Never, Always, Automatic }
@@ -18,10 +19,13 @@ priv fn fork_policy() -> ForkPolicy needs { std.sys.Env } {
     }
 }
 
-priv fn snapshot_due(policy: ForkPolicy, compiler_ms: u64) -> bool {
+priv fn snapshot_due(policy: ForkPolicy, compiler_ms: u64, had_store: bool, has_session: bool) -> bool {
     match policy {
         .Never => false,
         .Always => true,
-        .Automatic => compiler_ms >= FORK_SNAPSHOT_THRESHOLD_MS,
+        .Automatic => {
+            let threshold: u64 = if had_store && has_session { FORK_REFRESH_THRESHOLD_MS } else { FORK_SNAPSHOT_THRESHOLD_MS }
+            compiler_ms >= threshold
+        }
     }
 }

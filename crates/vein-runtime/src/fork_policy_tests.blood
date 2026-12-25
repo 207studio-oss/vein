@@ -11,9 +11,39 @@ test "vein_runtime fork policy reads VEIN_FORK and gates automatic snapshots on 
         assert check_policy("1")? == .Always
         assert check_policy("")? == .Automatic
         assert check_policy("yes")? == .Automatic
-        assert !snapshot_due(.Never, FORK_SNAPSHOT_THRESHOLD_MS * 10)
-        assert snapshot_due(.Always, 0)
-        assert !snapshot_due(.Automatic, FORK_SNAPSHOT_THRESHOLD_MS - 1)
-        assert snapshot_due(.Automatic, FORK_SNAPSHOT_THRESHOLD_MS)
+        assert !snapshot_due(.Never, FORK_REFRESH_THRESHOLD_MS * 10, false, false)
+        assert snapshot_due(.Always, 0, true, true)
+        assert !snapshot_due(.Automatic, FORK_SNAPSHOT_THRESHOLD_MS - 1, false, false)
+        assert snapshot_due(.Automatic, FORK_SNAPSHOT_THRESHOLD_MS, false, false)
+        assert snapshot_due(.Automatic, FORK_SNAPSHOT_THRESHOLD_MS, true, false)
+        assert !snapshot_due(.Automatic, FORK_REFRESH_THRESHOLD_MS - 1, true, true)
+        assert snapshot_due(.Automatic, FORK_REFRESH_THRESHOLD_MS, true, true)
+    }
+}
+
+test "vein_runtime auto BLOOD_JOBS scales with active leases, honors overrides and stays out of cache key" {
+    provide { std.sys.Host } {
+        assert compute_auto_jobs(10, 1) == 10
+        assert compute_auto_jobs(10, 2) == 5
+        assert compute_auto_jobs(10, 3) == 3
+        assert compute_auto_jobs(1, 4) == 1
+        assert compute_auto_jobs(0, 0) == 1
+        let clear = std.sys.EnvPatch.new().unset("BLOOD_JOBS").unset("VEIN_AUTO_JOBS")
+        provide { std.sys.Env.Overlay(clear) } {
+            assert resolve_auto_jobs(10, 1) == .Some(10)
+            assert resolve_auto_jobs(10, 2) == .Some(5)
+        }
+        let user_set = std.sys.EnvPatch.new().set("BLOOD_JOBS", "4")?.unset("VEIN_AUTO_JOBS")
+        provide { std.sys.Env.Overlay(user_set) } {
+            assert resolve_auto_jobs(10, 1) == .None
+            let env = compile_env()
+            for item in env {
+                assert item.name != "BLOOD_JOBS"
+            }
+        }
+        let disabled = std.sys.EnvPatch.new().unset("BLOOD_JOBS").set("VEIN_AUTO_JOBS", "0")?
+        provide { std.sys.Env.Overlay(disabled) } {
+            assert resolve_auto_jobs(10, 1) == .None
+        }
     }
 }
