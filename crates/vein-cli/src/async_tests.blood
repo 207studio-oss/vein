@@ -1,0 +1,211 @@
+namespace vein_cli
+
+const ASYNC_COMPILER: str = "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo 'blood 9.9.9'; exit 0; fi\ntools=$(cd \"$(dirname \"$0\")\" && pwd)\necho run >> \"$$tools/runs\"\nmkdir -p .blood/store-main/k2\ni=0\nwhile [ $$i -lt 48 ]; do echo blob-$$i > .blood/store-main/k2/f$$i; i=$$((i+1)); done\nif [ -e \"$$tools/slow\" ]; then sleep 1; fi\nif grep -q BROKEN src/main.blood; then echo 'error: broken' >&2; exit 7; fi\nout=tiny\nprev=\nfor a in \"$$@\"; do\n  if [ \"$$prev\" = \"-o\" ]; then out=\"$$a\"; fi\n  prev=\"$$a\"\ndone\nif [ \"$$1\" = build ]; then cat src/main.blood > \"$$out\"; echo \"ok: built tiny.main -> $$out\"; else echo 'ok: check'; fi\n"
+
+priv fn async_workspace_root() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let here = std.sys.Fs.resolve(".")?
+    loop (dir: str = here.clone()) {
+        if std.sys.Fs.exists(std.path.join(dir, "crates/vein-cli/src/main.blood"))? { return dir.clone() }
+        let up = vein_sys.parent_dir(dir) ?? dir.clone()
+        if up == dir { return here.clone() }
+        continue(up)
+    }
+}
+
+priv fn async_build_vein(dir: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, vein_sys.ProcessError } {
+    let out = std.path.join(dir, vein_sys.exe_candidates("vein")[0])
+    if std.sys.Fs.exists(out)? { return out.clone() }
+    let root = async_workspace_root()?
+    std.sys.Fs.make_dir_all(std.path.join(root, ".blood"))?
+    let held = try {
+        vein_sys.FileLock.acquire(std.path.join(root, ".blood/async-test-build.lock"), 180_000)?
+    } catch {
+        vein_sys.LockError.Timeout { path } | vein_sys.LockError.Io { path, .. } => fail std.sys.io(.Invalid, path),
+    }
+    defer vein_sys.FileLock.release(move held)
+    if std.sys.Fs.exists(out)? { return out.clone() }
+    let spec = vein_sys.CommandSpec.new(vein_sys.find_program("blood")?)
+    spec.arg("build")
+    spec.arg("vein_cli.main")
+    spec.arg("-o")
+    spec.arg(out.clone())
+    spec.cwd = root
+    let built = vein_sys.run_command(spec)?
+    if built.exit_code != 0 { fail std.sys.io(.Invalid, out) }
+    out
+}
+
+priv fn async_fixture(root: str) -> WarmFixture needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let on = check_warm_fixture(root)?
+    let compiler = std.path.join(on.dir, vein_sys.exe_candidates("tools/fake-blood")[0])
+    vein_fixture.write_tool(compiler, ASYNC_COMPILER)?
+    on
+}
+
+priv fn async_run(vein: str, on: WarmFixture, args: [str], fork: str) -> vein_sys.ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.Malformed, vein_sys.ProcessError } {
+    let spec = vein_sys.CommandSpec.new(vein)
+    spec.arg("blood")
+    for arg in args {
+        spec.arg(arg.clone())
+    }
+    spec.cwd = on.ws.clone()
+    spec.env("VEIN_HOME", on.home)
+    spec.env("VEIN_BIN", vein)
+    spec.env("VEIN_FORK", fork)
+    spec.env("VEIN_BLOOD_BIN", std.path.join(on.dir, vein_sys.exe_candidates("tools/fake-blood")[0]))
+    spec.env("VEIN_DRIVER", "0")
+    spec.env("VEIN_DAEMON", "0")
+    spec.env("VEIN_REMOTE_URL", "")
+    spec.env("DEVELOPER_DIR", std.path.join(on.dir, "tools/developer"))
+    spec.env("VEIN_LOG", "1")
+    vein_sys.run_command(spec)?
+}
+
+priv fn async_text(bytes: Vec<u8>) -> str {
+    std.text.from_utf8_slice(bytes.view_of()) ?? ""
+}
+
+priv fn async_wait_sessions(home: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = std.path.join(home, "sessions")
+    let started = std.sys.Clock.now()
+    loop {
+        if std.sys.Fs.exists(dir)? {
+            let count: u64 = 0
+            for entry in std.sys.Fs.list(dir)? {
+                if entry.kind is .Dir {
+                    count += std.sys.Fs.list(std.path.join(dir, entry.name))?.len()
+                }
+            }
+            if count > 0 { return count }
+        }
+        if std.sys.Clock.now() - started > 5_000_000_000 { return 0 }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+test "vein_cli async snapshot does not hold a piped caller" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-async-pipe")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = async_fixture(t.path())?
+        let vein = async_build_vein(t.path())?
+        check_toolchain_settled(on)?
+        let cmd = std.sys.command(vein)
+        cmd.args = ["blood", "build"]
+        cmd.cwd = on.ws.clone()
+        let env = vein_sys.child_environment({
+            let spec = vein_sys.CommandSpec.new(vein)
+            spec.env("VEIN_HOME", on.home)
+            spec.env("VEIN_BIN", vein)
+            spec.env("VEIN_FORK", "1")
+            spec.env("VEIN_BLOOD_BIN", std.path.join(on.dir, vein_sys.exe_candidates("tools/fake-blood")[0]))
+            spec.env("VEIN_DRIVER", "0")
+            spec.env("VEIN_DAEMON", "0")
+            spec.env("VEIN_REMOTE_URL", "")
+            spec.env("DEVELOPER_DIR", std.path.join(on.dir, "tools/developer"))
+            spec
+        })?
+        cmd.env = .Some(env)
+        let started = std.sys.Clock.now()
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null,
+            stdout: .Capture,
+            stderr: .Capture,
+            own_group: false,
+            reset_sigpipe: true,
+        })?
+        let output = child.close()?
+        let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000
+        assert output.status is .Code { code: 0 }
+        assert elapsed_ms < 4_000
+        assert async_wait_sessions(on.home)? > 0
+    }
+}
+
+test "vein_cli immediate follow-up edit after an async snapshot keeps the store intact" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-async-follow")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = async_fixture(t.path())?
+        let vein = async_build_vein(t.path())?
+        check_toolchain_settled(on)?
+        let first = async_run(vein, on, ["build"], "1")?
+        assert first.exit_code == 0
+        std.sys.write_text(std.path.join(on.ws, "src/main.blood"), "namespace tiny\n\npub fn main() -> u8 { 1 }\n")?
+        let second = async_run(vein, on, ["build"], "1")?
+        assert second.exit_code == 0
+        let store = vein_runtime.CasStore.open(on.home)?
+        let verified = store.verify_all()?
+        assert verified.corrupt.len() == 0 && verified.missing.len() == 0
+        let third = async_run(vein, on, ["build"], "1")?
+        assert third.exit_code == 0
+        assert async_text(third.stderr.clone()).contains("vein: hit")
+        let built = std.sys.Fs.read(std.path.join(on.ws, vein_sys.exe_candidates("tiny")[0]))?
+        std.sys.Fs.remove(std.path.join(on.ws, vein_sys.exe_candidates("tiny")[0]))?
+        let replay = async_run(vein, on, ["build"], "1")?
+        assert replay.exit_code == 0
+        assert std.sys.Fs.read(std.path.join(on.ws, vein_sys.exe_candidates("tiny")[0]))? == built
+        assert async_wait_sessions(on.home)? > 0
+        let again = store.verify_all()?
+        assert again.corrupt.len() == 0 && again.missing.len() == 0
+    }
+}
+
+test "vein_cli watch pre-warm hits and supersedes a stale edit" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-async-watch")?
+        defer std.test.TempDir.close_quiet(move t)
+        let on = async_fixture(t.path())?
+        let vein = async_build_vein(t.path())?
+        check_toolchain_settled(on)?
+        std.sys.write_text(std.path.join(on.dir, "tools/slow"), "")?
+        let watch = vein_sys.CommandSpec.new(vein)
+        watch.arg("watch")
+        watch.arg("--supervised")
+        watch.arg("--poll-ms")
+        watch.arg("30")
+        watch.arg("--")
+        watch.arg("build")
+        watch.cwd = on.ws.clone()
+        watch.env("VEIN_HOME", on.home)
+        watch.env("VEIN_BIN", vein)
+        watch.env("VEIN_FORK", "0")
+        watch.env("VEIN_BLOOD_BIN", std.path.join(on.dir, vein_sys.exe_candidates("tools/fake-blood")[0]))
+        watch.env("VEIN_DRIVER", "0")
+        watch.env("VEIN_DAEMON", "0")
+        watch.env("VEIN_REMOTE_URL", "")
+        watch.env("DEVELOPER_DIR", std.path.join(on.dir, "tools/developer"))
+        let watching = vein_sys.start_tracked(watch)?
+        defer vein_sys.TrackedChild.abort(watching)
+        let started = std.sys.Clock.now()
+        while !std.sys.Fs.exists(std.path.join(on.dir, "tools/runs"))? {
+            assert std.sys.Clock.now() - started < 8_000_000_000
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        std.sys.write_text(std.path.join(on.ws, "src/main.blood"), "namespace tiny\n\npub fn main() -> u8 { 3 }\n")?
+        std.sys.Clock.sleep(std.time.millis(40))
+        std.sys.write_text(std.path.join(on.ws, "src/main.blood"), "namespace tiny\n\npub fn main() -> u8 { 4 }\n")?
+        let warmed = std.sys.Clock.now()
+        let artifact = std.path.join(on.ws, vein_sys.exe_candidates("tiny")[0])
+        loop {
+            if std.sys.Fs.exists(artifact)? {
+                let text = async_text(std.sys.Fs.read(artifact)?)
+                if text.contains("main() -> u8 { 4 }") { break }
+            }
+            assert std.sys.Clock.now() - warmed < 12_000_000_000
+            std.sys.Clock.sleep(std.time.millis(40))
+        }
+        let hit = async_run(vein, on, ["build"], "0")?
+        assert hit.exit_code == 0
+        assert async_text(hit.stderr.clone()).contains("vein: hit")
+        assert hit.duration_ms < 500
+        let runs = std.sys.Fs.read_text(std.path.join(on.dir, "tools/runs"))?
+        assert runs.split("\n").len() <= 6
+        let built = std.sys.Fs.read(artifact)?
+        assert async_text(built.clone()).contains("main() -> u8 { 4 }")
+        std.sys.Fs.remove(artifact)?
+        let replay = async_run(vein, on, ["build"], "0")?
+        assert replay.exit_code == 0
+        assert std.sys.Fs.read(artifact)? == built
+    }
+}
