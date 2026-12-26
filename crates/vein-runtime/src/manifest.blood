@@ -9,6 +9,8 @@ pub struct Unmodelled {
 pub struct LinkField {
     pub name: str
     pub block: Option<LinkOs>
+    pub libs: Vec<str>
+    pub libs_modelled: bool
 }
 
 pub struct ManifestString {
@@ -125,6 +127,45 @@ priv fn link_block_opened(tokens: Vec<ManifestToken>, brace: u64) -> Option<Link
     .None
 }
 
+priv const WINDOWS_SYSTEM_LIBS: str = "ntdll kernel32 user32 gdi32 advapi32 ws2_32 bcrypt crypt32 secur32 shell32 ole32 oleaut32 uuid shlwapi iphlpapi winhttp wininet version psapi dbghelp userenv netapi32 rpcrt4 ncrypt schannel comctl32 comdlg32 imm32 winmm dwmapi dxgi d3d11 d3d12 opengl32 ucrt msvcrt vcruntime"
+
+priv fn windows_lib_stem(name: str) -> str {
+    let lower = lowered(name)
+    if lower.len() > 4 && (lower.ends_with(".lib") || lower.ends_with(".dll")) {
+        return lower[0..lower.len() - 4].clone()
+    }
+    lower
+}
+
+priv fn is_windows_system_lib(name: str) -> bool {
+    if name.is_empty() || name.contains("/") || name.contains("\\") || name.contains(":") { return false }
+    WINDOWS_SYSTEM_LIBS.split(" ").contains(windows_lib_stem(name))
+}
+
+priv fn read_lib_names(tokens: Vec<ManifestToken>, at: u64) -> (Vec<str>, bool) {
+    let libs: Vec<str> = []
+    if !mark_at(tokens, at + 2, '[') { return (libs, false) }
+    let i = at + 3
+    if mark_at(tokens, i, ']') { return (libs, true) }
+    loop {
+        let .Some(name) = text_at(tokens, i) else { return (libs, false) }
+        libs.push(name.clone())
+        i += 1
+        if mark_at(tokens, i, ']') { return (libs, true) }
+        if !mark_at(tokens, i, ',') { return (libs, false) }
+        i += 1
+        if mark_at(tokens, i, ']') { return (libs, true) }
+    }
+}
+
+priv fn traced_windows_libs(field: LinkField, active: LinkOs) -> bool {
+    if !(active is .Windows) || field.name != "libs" || !field.libs_modelled { return false }
+    for lib in field.libs {
+        if !is_windows_system_lib(lib) { return false }
+    }
+    true
+}
+
 priv fn read_field(tokens: Vec<ManifestToken>, at: u64, key: str, depth: u64, block: Option<LinkOs>, mut facts: ManifestFacts) fails { Unmodelled } {
     let value = text_at(tokens, at + 2)
     if key == "toolchain" {
@@ -132,7 +173,9 @@ priv fn read_field(tokens: Vec<ManifestToken>, at: u64, key: str, depth: u64, bl
         let .Some(pin) = value else { fail Unmodelled { what: "a toolchain pin that is not a plain string" } }
         facts.toolchain = .Some(pin.clone())
     } else if LINK_FIELDS.split(" ").contains(key) {
-        facts.link_fields.push(LinkField { name: key.clone(), block })
+        let empty_libs: Vec<str> = []
+        let (libs, libs_modelled) = if key == "libs" { read_lib_names(tokens, at) } else { (empty_libs, true) }
+        facts.link_fields.push(LinkField { name: key.clone(), block, libs, libs_modelled })
     } else if depth == 1 && key == "name" && facts.name.is_none() {
         facts.name = value
     } else if depth == 1 && key == "entry" && facts.entry.is_none() {
@@ -178,7 +221,9 @@ priv fn leaves_root(root: str, manifest: str, value: str) -> bool {
 
 pub fn ManifestFacts.objection(facts: ManifestFacts, root: str, manifest: str, compiler_version: Option<str>, pin_ignored: bool, active: LinkOs) -> Option<str> {
     for field in facts.link_fields {
-        if links_into(field.block, active) { return .Some("native link inputs are not traced (${field.name}:)") }
+        if links_into(field.block, active) && !traced_windows_libs(field, active) {
+            return .Some("native link inputs are not traced (${field.name}:)")
+        }
     }
     if facts.toolchain is .Some(pin) && !pin_ignored && !pin_matches(pin, compiler_version) {
         let found: str = compiler_version ?? "unknown"
