@@ -1,6 +1,6 @@
 namespace vein_runtime
 
-const PROBE_COMPILER: str = "#!/bin/sh\ntools=$(cd \"$(dirname \"$0\")\" && pwd)\necho \"$$*\" >> \"$$tools/calls\"\necho $$$$ > \"$$tools/pid\"\nif [ -e \"$$tools/summary\" ]; then\n  dir=$(cat \"$$tools/summary\")\n  if [ -n \"$(ls \"$$dir\" 2>/dev/null)\" ]; then echo late > \"$$tools/overlap\"; else\n    echo never > \"$$tools/overlap\"\n    i=0\n    while [ $$i -lt 2000 ]; do\n      if [ -n \"$(ls \"$$dir\" 2>/dev/null)\" ]; then echo during > \"$$tools/overlap\"; break; fi\n      sleep 0.01; i=$((i+1))\n    done\n  fi\nfi\nif [ -e \"$$tools/swap\" ]; then echo 'clang two' > \"$$tools/developer/usr/bin/clang\"; fi\nif [ -e \"$$tools/mutate\" ]; then rm \"$$tools/mutate\"; echo '// touched by the run' >> src/main.blood; fi\n: > \"$$tools/started\"\nwhile [ -e \"$$tools/hold\" ]; do sleep 0.01; done\n: > \"$$tools/finished\"\nif grep -q BROKEN src/main.blood; then echo 'error: broken' >&2; exit 7; fi\nout=tiny\nprev=\nfor a in \"$$@\"; do\n  if [ \"$$prev\" = \"-o\" ]; then out=\"$$a\"; fi\n  prev=\"$$a\"\ndone\nif [ \"$$1\" = build ]; then echo built > \"$$out\"; echo \"ok: built tiny.main -> $$out\"; else echo 'ok: check'; fi\n"
+const PROBE_COMPILER: str = "#!/bin/sh\ntools=$(cd \"$(dirname \"$0\")\" && pwd)\necho \"$$*\" >> \"$$tools/calls\"\necho $$$$ > \"$$tools/pid\"\nif [ -e \"$$tools/summary\" ]; then\n  dir=$(cat \"$$tools/summary\")\n  if [ -n \"$(ls \"$$dir\" 2>/dev/null)\" ]; then echo late > \"$$tools/overlap\"; else\n    echo never > \"$$tools/overlap\"\n    : > \"$$tools/observed\"\n    i=0\n    while [ $$i -lt 2000 ]; do\n      if [ -n \"$(ls \"$$dir\" 2>/dev/null)\" ]; then echo during > \"$$tools/overlap\"; break; fi\n      sleep 0.01; i=$((i+1))\n    done\n  fi\n  : > \"$$tools/observed\"\nfi\nif [ -e \"$$tools/swap\" ]; then echo 'clang two' > \"$$tools/developer/usr/bin/clang\"; fi\nif [ -e \"$$tools/mutate\" ]; then rm \"$$tools/mutate\"; echo '// touched by the run' >> src/main.blood; fi\n: > \"$$tools/started\"\nwhile [ -e \"$$tools/hold\" ]; do sleep 0.01; done\n: > \"$$tools/finished\"\nif grep -q BROKEN src/main.blood; then echo 'error: broken' >&2; exit 7; fi\nout=tiny\nprev=\nfor a in \"$$@\"; do\n  if [ \"$$prev\" = \"-o\" ]; then out=\"$$a\"; fi\n  prev=\"$$a\"\ndone\nif [ \"$$1\" = build ]; then echo built > \"$$out\"; echo \"ok: built tiny.main -> $$out\"; else echo 'ok: check'; fi\n"
 
 priv fn check_probe_compiler(tools: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let compiler = check_exe(tools, "fake-blood")
@@ -139,7 +139,14 @@ test "vein_runtime bootstrap runs the compiler while the toolchain is being hash
         let store = CasStore.open(std.path.join(t.path(), "home"))?
         check_write(std.path.join(tools, "summary"), store.path("digest_cache/toolchain"))?
         check_settle()
-        let cold = check_outcome(store, ws, compiler, "build")?
+        let gate = std.path.join(tools, "observed")
+        let patch = check_patch(compiler)?.set("VEIN_TEST_HASH_GATE", gate)?
+        let cold = provide { std.sys.Env.Overlay(patch) } {
+            let args = "build".split(" ")
+            let outcome = run_blood(args.view_of(), ws, store)?
+            std.sys.Stdio.eprintln("build: ${log_line(outcome)}")
+            outcome
+        }
         check_that(cold.disposition == .Miss && cold.note == "", "stored: ${cold.note}")?
         check_that(check_read(std.path.join(tools, "overlap"))?.trim() == "during", "compiler saw the summary appear while it ran")?
         check_that(check_generations(store)? == 1, "one generation")?
