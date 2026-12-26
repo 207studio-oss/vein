@@ -9,7 +9,8 @@ test "vein_runtime shard worker flag allowlist accepts safe codegen flags and re
         "-mcpu=apple-m1",
         "-march=x86-64",
         "-fPIC", "-fms-runtime-lib=dll", "-ffile-compilation-dir=.", "-fdebug-compilation-dir=.", "-faddrsig", "-ffunction-sections", "-fdata-sections",
-        "-msimd128", "-w", "-g", "-Wno-override-module",
+        "-msimd128", "-w", "-g", "-Wno-override-module", "-Werror=frame-larger-than",
+        "-march=x86-64-v3",
     ] {
         assert is_safe_codegen_flag(good)
     }
@@ -123,6 +124,27 @@ test "vein_runtime shard worker serves worker-info and compiles + caches identic
             let local_bytes = std.sys.Fs.read(local_o)?
             assert remote_bytes == local_bytes
             assert remote_bytes == obj1
+
+            if !vein_sys.is_windows() {
+                let blood_flags: [str; 10] = ["-O3", "-march=x86-64-v3", "-ffp-contract=off", "-Wno-override-module", "-ffunction-sections", "-fdata-sections", "-faddrsig", "-Werror=frame-larger-than", "-fPIC", "--target=x86_64-unknown-linux-gnu"]
+                let blood_remote = std.path.join(t.path(), "blood-remote.o")
+                let blood_local = std.path.join(t.path(), "blood-local.o")
+                let blood_patch = std.sys.EnvPatch.new().set("VEIN_MATCHED_WORKERS", base.clone())?.set("VEIN_WORKERS_TOKEN", "sesame")?.set("VEIN_LOCAL_CC", "clang")?.set("VEIN_LOCAL_WEIGHT", "0")?
+                provide { std.sys.Env.Overlay(blood_patch) } {
+                    let args: [str; 15] = ["-c", "-O3", "-march=x86-64-v3", "-ffp-contract=off", "-Wno-override-module", "-ffunction-sections", "-fdata-sections", "-faddrsig", "-Werror=frame-larger-than", "-fPIC", "--target=x86_64-unknown-linux-gnu", "-o", blood_remote.clone(), "--", ll_file.clone()]
+                    let out = run_shard_cc(args)?
+                    assert out.exit_code == 0
+                }
+                let local_cc = vein_sys.CommandSpec.new("clang")
+                local_cc.arg("-c")
+                for flag in blood_flags { local_cc.arg(flag.clone()) }
+                local_cc.arg("-o")
+                local_cc.arg(blood_local.clone())
+                local_cc.arg("--")
+                local_cc.arg(ll_file.clone())
+                assert vein_sys.run_command(local_cc)?.exit_code == 0
+                assert std.sys.Fs.read(blood_remote)? == std.sys.Fs.read(blood_local)?
+            }
         }
     }
 }

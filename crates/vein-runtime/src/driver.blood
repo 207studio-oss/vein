@@ -1234,8 +1234,21 @@ struct Hashed {
     fault: str
 }
 
+priv const HASH_GATE_WAIT_MS: u64 = 30_000
+
+priv fn wait_hash_gate() needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let gate: str = std.sys.Env.var("VEIN_TEST_HASH_GATE") ?? ""
+    if gate.is_empty() { return }
+    for _ in 0..HASH_GATE_WAIT_MS / 10 {
+        if path_exists(gate) { return }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail std.sys.io(.TimedOut, gate)
+}
+
 priv fn hash_beside(job: Job, mut watch: ChildWatch) -> Hashed needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     try {
+        wait_hash_gate()?
         Hashed { toolchain: .Some(measure_toolchain_while(job.store.digest_cache(), job.exec.compiler, mut watch)?), fault: "" }
     } catch {
         std.sys.IoError { kind, path } => Hashed { toolchain: .None, fault: "not stored: cannot hash the toolchain: ${std.sys.IoKind.message(kind)}: $path" },

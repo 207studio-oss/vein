@@ -20,13 +20,31 @@ priv fn objection_for(text: str, active: LinkOs) -> Option<str> {
 test "vein_runtime a Link block for another OS never forces a bypass" {
     assert objection_for(WINDOWS_ONLY, .Linux) is .None
     assert objection_for(WINDOWS_ONLY, .MacOs) is .None
-    assert objection_for(WINDOWS_ONLY, .Windows) == .Some(TRACED_LIBS)
+    assert objection_for(WINDOWS_ONLY, .Windows) is .None
     let one_line = "Package { name: \"x\", ffi: Ffi { windows: Link { libs: [\"ntdll\"] }, macos: Link { frameworks: [\"Metal\"] } } }\n"
     assert objection_for(one_line, .Linux) is .None
     assert objection_for(one_line, .MacOs) == .Some("native link inputs are not traced (frameworks:)")
     let outside = "Package {\n    ffi: Ffi {\n        windows: Link { lib_dirs: [\"../sdk/lib\"] }\n    }\n}\n"
     assert objection_for(outside, .Linux) is .None
     assert objection_for(outside, .Windows) == .Some("native link inputs are not traced (lib_dirs:)")
+}
+
+test "vein_runtime Windows standard system libs stay cacheable" {
+    let ntdll = "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"ntdll\"] }\n    }\n}\n"
+    assert objection_for(ntdll, .Windows) is .None
+    let mixed_case = "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"NTDLL.LIB\", \"Kernel32.dll\", \"ws2_32\"] }\n    }\n}\n"
+    assert objection_for(mixed_case, .Windows) is .None
+    let common = "Package {\n    ffi: Ffi {\n        common: Link { libs: [\"ole32\", \"uuid\"] }\n    }\n}\n"
+    assert objection_for(common, .Windows) is .None
+    assert objection_for(common, .Linux) == .Some(TRACED_LIBS)
+    let custom = "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"ntdll\", \"mycustom\"] }\n    }\n}\n"
+    assert objection_for(custom, .Windows) == .Some(TRACED_LIBS)
+    let unknown = "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"vendor_sdk\"] }\n    }\n}\n"
+    assert objection_for(unknown, .Windows) == .Some(TRACED_LIBS)
+    let path_lib = "Package {\n    ffi: Ffi {\n        windows: Link { libs: [\"sdk/ntdll.lib\"] }\n    }\n}\n"
+    assert objection_for(path_lib, .Windows) == .Some(TRACED_LIBS)
+    let unix = "Package {\n    ffi: Ffi {\n        linux: Link { libs: [\"m\", \"dl\", \"pthread\"] }\n    }\n}\n"
+    assert objection_for(unix, .Linux) == .Some(TRACED_LIBS)
 }
 
 test "vein_runtime the target OS block and common stay traced" {
@@ -181,6 +199,17 @@ test "vein_runtime driver caches a workspace whose only native link block is for
         check_that(native.disposition == .Bypass && native.note == "native link inputs are not traced (libs:)", "the host's own Link block still bypasses")?
         check_write(std.path.join(ws, "package.blood"), check_ffi_manifest("        common: Link { libs: [\"m\"] }\n        $foreign: Link { libs: [\"ntdll\"] }\n"))?
         check_that(check_run(store, ws, "check")?.disposition == .Bypass, "a common Link block still bypasses")?
+
+        if host == "windows" {
+            check_write(std.path.join(ws, "package.blood"), check_ffi_manifest("        windows: Link { libs: [\"ntdll\", \"kernel32\"] }\n"))?
+            let system = check_run(store, ws, "check")?
+            check_that(system.disposition == .Miss && system.exit_code == 0 && system.note == "", "Windows standard system libs compile through the cache")?
+            check_that(check_run(store, ws, "check")?.disposition == .Hit, "Windows standard system libs are replayed")?
+            check_write(std.path.join(ws, "package.blood"), check_ffi_manifest("        windows: Link { libs: [\"ntdll\", \"vendor_sdk\"] }\n"))?
+            check_that(check_run(store, ws, "check")?.disposition == .Bypass, "an unknown Windows lib still bypasses")?
+            check_write(std.path.join(ws, "package.blood"), check_ffi_manifest("        windows: Link { libs: [\"ntdll\"] }\n"))?
+            check_that(check_run(store, ws, "check")?.disposition == .Miss, "changing a traced Windows system lib misses")?
+        }
     }
 }
 

@@ -28,6 +28,7 @@ def main():
             "--timeout=vein_cli.vein_cli async snapshot does not hold a piped caller=90",
             "--timeout=vein_cli.vein_cli immediate follow-up edit after an async snapshot keeps the store intact=90",
             "--timeout=vein_cli.vein_cli watch pre-warm hits and supersedes a stale edit=90",
+            "--timeout=vein_cli.vein_cli linux VEIN_WORKERS keeps stock blood objects and binary byte-identical=90",
             *sys.argv[1:],
         ],
         capture_output=True,
