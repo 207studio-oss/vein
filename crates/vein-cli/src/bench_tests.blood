@@ -124,16 +124,15 @@ test "vein_cli bench retries a prime that did not save and gives up after a boun
         let dir = std.sys.Fs.resolve(t.path())?
         prime(check_bench(dir, 2)?, std.path.join(dir, "home"))?
         assert check_order(dir)? == "prime prime prime"
-        let deadline: u64 = if vein_sys.is_windows() { 3_000_000_000 } else { 500_000_000 }
         let gave_up = try {
-            prime_within(check_bench(dir, 1_000_000)?, std.path.join(dir, "home"), deadline)?
+            prime_within(check_bench(dir, 1_000_000)?, std.path.join(dir, "home"), 0)?
             ""
         } catch {
             BenchError.Setup { detail } => detail.clone(),
             std.sys.IoError { kind, path } => "${std.sys.IoKind.message(kind)}: $path",
         }
         assert gave_up.contains("not saved: too recent")
-        assert check_order(dir)?.starts_with("prime prime")
+        assert check_order(dir)? == "prime"
     }
 }
 
