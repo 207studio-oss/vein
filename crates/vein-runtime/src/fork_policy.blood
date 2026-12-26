@@ -19,6 +19,13 @@ priv fn fork_policy() -> ForkPolicy needs { std.sys.Env } {
     }
 }
 
+priv fn sync_snapshot() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("VEIN_SYNC_SNAPSHOT") {
+        .Some(value) => value == "1" || value == "true" || value == "yes",
+        .None => false,
+    }
+}
+
 priv fn snapshot_due(policy: ForkPolicy, compiler_ms: u64, had_store: bool, has_session: bool) -> bool {
     match policy {
         .Never => false,

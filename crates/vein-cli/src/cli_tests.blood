@@ -30,6 +30,8 @@ priv fn check_shape(args: [str]) -> str {
             }
             .Bench { supervised } => if supervised { "bench supervised" } else { "bench" },
             .ShardCc { args } => "shard-cc ${std.text.join(args, " ")}",
+            .Snapshot { ticket } => "snapshot $ticket",
+            .Prewarm { args } => "prewarm ${std.text.join(args, "|")}",
         }
     } catch {
         e => "error: ${e.render()}",
@@ -150,8 +152,14 @@ test "vein_cli help describes --deps, the library bundle and the daemon rule" {
     }
 }
 
+test "vein_cli parses hidden snapshot and prewarm commands" {
+    assert check_line("__snapshot /tmp/ticket") == "snapshot /tmp/ticket"
+    assert check_line("__prewarm -- build") == "prewarm build"
+    assert check_line("__prewarm check") == "prewarm check"
+}
+
 test "vein_cli parses watch and keeps the build arguments verbatim" {
-    assert check_line("watch -- build fx.main -o app") == "watch poll=200 build|fx.main|-o|app"
+    assert check_line("watch -- build fx.main -o app") == "watch poll=50 build|fx.main|-o|app"
     assert check_line("watch --poll-ms 50 -- check") == "watch poll=50 check"
     assert check_line("watch --poll-ms=60000 -- test --poll-ms 1 -- -h") == "watch poll=60000 test|--poll-ms|1|--|-h"
     assert check_line("watch --supervised --poll-ms 9 -- check") == "watch poll=9 supervised check"

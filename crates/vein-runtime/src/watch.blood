@@ -145,27 +145,141 @@ priv fn prewarm_report(cycle: u64, args: [str], cwd: str, store: CasStore, setti
     }
 }
 
+priv fn watch_exe() -> Option<str> needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    snapshot_exe()
+}
+
+priv fn start_prewarm_child(exe: str, args: [str], cwd: str, store: CasStore) -> vein_sys.TrackedChild needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { WatchError } {
+    let spec = vein_sys.CommandSpec.new(exe)
+    spec.arg("__prewarm")
+    spec.arg("--")
+    for arg in args {
+        spec.arg(arg.clone())
+    }
+    spec.cwd = cwd.clone()
+    spec.env("VEIN_HOME", store.root())
+    try {
+        vein_sys.start_tracked(spec)?
+    } catch {
+        vein_sys.ProcessError.ProgramNotFound { program } => fail WatchError.Failed { detail: "cannot start pre-warm: $program" },
+        vein_sys.ProcessError.BadWorkingDirectory { cwd: at } => fail WatchError.Failed { detail: "cannot start pre-warm in $at" },
+        vein_sys.ProcessError.BadEnvironment { name } => fail WatchError.Failed { detail: "cannot start pre-warm: bad environment $name" },
+        vein_sys.ProcessError.Spawn { detail, .. } | vein_sys.ProcessError.Io { detail } => fail WatchError.Failed { detail: "cannot start pre-warm: $detail" },
+    }
+}
+
+priv fn parse_disposition(name: str) -> Option<Disposition> {
+    match name {
+        "hit" => .Some(.Hit),
+        "remote-hit" => .Some(.RemoteHit),
+        "coalesced" => .Some(.Coalesced),
+        "miss" => .Some(.Miss),
+        "bypass" => .Some(.Bypass),
+        _ => .None,
+    }
+}
+
+priv fn child_report(cycle: u64, child: vein_sys.TrackedChild) -> WatchReport needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let out = try {
+        vein_sys.TrackedChild.finish(child)?
+    } catch {
+        vein_sys.ProcessError.ProgramNotFound { .. } | vein_sys.ProcessError.BadWorkingDirectory { .. } | vein_sys.ProcessError.BadEnvironment { .. } | vein_sys.ProcessError.Spawn { .. } | vein_sys.ProcessError.Io { .. } => return WatchReport { cycle, outcome: .None, refusal: "pre-warm failed" },
+    }
+    let text = std.text.from_utf8_slice(out.stdout.view_of()) ?? ""
+    let line = text.trim()
+    if line.starts_with("not run: ") {
+        return WatchReport { cycle, outcome: .None, refusal: line[9..line.len()].clone() }
+    }
+    let parts = line.split(" ")
+    if parts.len() < 3 { return WatchReport { cycle, outcome: .None, refusal: if line.is_empty() { "pre-warm produced no status" } else { line.clone() } } }
+    let .Some(disposition) = parse_disposition(parts[0]) else { return WatchReport { cycle, outcome: .None, refusal: line.clone() } }
+    let exit_code = try {
+        std.num.parse_u64(parts[1])?.to_i32()
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => out.exit_code,
+    }
+    let total_ms = try {
+        std.num.parse_u64(parts[2])?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => out.duration_ms,
+    }
+    WatchReport {
+        cycle,
+        outcome: .Some(RunOutcome {
+            exit_code,
+            stdout: [],
+            stderr: [],
+            disposition,
+            timings: Timings { total_ms },
+            note: "",
+        }),
+        refusal: "",
+    }
+}
+
+pub fn prewarm_status(args: [str], cwd: str, store: CasStore) -> str needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    try {
+        let outcome = prewarm_once(args, cwd, store)?
+        "${outcome.disposition.name()} ${outcome.exit_code} ${outcome.timings.total_ms}"
+    } catch {
+        e => "not run: ${WatchError.render(e)}",
+    }
+}
+
 pub fn watch_workspace(args: [str], cwd: str, store: CasStore, poll_ms: u64, max_cycles: u64, report: WatchReport -> ()) -> WatchSummary needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { WatchError } {
     let settings = watch_settings()?
     let on = watched(args, cwd, store)?
     if daemon_refusal() is .Some(why) { fail WatchError.Failed { detail: why.clone() } }
     let tried: Set<str> = Set.new()
     let retried: Set<str> = Set.new()
-    let previous = ""
+    let previous = source_stamps(on)
     let handled = ""
     let runs: u64 = 0
+    let child_pid: u32 = 0
+    let child_scratch = ""
+    let child_started: u64 = 0
+    let child_stamps = ""
+    let child_content = ""
+    let exe = watch_exe()
     for cycle in 0..max_cycles {
         if cycle > 0 { std.sys.Clock.sleep(std.time.millis(poll_ms.to_i64())) }
         let stamps = source_stamps(on)
-        let settled = cycle > 0 && stamps == previous
+        let settled = stamps == previous
         previous = stamps.clone()
+        if child_pid != 0 {
+            let tracked = vein_sys.TrackedChild { pid: child_pid, scratch: child_scratch.clone(), started_ns: child_started }
+            if !settled && stamps != child_stamps {
+                vein_sys.TrackedChild.abort(tracked)
+                child_pid = 0
+                continue
+            }
+            if !tracked.exited() { continue }
+            report(child_report(cycle, tracked))
+            child_pid = 0
+            runs += 1
+            if source_stamps(on) == child_stamps || !retried.insert(child_content.clone()) { let _ = tried.insert(child_content.clone()) }
+            handled = child_stamps.clone()
+            continue
+        }
         if !settled || stamps == handled { continue }
         handled = stamps.clone()
         let content = source_content(on, stamps).to_hex()
         if tried.contains(content) { continue }
+        if exe is .Some(path) {
+            let tracked = start_prewarm_child(path, args, cwd, store)?
+            child_pid = tracked.pid
+            child_scratch = tracked.scratch.clone()
+            child_started = tracked.started_ns
+            child_stamps = stamps.clone()
+            child_content = content.clone()
+            continue
+        }
         report(prewarm_report(cycle, args, cwd, store, settings))
         runs += 1
         if source_stamps(on) == stamps || !retried.insert(content.clone()) { let _ = tried.insert(content.clone()) }
+    }
+    if child_pid != 0 {
+        vein_sys.TrackedChild.abort(vein_sys.TrackedChild { pid: child_pid, scratch: child_scratch.clone(), started_ns: child_started })
     }
     WatchSummary { cycles: max_cycles, runs }
 }

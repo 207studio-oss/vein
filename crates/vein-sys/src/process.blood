@@ -327,6 +327,33 @@ pub fn RunningCommand.started_ns(cmd: RunningCommand) -> u64 {
     cmd.started_ns
 }
 
+pub fn RunningCommand.exited(cmd: RunningCommand) -> bool needs { std.os.Libc, std.sys.Process } {
+    if is_windows() {
+        return try {
+            std.sys.Process.kill(cmd.pid.to_u64(), 0)?
+            false
+        } catch {
+            std.os.Errno { code } => code == std.os.ESRCH,
+        }
+    }
+    provide { std.sys.ProcSys } {
+        try {
+            std.sys.peek_child_exit(cmd.pid.to_i32())?.is_some()
+        } catch {
+            std.sys.IoError { .. } => true,
+        }
+    }
+}
+
+pub fn RunningCommand.abort(move cmd: RunningCommand) needs { std.sys.Process, std.sys.Fs } {
+    let RunningCommand { pid, handle, scratch, started_ns: _ } = move cmd
+    defer remove_scratch(scratch)
+    match move handle {
+        .Some(child) => std.sys.IoChild.abort(move child),
+        .None => kill_and_reap(pid),
+    }
+}
+
 priv fn stdout_path(scratch: str) -> str {
     std.path.join(scratch, "stdout")
 }
@@ -413,6 +440,129 @@ priv fn kill_and_reap(pid: u32) needs { std.sys.Process } {
 pub fn run_command(spec: CommandSpec) -> ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
     let running = start_command(spec)?
     RunningCommand.finish(move running)?
+}
+
+pub struct TrackedChild {
+    pub pid: u32
+    pub scratch: str
+    pub started_ns: u64
+}
+
+pub fn start_tracked(spec: CommandSpec) -> TrackedChild needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
+    let running = start_command(spec)?
+    let RunningCommand { pid, handle, scratch, started_ns } = move running
+    match move handle {
+        .Some(child) => {
+            match std.sys.IoChild.detach(move child) {
+                .Ok(_) => {}
+                .Err(refused) => {
+                    let std.sys.IoDetachError { child: orphan, error: _ } = move refused
+                    std.sys.IoChild.abort(move orphan)
+                    fail ProcessError.Io { detail: "cannot detach pre-warm child" }
+                },
+            }
+        }
+        .None => {}
+    }
+    TrackedChild { pid, scratch, started_ns }
+}
+
+pub fn TrackedChild.exited(child: TrackedChild) -> bool needs { std.os.Libc, std.sys.Process } {
+    if is_windows() {
+        return try {
+            std.sys.Process.kill(child.pid.to_u64(), 0)?
+            false
+        } catch {
+            std.os.Errno { code } => code == std.os.ESRCH,
+        }
+    }
+    provide { std.sys.ProcSys } {
+        try {
+            std.sys.peek_child_exit(child.pid.to_i32())?.is_some()
+        } catch {
+            std.sys.IoError { .. } => true,
+        }
+    }
+}
+
+pub fn TrackedChild.abort(child: TrackedChild) needs { std.sys.Process, std.sys.Fs } {
+    let _: Result<(), std.os.Errno> = try std.sys.Process.kill(child.pid.to_u64(), std.sys.SIGKILL)
+    if !is_windows() { kill_and_reap(child.pid) }
+    remove_scratch(child.scratch)
+}
+
+pub fn TrackedChild.finish(child: TrackedChild) -> ProcessOutput needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
+    defer remove_scratch(child.scratch)
+    let exit_code: i32 = 0
+    let peak_rss: Option<u64> = .None
+    if is_windows() {
+        exit_code = 0
+    } else {
+        let (status, usage) = try {
+            std.perf.wait4_rusage(child.pid.to_i32())?
+        } catch {
+            std.os.Errno { code } => {
+                if code != std.os.ECHILD {
+                    kill_and_reap(child.pid)
+                }
+                fail ProcessError.Io { detail: "wait4 failed with errno $code" }
+            },
+        }
+        exit_code = exit_code_of(status)?
+        peak_rss = usage.peak_rss_bytes
+    }
+    let duration_ms = (std.sys.Clock.now() - child.started_ns) / NS_PER_MS
+    try {
+        ProcessOutput {
+            exit_code,
+            stdout: std.sys.Fs.read(stdout_path(child.scratch))?,
+            stderr: std.sys.Fs.read(stderr_path(child.scratch))?,
+            duration_ms,
+            max_rss_bytes: peak_rss,
+        }
+    } catch {
+        e => fail io_failure(e),
+    }
+}
+
+pub fn spawn_detached(spec: CommandSpec) -> u32 needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { ProcessError } {
+    if !spec.cwd.is_empty() {
+        let usable = try {
+            std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(spec.cwd))?.kind is .Dir
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !usable {
+            fail ProcessError.BadWorkingDirectory { cwd: spec.cwd.clone() }
+        }
+    }
+    let program = locate(spec.program, search_path(spec), spec.cwd)?
+    let cmd = std.sys.command(program)
+    cmd.args = spec.args.clone()
+    cmd.cwd = spec.cwd.clone()
+    cmd.env = .Some(child_environment(spec)?)
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        let pid = std.sys.IoChild.pid(child)
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => pid,
+            .Err(refused) => {
+                let std.sys.IoDetachError { child: orphan, error } = move refused
+                std.sys.IoChild.abort(move orphan)
+                fail error
+            },
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail ProcessError.Spawn { program: path.clone(), detail: std.sys.IoKind.message(kind) },
+    }
 }
 
 priv fn remove_scratch(path: str) needs { std.sys.Fs } {
