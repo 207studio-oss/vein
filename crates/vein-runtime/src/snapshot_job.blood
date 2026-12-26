@@ -1,0 +1,306 @@
+namespace vein_runtime
+
+priv const SNAPSHOT_TICKET_MAGIC: str = "VEIN-SNAPSHOT-1"
+priv const WORKTREE_LOCK_WAIT_MS: u64 = 10_000
+priv const SNAPSHOT_LOCK_WAIT_MS: u64 = 30_000
+
+linear struct WorktreeGuard {
+    lock: vein_sys.FileLock
+}
+
+priv fn worktree_lock_path(store: CasStore, ws: str) -> str {
+    store.path("locks/worktree-${digest_of_text(ws).to_hex()}")
+}
+
+priv fn hold_worktree(store: CasStore, ws: str, timeout_ms: u64) -> Option<WorktreeGuard> needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        .Some(WorktreeGuard { lock: vein_sys.FileLock.acquire(worktree_lock_path(store, ws), timeout_ms)? })
+    } catch {
+        vein_sys.LockError.Timeout { .. } | vein_sys.LockError.Io { .. } => .None,
+    }
+}
+
+priv fn release_worktree(move held: Option<WorktreeGuard>) needs { std.sys.Fs } {
+    match move held {
+        .Some(guard) => {
+            let WorktreeGuard { lock } = move guard
+            vein_sys.FileLock.release(move lock)
+        }
+        .None => {}
+    }
+}
+
+priv fn vein_leaf(path: str) -> bool {
+    let leaf = vein_sys.leaf_segment(path)
+    leaf == "vein" || leaf == "vein.exe"
+}
+
+priv fn snapshot_exe() -> Option<str> needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    if std.sys.Env.var("VEIN_BIN") is .Some(named) && !named.is_empty() && path_exists(named) { return .Some(named.clone()) }
+    let .Some(path) = vein_sys.current_exe_path() else { return .None }
+    if vein_leaf(path) { .Some(path) } else { .None }
+}
+
+priv fn kind_from_tag(tag: u8) -> Option<vein_core.UnitKind> {
+    match tag {
+        0 => .Some(.Build),
+        1 => .Some(.Check),
+        2 => .Some(.Test),
+        4 => .Some(.Lint),
+        _ => .None,
+    }
+}
+
+priv fn encode_ticket(store: CasStore, prepared: Prepared) -> str {
+    let lines: Vec<str> = [
+        SNAPSHOT_TICKET_MAGIC,
+        store.root(),
+        prepared.checkout.root.clone(),
+        prepared.session_unit.digest.to_hex(),
+        "${prepared.invocation.kind.tag()}",
+        if prepared.invocation.kind == .Test { "0" } else { "1" },
+        "${prepared.excluded_paths.len()}",
+    ]
+    for path in prepared.excluded_paths {
+        lines.push(path.clone())
+    }
+    lines.push("${prepared.evidence.snapshot.sources.len()}")
+    for source in prepared.evidence.snapshot.sources {
+        lines.push("${source.path.rel()}\t${source.digest.to_hex()}")
+    }
+    std.text.join(lines, "\n")
+}
+
+struct SnapshotTicket {
+    store: str
+    ws: str
+    unit: vein_core.UnitId
+    kind: vein_core.UnitKind
+    sources_only: bool
+    excluded_paths: Vec<str>
+    sources: Vec<vein_core.SourceFile>
+}
+
+priv fn decode_ticket(text: str) -> Option<SnapshotTicket> {
+    let lines = text.split("\n")
+    if lines.len() < 7 || lines[0] != SNAPSHOT_TICKET_MAGIC { return .None }
+    let unit = try {
+        vein_core.UnitId { digest: vein_core.Digest.from_hex(lines[3])? }
+    } catch {
+        vein_core.DigestError.InvalidLength(_) | vein_core.DigestError.InvalidHexByte(_) => return .None,
+    }
+    let tag = try {
+        std.num.parse_u64(lines[4])?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    let .Some(kind) = kind_from_tag(tag.to_u8()) else { return .None }
+    let excluded_count = try {
+        std.num.parse_u64(lines[6])?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    let excluded_paths: Vec<str> = []
+    let at: u64 = 7
+    for _i in 0..excluded_count {
+        if at >= lines.len() { return .None }
+        excluded_paths.push(lines[at].clone())
+        at += 1
+    }
+    if at >= lines.len() { return .None }
+    let source_count = try {
+        std.num.parse_u64(lines[at])?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    at += 1
+    let sources: Vec<vein_core.SourceFile> = []
+    for _i in 0..source_count {
+        if at >= lines.len() { return .None }
+        let line = lines[at]
+        let tab: u64 = line.find("\t") ?? line.len()
+        if tab == 0 || tab == line.len() { return .None }
+        let rel = line[0..tab].clone()
+        let hex = line[tab + 1..line.len()].clone()
+        let digest = try {
+            vein_core.Digest.from_hex(hex)?
+        } catch {
+            vein_core.DigestError.InvalidLength(_) | vein_core.DigestError.InvalidHexByte(_) => return .None,
+        }
+        let path = try {
+            vein_core.RPath.new(.Ws, rel)?
+        } catch {
+            vein_core.RPathError.InteriorNul | vein_core.RPathError.AbsolutePath | vein_core.RPathError.DriveLetter | vein_core.RPathError.DotSegment | vein_core.RPathError.EmptySegment => return .None,
+        }
+        sources.push(vein_core.SourceFile { path, digest })
+        at += 1
+    }
+    .Some(SnapshotTicket {
+        store: lines[1].clone(),
+        ws: lines[2].clone(),
+        unit,
+        kind,
+        sources_only: lines[5] == "1",
+        excluded_paths,
+        sources,
+    })
+}
+
+priv fn current_sources(store: CasStore, ticket: SnapshotTicket) -> Option<Vec<vein_core.SourceFile>> needs { std.sys.Fs, std.sys.Clock } {
+    let index = DigestIndex.load(store.digest_cache(), "index", ticket.ws)
+    let rules = WalkRules {
+        names: [".git", ".blood", ".swarm-logs"],
+        hidden: [store.root()],
+        untraced: [p.clone() for p in ticket.excluded_paths],
+        sources_only: ticket.sources_only,
+    }
+    try {
+        .Some(WorkspaceSnapshot.take(mut index, ticket.ws, rules)?.sources)
+    } catch {
+        std.sys.IoError { .. } | PathError { .. } => .None,
+    }
+}
+
+priv fn sources_match(wanted: Vec<vein_core.SourceFile>, current: Vec<vein_core.SourceFile>) -> bool {
+    if wanted.len() != current.len() { return false }
+    let held: Set<vein_core.SourceFile> = Set.new()
+    for file in current {
+        let _ = held.insert(file.clone())
+    }
+    for file in wanted {
+        if !held.contains(file) { return false }
+    }
+    true
+}
+
+pub fn run_snapshot_ticket(path: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return 1,
+    }
+    let .Some(ticket) = decode_ticket(text) else {
+        remove_quiet(path)
+        return 1
+    }
+    let store = try {
+        CasStore.open(ticket.store)?
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => {
+            remove_quiet(path)
+            return 1
+        },
+    }
+    let lease = try {
+        Option.Some(store.lease_build()?)
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => Option<StoreLease>.None,
+    }
+    if lease.is_none() {
+        release_snapshot_lease(move lease)
+        remove_quiet(path)
+        return 1
+    }
+    defer release_snapshot_lease(move lease)
+    let held = hold_worktree(store, ticket.ws, SNAPSHOT_LOCK_WAIT_MS)
+    if held is .None {
+        release_worktree(move held)
+        remove_quiet(path)
+        return 0
+    }
+    let .Some(current) = current_sources(store, ticket) else {
+        release_worktree(move held)
+        remove_quiet(path)
+        return 0
+    }
+    if !sources_match(ticket.sources, current) {
+        release_worktree(move held)
+        remove_quiet(path)
+        return 0
+    }
+    let live = std.path.join(ticket.ws, ".blood/store-main")
+    if !path_exists(live) {
+        release_worktree(move held)
+        remove_quiet(path)
+        return 0
+    }
+    let captured = vein_sys.unique_staging_path(store.path("tmp"), "vein-snapshot-store")
+    let copied = try {
+        copy_store_tree(live, captured)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    release_worktree(move held)
+    if copied {
+        let _: Result<SnapshotOutcome, StoreError> = try store.snapshot_captured(captured, ticket.unit, ticket.sources.view_of())
+    }
+    remove_tree_quiet(captured)
+    remove_quiet(path)
+    0
+}
+
+priv fn copy_store_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for entry in std.sys.Fs.list(from)? {
+        if entry.name == "owner.info" || entry.name.contains(".blood-tmp") || entry.name == "test-runs" { continue }
+        let src = std.path.join(from, entry.name)
+        let dest = std.path.join(to, entry.name)
+        if entry.kind is .Dir {
+            copy_store_tree(src, dest)?
+        } else if entry.kind is .File {
+            let _ = std.sys.Fs.copy_file_with(src, dest, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default })?
+            let meta = std.sys.Fs.lstat(src)?
+            if meta.mode & EXEC_MASK != 0 { vein_sys.set_file_executable(dest, true)? }
+        }
+    }
+}
+
+priv fn release_snapshot_lease(move lease: Option<StoreLease>) needs { std.sys.Fs } {
+    match move lease {
+        .Some(held) => StoreLease.release(move held),
+        .None => {}
+    }
+}
+
+priv fn write_ticket(store: CasStore, prepared: Prepared) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let dir = store.path("tmp")
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let path = vein_sys.unique_staging_path(dir, "vein-snapshot")
+    try {
+        vein_sys.atomic_write(path, std.bytes.of_str(encode_ticket(store, prepared)).view_of())?
+        .Some(path)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn spawn_snapshot(store: CasStore, prepared: Prepared) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let .Some(exe) = snapshot_exe() else { return false }
+    let .Some(ticket) = write_ticket(store, prepared) else { return false }
+    let spec = vein_sys.CommandSpec.new(exe)
+    spec.arg("__snapshot")
+    spec.arg(ticket.clone())
+    spec.cwd = prepared.checkout.root.clone()
+    spec.env("VEIN_HOME", store.root())
+    spec.env("VEIN_SYNC_SNAPSHOT", "1")
+    try {
+        let _ = vein_sys.spawn_detached(spec)?
+        true
+    } catch {
+        vein_sys.ProcessError.ProgramNotFound { .. } | vein_sys.ProcessError.BadWorkingDirectory { .. } | vein_sys.ProcessError.BadEnvironment { .. } | vein_sys.ProcessError.Spawn { .. } | vein_sys.ProcessError.Io { .. } => {
+            remove_quiet(ticket)
+            false
+        },
+    }
+}
+
+priv fn snapshot_after_miss(store: CasStore, prepared: Prepared, sources: Vec<vein_core.SourceFile>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if sync_snapshot() || !spawn_snapshot(store, prepared) {
+        snapshot_quietly(store, prepared, sources)
+    }
+}

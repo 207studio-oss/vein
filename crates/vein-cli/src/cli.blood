@@ -2,7 +2,7 @@ namespace vein_cli
 
 pub const DEFAULT_BIND: str = "127.0.0.1:7878"
 pub const DEFAULT_CAP_BYTES: u64 = 21_474_836_480
-pub const DEFAULT_POLL_MS: u64 = 200
+pub const DEFAULT_POLL_MS: u64 = 50
 pub const MAX_POLL_MS: u64 = 60_000
 pub const SUPERVISED_FLAG: str = "--supervised"
 
@@ -38,8 +38,9 @@ commands:
   watch [--poll-ms N] -- <blood args...>
                            pre-warm the store after each settled edit. This really
                            runs the build in the workspace: it writes the -o file
-                           and uses CPU after each edit. Ctrl-C stops it.
-                           (default poll: 200 ms)
+                           and uses CPU after each edit. A newer edit cancels a
+                           stale pre-warm. Ctrl-C stops it.
+                           (default poll: 50 ms)
   bench                    measure cache behaviour on a generated project
   help, --help, -h         show this text
   version, --version, -V   show the version
@@ -69,6 +70,8 @@ environment:
                            or VEIN_REMOTE_TOKEN for bearer auth
   VEIN_FORK                0 never, 1 always reuse another worktree's .blood;
                            unset: only after compiles of 1.5 s or more
+  VEIN_SYNC_SNAPSHOT=1     finish the .blood snapshot before exit; otherwise
+                           VEIN snapshots in a detached background process
   VEIN_EPHEMERAL           set and not 0: a throwaway run; no compiler state is
                            restored or saved for reuse
   VEIN_OUTPUT_LOCK_MS      how long to wait for another build of the same output
@@ -109,6 +112,8 @@ pub enum Command {
     Daemon { action: vein_runtime.DaemonAction }
     Watch { poll_ms: u64, args: Vec<str>, supervised: bool }
     Bench { supervised: bool }
+    Snapshot { ticket: str }
+    Prewarm { args: Vec<str> }
 }
 
 pub enum UsageError {
@@ -316,6 +321,13 @@ priv fn parse_daemon(args: [str]) -> Command fails { UsageError } {
     .Daemon { action }
 }
 
+priv fn parse_prewarm(args: [str]) -> Command fails { UsageError } {
+    if args.len() < 2 { fail UsageError.UnexpectedArgument { command: "__prewarm".clone() } }
+    let start: u64 = if args[1] == "--" { 2 } else { 1 }
+    if start >= args.len() { fail UsageError.UnexpectedArgument { command: "__prewarm".clone() } }
+    .Prewarm { args: [args[i].clone() for i in start..args.len()] }
+}
+
 priv fn parse_bench(args: [str]) -> Command fails { UsageError } {
     if args.len() == 2 && args[1] == SUPERVISED_FLAG { return .Bench { supervised: true } }
     parse_bare(args, "bench", .Bench { supervised: false })?
@@ -339,6 +351,11 @@ pub fn parse(args: [str]) -> Command fails { UsageError } {
         "serve" => parse_serve(args)?,
         "blood" => .Blood { args: [args[i].clone() for i in 1..args.len()] },
         "__shard-cc" => .ShardCc { args: [args[i].clone() for i in 1..args.len()] },
+        "__snapshot" => {
+            if args.len() != 2 { fail UsageError.UnexpectedArgument { command: "__snapshot".clone() } }
+            .Snapshot { ticket: args[1].clone() }
+        }
+        "__prewarm" => parse_prewarm(args)?,
         _ => {
             if name.starts_with("-") { fail UsageError.UnknownFlag { command: "vein", flag: flag_name(name) } }
             fail UsageError.UnknownCommand { name: name.clone() }
@@ -445,5 +462,17 @@ priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, st
             }
         }
         .Bench { supervised } => if supervised { run_bench() } else { run_supervised(.Bench, ["bench", SUPERVISED_FLAG]) },
+        .Snapshot { ticket } => vein_runtime.run_snapshot_ticket(ticket),
+        .Prewarm { args } => {
+            let store = try {
+                vein_runtime.CasStore.open(required(root)?)?
+            } catch {
+                StoreRootError.Missing => fail StoreRootError.Missing,
+                vein_runtime.StoreError.Io { .. } | vein_runtime.StoreError.Missing { .. } | vein_runtime.StoreError.Corrupt { .. } | vein_runtime.StoreError.BadRecord { .. } | vein_runtime.StoreError.Lock { .. } => return 1,
+            }
+            let line = vein_runtime.prewarm_status(args.view_of(), ".", store)
+            say("$line\n")
+            if line.starts_with("not run: ") { 1 } else { 0 }
+        }
     }
 }

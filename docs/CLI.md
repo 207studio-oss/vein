@@ -146,7 +146,15 @@ Runs `<compiler> daemon <action>` with the daemon enabled, for this worktree or,
 vein watch [--poll-ms N] -- <blood args...>
 ```
 
-Polls the workspace's source and manifest stamps every `N` ms (default 200, range 1 to 60000). It runs the build once its first poll has settled, and again after each edit whose stamps stayed unchanged for one poll, skipping content it has already built. Each run is a real `vein blood <args>` in the workspace: it writes the `-o` file and uses CPU. It prints `vein watch: cycle <n>: <disposition>, exit <code>, <ms> ms` or `vein watch: cycle <n>: not run: <reason>`. The arguments must be cacheable (see [below](#what-is-cached)). Ctrl-C stops it with exit 0. `vein watch` and `vein bench` run under a small supervisor that stops the whole process group. `vein watch` keeps your `TMPDIR`, so it uses the same compiler daemon as your own builds.
+Polls the workspace's source and manifest stamps every `N` ms (default 50, range 1 to 60000). The first poll can settle immediately, so `vein watch` starts a pre-warm as soon as it launches. After that it runs again after each edit whose stamps stayed unchanged for one poll, skipping content it has already built. Each run is a real cacheable build in the workspace: it writes the `-o` file and uses CPU. When a newer edit arrives while a pre-warm is still compiling, `vein watch` stops that stale compile and starts the latest one. A foreground `vein blood` for the same input joins the in-flight pre-warm through the store's single-flight lock; if the pre-warm has already finished, the foreground command is a cache hit. It prints `vein watch: cycle <n>: <disposition>, exit <code>, <ms> ms` or `vein watch: cycle <n>: not run: <reason>`. The arguments must be cacheable (see [below](#what-is-cached)). Ctrl-C stops it with exit 0. `vein watch` and `vein bench` run under a small supervisor that stops the whole process group. `vein watch` keeps your `TMPDIR`, so it uses the same compiler daemon as your own builds.
+
+Typical loop:
+
+```sh
+vein watch -- build
+# edit sources; watch pre-warms the new key
+vein blood build    # hit once the pre-warm has stored the result
+```
 
 ### `vein bench`
 
@@ -240,7 +248,8 @@ A `miss` whose note is one of these ran the compiler but stored nothing:
 | `VEIN_LOG=1` | Print the [one-line summary](#dispositions-and-vein_log) on standard error |
 | `VEIN_WORKERS` | Comma-separated `http://` or `https://` `vein serve` URLs for distributed LLVM IR shard compilation on cache misses. Workers are probed via `GET /v1/worker-info` and used only when their `clang --version` matches the local compiler; unmatched workers, unsupported flags and failed requests fall back to local compilation |
 | `VEIN_WORKERS_TOKEN` | Bearer token for `VEIN_WORKERS` requests; falls back to `VEIN_REMOTE_TOKEN` when unset. Use the server's `VEIN_SERVE_WRITE_TOKEN` when a separate write token is configured |
-| `VEIN_FORK` | `0` never, `1` always reuse another worktree's `.blood`; unset: saves after cold compiles of 1.5 s or more, and refreshes an existing session only after compiles of 10 s or more |
+| `VEIN_FORK` | `0` never, `1` always reuse another worktree's `.blood`, `auto` saves after compiles of 1.5 s or more and refreshes an existing session only after compiles of 10 s or more; unset: never |
+| `VEIN_SYNC_SNAPSHOT=1` | Finish the `.blood` session snapshot before `vein blood` exits. Unset: when a snapshot is due, VEIN starts a detached `vein __snapshot` child with standard input, output and error closed, so a piped caller is not held open. The child takes the worktree lock, skips the snapshot if the sources changed again, and never writes a half-finished session into the store |
 | `VEIN_AUTO_JOBS` | `0`, `off` or `false` disables automatic `BLOOD_JOBS` sizing. Otherwise, when `BLOOD_JOBS` is unset, VEIN sets `BLOOD_JOBS` to the host CPU slots divided by active compile leases |
 | `VEIN_OBJ_CACHE` | `0`, `off` or `false` disables automatic `BLOOD_OBJ_CACHE` wiring. Otherwise, when `BLOOD_OBJ_CACHE` is unset (and not `VEIN_EPHEMERAL`), VEIN points `BLOOD_OBJ_CACHE` at `$VEIN_HOME/objs` so cold worktrees and new commits reuse unchanged `.o` shards |
 | `VEIN_EPHEMERAL` | Set and not `0`: a throwaway run; no compiler state is restored or saved for reuse |

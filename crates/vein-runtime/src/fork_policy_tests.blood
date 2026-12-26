@@ -18,6 +18,10 @@ test "vein_runtime fork policy reads VEIN_FORK and gates automatic snapshots on 
         assert snapshot_due(.Automatic, FORK_SNAPSHOT_THRESHOLD_MS, true, false)
         assert !snapshot_due(.Automatic, FORK_REFRESH_THRESHOLD_MS - 1, true, true)
         assert snapshot_due(.Automatic, FORK_REFRESH_THRESHOLD_MS, true, true)
+        let sync = std.sys.EnvPatch.new().set("VEIN_SYNC_SNAPSHOT", "1")?
+        provide { std.sys.Env.Overlay(sync) } { assert sync_snapshot() }
+        let async_default = std.sys.EnvPatch.new().unset("VEIN_SYNC_SNAPSHOT")
+        provide { std.sys.Env.Overlay(async_default) } { assert !sync_snapshot() }
     }
 }
 

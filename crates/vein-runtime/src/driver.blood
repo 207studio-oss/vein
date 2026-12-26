@@ -846,6 +846,10 @@ priv fn snapshot_quietly(store: CasStore, prepared: Prepared, sources: Vec<vein_
     let _: Result<SnapshotOutcome, StoreError> = try store.snapshot_session(prepared.checkout.root, prepared.session_unit, sources.view_of())
 }
 
+priv fn snapshot_miss(store: CasStore, prepared: Prepared, sources: Vec<vein_core.SourceFile>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    snapshot_after_miss(store, prepared, sources)
+}
+
 priv fn release_admission(move admitted: Option<LeaseGuard>) needs { std.sys.Fs } {
     match move admitted {
         .Some(guard) => LeaseGuard.release(move guard),
@@ -945,6 +949,8 @@ priv fn planned_outputs(prepared: Prepared) -> Option<Vec<str>> {
 priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locked: bool, mut index: DigestIndex, mut remote: Remote, mut timings: Timings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, Declined } {
     let store = job.store
     let had_store = has_live_store(prepared.checkout.root)
+    let held = hold_worktree(store, prepared.checkout.root, WORKTREE_LOCK_WAIT_MS)
+    defer release_worktree(move held)
     let hydrating = std.sys.Clock.now()
     let policy = fork_policy()
     let forked = policy != .Never && hydrate_quietly(store, prepared, prepared.evidence.snapshot.sources)
@@ -984,7 +990,7 @@ priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locke
     timings.publish_ms = elapsed_ms(publishing)
     let snapshotting = std.sys.Clock.now()
     let has_session = store.has_session(prepared.session_unit)
-    if out.exit_code == 0 && undisturbed && snapshot_due(policy, out.duration_ms, had_store, has_session) { snapshot_quietly(store, prepared, prepared.evidence.snapshot.sources) }
+    if out.exit_code == 0 && undisturbed && snapshot_due(policy, out.duration_ms, had_store, has_session) { snapshot_miss(store, prepared, prepared.evidence.snapshot.sources) }
     timings.snapshot_ms = elapsed_ms(snapshotting)
     let done = Timings {
         compile_ms: timings.compile_ms,
@@ -1212,6 +1218,8 @@ priv fn bootstrap(job: Job, invocation: Invocation, mut index: DigestIndex) -> B
         return .Ordinary(false)
     }
     let timings = Timings { admit_ms: elapsed_ms(admitting), inputs_ms }
+    let held = hold_worktree(job.store, prepared.checkout.root, WORKTREE_LOCK_WAIT_MS)
+    defer release_worktree(move held)
     let staging = plan_staging(job, prepared, locks)
     let staging_root: str = staging.root.clone()
     defer discard_staging(staging_root)
@@ -1271,7 +1279,7 @@ priv fn overlap_miss(job: Job, mut prepared: Prepared, move cold: Cold, move run
     install_staged(staging, out.exit_code)?
     timings.publish_ms = elapsed_ms(publishing)
     let snapshotting = std.sys.Clock.now()
-    if identified && out.exit_code == 0 && undisturbed && snapshot_due(fork_policy(), out.duration_ms, false, false) { snapshot_quietly(job.store, prepared, prepared.evidence.snapshot.sources) }
+    if identified && out.exit_code == 0 && undisturbed && snapshot_due(fork_policy(), out.duration_ms, false, false) { snapshot_miss(job.store, prepared, prepared.evidence.snapshot.sources) }
     timings.snapshot_ms = elapsed_ms(snapshotting)
     let done = Timings {
         compile_ms: timings.compile_ms,

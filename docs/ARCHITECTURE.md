@@ -14,7 +14,7 @@ VEIN is a content-addressed cache in front of the Blood compiler. It accelerates
 | :--- | :--- | :--- |
 | `vein-core` | Pure domain model: BLAKE3 digests and canonical hashing (`digest.blood`), cache identities `UnitSpec`/`ProbeSpec` and generations (`model.blood`), the binary codec (`codec.blood`), workspace-relative paths (`path.blood`), replay validation and fork selection (`validate.blood`), memory admission (`sched.blood`) and byte sizes (`size.blood`). It uses no system services; validation asks an abstract `InputOracle` that `vein-runtime` provides. | nothing |
 | `vein-sys` | OS layer: atomic writes and owner-only (0700) directories (`fs_ops.blood`), exclusive file locks with timed back-off (`lock.blood`), child processes with exit status and peak RSS (`process.blood`), host memory and pressure (`memory.blood`) and host triples (`platform.blood`). | `vein-core` |
-| `vein-runtime` | The cache: store (`store.blood`), workspace snapshots (`snapshot.blood`), toolchain identity (`toolchain.blood`), manifest parsing and checks (`manifest.blood`, `checkout.blood`), invocation classification (`invocation.blood`), the run pipeline (`driver.blood`), output staging and locks (`staging.blood`, `outputs.blood`), singleflight (`singleflight.blood`), admission (`leases.blood`), sessions (`session.blood`, `fork_policy.blood`), library bundles (`bundle.blood`), the remote client (`remote.blood`), the cache server (`server.blood`), distributed shard compilation (`shard_client.blood`, `shard_worker.blood`) and `vein watch` (`watch.blood`). | `vein-core`, `vein-sys`, Blood's `http` and `tls` packages |
+| `vein-runtime` | The cache: store (`store.blood`), workspace snapshots (`snapshot.blood`), toolchain identity (`toolchain.blood`), manifest parsing and checks (`manifest.blood`, `checkout.blood`), invocation classification (`invocation.blood`), the run pipeline (`driver.blood`), output staging and locks (`staging.blood`, `outputs.blood`), singleflight (`singleflight.blood`), admission (`leases.blood`), sessions (`session.blood`, `fork_policy.blood`, `snapshot_job.blood`), library bundles (`bundle.blood`), the remote client (`remote.blood`), the cache server (`server.blood`), distributed shard compilation (`shard_client.blood`, `shard_worker.blood`) and `vein watch` (`watch.blood`). | `vein-core`, `vein-sys`, Blood's `http` and `tls` packages |
 | `vein-cli` | The `vein` command (`cli.blood`) and its reports. | all of the above |
 
 ## The store
@@ -156,8 +156,13 @@ The Blood compiler keeps incremental state in `.blood/store-main` inside each wo
 
 - A session belongs to a session unit: the package names, the digests of all manifests and `package.lock`, and the compiler role. VEIN keeps the 3 newest per unit.
 - Restoring picks the kept session that shares the most source files with the worktree, and needs at least 2 (`select_fork_base` in `validate.blood`). It never touches a worktree that already has a live `.blood/store-main`.
-- `VEIN_FORK=0` never snapshots or restores, `VEIN_FORK=1` always does, and by default VEIN snapshots only after compiles of 1.5 s or more (`fork_policy.blood`). `VEIN_EPHEMERAL` (set and not `0`) disables both. `lint` never restores.
+- `VEIN_FORK=0` never snapshots or restores, `VEIN_FORK=1` always does, `VEIN_FORK=auto` snapshots only after compiles of 1.5 s or more, and the unset default is never (`fork_policy.blood`). `VEIN_EPHEMERAL` (set and not `0`) disables both. `lint` never restores.
+- A due snapshot runs in a detached `vein __snapshot` child so the foreground miss can return after publishing the output. `VEIN_SYNC_SNAPSHOT=1` keeps the snapshot on the calling process. The miss path and the snapshot child share a per-worktree lock. The child copies `.blood/store-main` under that lock, releases it, and then writes the session from the copy, so a follow-up build is not held for the rest of the snapshot. If the worktree sources changed before the copy, the child drops the stale ticket (`snapshot_job.blood`).
 - A run that restored a session is logged as `miss forked`.
+
+## Watch pre-warm
+
+`vein watch` polls source and manifest stamps (default 50 ms). The first poll can settle immediately. Each settled change starts a cacheable build; a newer edit stops the in-flight pre-warm and starts the latest one. The pre-warm uses the same single-flight lock as `vein blood`, so a foreground build of the same key coalesces onto it or hits once the result is stored (`watch.blood`).
 
 ## Library bundles
 

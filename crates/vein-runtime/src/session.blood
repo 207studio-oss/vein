@@ -201,7 +201,15 @@ pub fn CasStore.snapshot_session(
     unit: vein_core.UnitId,
     sources: [vein_core.SourceFile],
 ) -> SnapshotOutcome needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
-    let dir = live_store_dir(ws)
+    store.snapshot_captured(live_store_dir(ws), unit, sources)?
+}
+
+pub fn CasStore.snapshot_captured(
+    store: CasStore,
+    dir: str,
+    unit: vein_core.UnitId,
+    sources: [vein_core.SourceFile],
+) -> SnapshotOutcome needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     if !path_exists(dir) { return .Absent }
     let _ = kept_sessions(store, unit)?
     try {
