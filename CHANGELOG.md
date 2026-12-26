@@ -10,6 +10,8 @@ All notable changes to VEIN are documented here. The format follows [Keep a Chan
 
 ### Fixed
 
+- Windows `Link { libs: [...] }` entries that name standard OS/SDK import libraries such as `ntdll` no longer bypass the cache. Those names are hashed with the package manifest and the Windows SDK toolchain digest. Unknown or path-like native libraries still bypass.
+- `VEIN_WORKERS` no longer sets `BLOOD_CC` when it was unset. Blood 0.0.22 then keeps its own IR backend, so a Linux release build stays byte-identical to stock `blood`. When `BLOOD_CC` already names Clang, remote `/v1/compile-shard` objects stay byte-identical to a local Clang compile.
 - Remote compilation preserves the original `.ll` basename for byte-identical Linux ELF `STT_FILE` records.
 - Blood invokes VEIN directly on Windows and preserves Clang driver selection on Unix. The shard protocol accepts the Windows CRT and address-significance flags emitted by Blood.
 - CI retries transient failures when downloading Blood and the hygiene tools.

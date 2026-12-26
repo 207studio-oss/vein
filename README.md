@@ -201,7 +201,7 @@ VEIN_SERVE_TOKEN="$TOKEN" vein serve --bind 127.0.0.1:7878
 VEIN_WORKERS=http://127.0.0.1:7878 VEIN_WORKERS_TOKEN="$TOKEN" vein blood build --release vein_cli.main -o vein
 ```
 
-VEIN probes `GET /v1/worker-info` for a matching Clang version and sends eligible shards to `POST /v1/compile-shard`. Use the write token if the server has a separate one. The client falls back to `VEIN_REMOTE_TOKEN` when the worker token is unset. Workers receive IR and supply object code, so use only trusted workers with the same toolchain. Unmatched workers, failed requests and unsupported compiler arguments fall back to local compilation. Leave `VEIN_WORKERS` unset for local compilation only.
+VEIN probes `GET /v1/worker-info` for a matching Clang version and sends eligible shards to `POST /v1/compile-shard`. Offload runs only when `BLOOD_CC` already names the compiler Blood will invoke; without `BLOOD_CC`, Blood keeps its own IR backend and the build stays byte-identical to stock `blood`. Use the write token if the server has a separate one. The client falls back to `VEIN_REMOTE_TOKEN` when the worker token is unset. Workers receive IR and supply object code, so use only trusted workers with the same toolchain. Unmatched workers, failed requests and unsupported compiler arguments fall back to local compilation. Leave `VEIN_WORKERS` unset for local compilation only.
 
 ## Architecture
 
