@@ -2,7 +2,17 @@
 
 All notable changes to VEIN are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## v0.2.1 - 2026-12-26
+
+### Added
+
+- `VEIN_WORKERS` distributes LLVM IR compilation to matching `vein serve` workers through `GET /v1/worker-info` and `POST /v1/compile-shard`, with token authentication and local fallback.
+
+### Fixed
+
+- Remote compilation preserves the original `.ll` basename for byte-identical Linux ELF `STT_FILE` records.
+- Blood invokes VEIN directly on Windows and preserves Clang driver selection on Unix. The shard protocol accepts the Windows CRT and address-significance flags emitted by Blood.
+- CI retries transient failures when downloading Blood and the hygiene tools.
 
 ### Changed
 

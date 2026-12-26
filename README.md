@@ -9,7 +9,7 @@
 <br/>
 
 [![CI](https://github.com/207studio-oss/vein/actions/workflows/ci.yml/badge.svg)](https://github.com/207studio-oss/vein/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-v0.2.0-c62a2f.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.2.1-c62a2f.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Blood 0.0.22](https://img.shields.io/badge/Blood-0.0.22-informational.svg)](https://github.com/anomalyco/blood/releases/tag/v0.0.22)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-informational.svg)](#requirements)
@@ -24,7 +24,7 @@
   <a href="#honest-caveats">Caveats</a>
 </p>
 
-**VEIN v0.2.0: a worktree, multi-agent and Warp Remote CAS build accelerator for Blood 0.0.22.**<br/>
+**VEIN v0.2.1: a worktree, multi-agent and Warp Remote CAS build accelerator for Blood 0.0.22.**<br/>
 *One compile per machine, or per team. Verified replay in milliseconds in every worktree, agent and CI runner.*
 
 </div>
@@ -189,6 +189,20 @@ Anyone who can write to a remote can make clients replay the outputs they publis
 
 ---
 
+## Distributed compilation with `VEIN_WORKERS`
+
+A cache miss can send LLVM IR shards to trusted machines running `vein serve`. Start a worker with Clang on its PATH and set the same token in the client shell. This example uses loopback. For other machines, use a TLS proxy and list its HTTPS URLs separated by commas.
+
+```sh
+VEIN_SERVE_TOKEN="$TOKEN" vein serve --bind 127.0.0.1:7878
+```
+
+```sh
+VEIN_WORKERS=http://127.0.0.1:7878 VEIN_WORKERS_TOKEN="$TOKEN" vein blood build --release vein_cli.main -o vein
+```
+
+VEIN probes `GET /v1/worker-info` for a matching Clang version and sends eligible shards to `POST /v1/compile-shard`. Use the write token if the server has a separate one. The client falls back to `VEIN_REMOTE_TOKEN` when the worker token is unset. Workers receive IR and supply object code, so use only trusted workers with the same toolchain. Unmatched workers, failed requests and unsupported compiler arguments fall back to local compilation. Leave `VEIN_WORKERS` unset for local compilation only.
+
 ## Architecture
 
 <picture>
@@ -246,6 +260,13 @@ Every flag, environment variable, bypass reason and exit code: **[docs/CLI.md](d
 
 ## Verification
 
+On Windows, use Python 3 and run the following in Git Bash from the workspace root before testing.
+
+```sh
+export VEIN_TEST_SHELL="$(cygpath -w /usr/bin/sh.exe)"
+vein blood build vein_fixture.main -o vein-fixture.exe
+```
+
 ```sh
 blood pkg fetch
 blood check
@@ -253,7 +274,7 @@ blood test
 python3 docs/media/render.py --check   # SVG charts still match docs/benchmarks/*.csv
 ```
 
-`blood test` runs 341 unit and integration tests, many of them against the real compiler and small fake compilers. Three of them depend on the host: one expects `/root` to be mode `0700`, and two expect a directory's timestamps to change when a file is created and removed within a few milliseconds, which coarse kernel timestamps do not guarantee. They fail on some Linux VMs for that reason; [CONTRIBUTING.md](CONTRIBUTING.md#known-host-dependent-tests) has details.
+`blood test` runs 387 unit and integration tests, many of them against the real compiler and small fake compilers. Three of them depend on the host: one expects `/root` to be mode `0700`, and two expect a directory's timestamps to change when a file is created and removed within a few milliseconds, which coarse kernel timestamps do not guarantee. They fail on some Linux VMs for that reason; [CONTRIBUTING.md](CONTRIBUTING.md#known-host-dependent-tests) has details.
 
 ---
 

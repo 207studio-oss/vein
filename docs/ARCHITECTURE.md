@@ -1,6 +1,6 @@
 # Architecture
 
-VEIN is a content-addressed cache in front of the Blood compiler. Version 0.1.0 is a cache-hit accelerator for git worktrees, concurrent agents and the Warp Remote CAS: it makes a build fast when a verified result already exists somewhere, and a true zero-cache build still runs the full compile. This page describes what it hashes, how one invocation runs, how a stored result is checked before it is replayed, and how processes and machines share results. Everything here is derived from the source in `crates/`; file names are given so you can check.
+VEIN is a content-addressed cache in front of the Blood compiler. It accelerates git worktrees, concurrent agents and the Warp Remote CAS by replaying verified results in milliseconds, and can distribute LLVM IR shard compilation across trusted `vein serve` workers on cache misses. This page describes what it hashes, how one invocation runs, how a stored result is checked before it is replayed, and how processes and machines share results and compile work. Everything here is derived from the source in `crates/`; file names are given so you can check.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="media/architecture-dark.svg">
@@ -14,7 +14,7 @@ VEIN is a content-addressed cache in front of the Blood compiler. Version 0.1.0 
 | :--- | :--- | :--- |
 | `vein-core` | Pure domain model: BLAKE3 digests and canonical hashing (`digest.blood`), cache identities `UnitSpec`/`ProbeSpec` and generations (`model.blood`), the binary codec (`codec.blood`), workspace-relative paths (`path.blood`), replay validation and fork selection (`validate.blood`), memory admission (`sched.blood`) and byte sizes (`size.blood`). It uses no system services; validation asks an abstract `InputOracle` that `vein-runtime` provides. | nothing |
 | `vein-sys` | OS layer: atomic writes and owner-only (0700) directories (`fs_ops.blood`), exclusive file locks with timed back-off (`lock.blood`), child processes with exit status and peak RSS (`process.blood`), host memory and pressure (`memory.blood`) and host triples (`platform.blood`). | `vein-core` |
-| `vein-runtime` | The cache: store (`store.blood`), workspace snapshots (`snapshot.blood`), toolchain identity (`toolchain.blood`), manifest parsing and checks (`manifest.blood`, `checkout.blood`), invocation classification (`invocation.blood`), the run pipeline (`driver.blood`), output staging and locks (`staging.blood`, `outputs.blood`), singleflight (`singleflight.blood`), admission (`leases.blood`), sessions (`session.blood`, `fork_policy.blood`), library bundles (`bundle.blood`), the remote client (`remote.blood`), the cache server (`server.blood`) and `vein watch` (`watch.blood`). | `vein-core`, `vein-sys`, Blood's `http` and `tls` packages |
+| `vein-runtime` | The cache: store (`store.blood`), workspace snapshots (`snapshot.blood`), toolchain identity (`toolchain.blood`), manifest parsing and checks (`manifest.blood`, `checkout.blood`), invocation classification (`invocation.blood`), the run pipeline (`driver.blood`), output staging and locks (`staging.blood`, `outputs.blood`), singleflight (`singleflight.blood`), admission (`leases.blood`), sessions (`session.blood`, `fork_policy.blood`), library bundles (`bundle.blood`), the remote client (`remote.blood`), the cache server (`server.blood`), distributed shard compilation (`shard_client.blood`, `shard_worker.blood`) and `vein watch` (`watch.blood`). | `vein-core`, `vein-sys`, Blood's `http` and `tls` packages |
 | `vein-cli` | The `vein` command (`cli.blood`) and its reports. | all of the above |
 
 ## The store
@@ -35,6 +35,8 @@ The store root is `$VEIN_HOME`, or `$HOME/.cache/vein` when it is unset (`%LOCAL
 | `tmp/` | Staging for objects being ingested |
 | `staging/` | Compiler outputs before they are stored and installed |
 | `lib/` | Sealed library bundles (mode 0700) |
+| `bin/` | On-demand Unix shim (`bin/vein-clang`) created when `VEIN_WORKERS` is active |
+| `shards/` | On-demand worker shard cache index mapping shard keys to compiled object blobs |
 
 A file-identity record is written only once the file has been still for 100 ms. When both its modification and change times have no sub-second part, as on a file system with whole-second stamps, it must be at least 2 s old.
 
@@ -106,13 +108,13 @@ The compiler's version is the `X.Y.Z` in the first line of `<compiler> --version
 
 1. **Classify.** Bypass now if the command is not cacheable.
 2. **Lease the store** and discover the checkout (nearest `workspace.blood`, else `package.blood`).
-3. **Bootstrap (cold store only).** When the store has no generations, no remote is configured and the toolchain has not been hashed before, VEIN starts the compile right away and hashes the toolchain while the compiler runs, then claims the real key. This is the `overlap=` figure in `VEIN_LOG`.
+3. **Bootstrap (cold store only).** When the store has no generations, no remote is configured, `VEIN_WORKERS` is unset and the toolchain has not been hashed before, VEIN starts the compile right away and hashes the toolchain while the compiler runs, then claims the real key. This is the `overlap=` figure in `VEIN_LOG`.
 4. **Prepare.** Hash the toolchain, snapshot the workspace, run the manifest checks, gather the environment and arguments, and compute the unit and probe.
 5. **Look up locally.** Each generation recorded under the probe is loaded, checked (see [Replay validation](#replay-validation)) and, if it passes, replayed: **hit**.
 6. **Singleflight.** Take the probe's flight lock. If another process holds it, wait for it, then look up again: **coalesced**.
 7. **Remote.** If `VEIN_REMOTE_URL` is set, pull the probe, its generations and their blobs, verify them and replay: **remote-hit**.
 8. **Lock the outputs.** Take per-path output locks for every file the build will write (waiting up to `VEIN_OUTPUT_LOCK_MS`, default 30 minutes). If another build wrote them in the meantime, look up again.
-9. **Compile (miss).** Restore a stored session into the worktree if the fork policy allows it, take an admission lease, run the compiler with its outputs redirected into private staging under the store, then check that nothing traced changed during the compile.
+9. **Compile (miss).** Restore a stored session into the worktree if the fork policy allows it, take an admission lease, wire `VEIN_WORKERS` shard compilation if configured, run the compiler with its outputs redirected into private staging under the store, then check that nothing traced changed during the compile.
 10. **Publish.** Store the outputs, stdout and stderr as blobs, record a generation under the probe, push it if `VEIN_REMOTE_WRITE=1`, and install the staged outputs into the workspace by rename.
 
 What is never stored, even though the run is a miss:
@@ -183,10 +185,22 @@ On pull, a generation must decode, match its digest, name the requested probe, h
 
 `vein serve` runs the HTTP/1.1 server in `server.blood` over its own store directory (default `$VEIN_HOME/remote-server`):
 
-- Routes: `GET`/`HEAD /v1/health` (`200 ok`), `GET`/`PUT` on the three object routes, `HEAD` on blobs. Other methods get `405`, unknown routes `404`, malformed digests `400`, chunked uploads `411` and oversized bodies `413`.
+- Routes: `GET`/`HEAD /v1/health` (`200 ok`), `GET`/`HEAD /v1/worker-info` (`200` with worker identity, or `503` when the host has no local `clang`), `POST /v1/compile-shard` (distributed shard compilation; `200` with object bytes, `400` on invalid wire header or disallowed flag, `422` on clang failure, `503` without local `clang`), `GET`/`PUT` on the three object routes, and `HEAD` on blobs. Other methods get `405`, unknown routes `404`, malformed digests `400`, chunked uploads `411` and oversized bodies `413` (64 MiB cap on blobs and shard requests).
 - Uploads are verified before they are stored: a blob must hash to its name, a generation must decode, match its digest and reference only blobs the server already has (`409` otherwise), and a probe record may list only generations stored for that probe. Successful uploads answer `201`.
-- Auth: with `--token` or `VEIN_SERVE_TOKEN` every route needs `Authorization: Bearer <token>`; with `VEIN_SERVE_WRITE_TOKEN` uploads need that token and reads accept either. Tokens are compared in constant time. Binding to anything other than loopback without a token is refused at startup. The bind host must be `localhost` or an IPv4 address.
+- Auth: with `--token` or `VEIN_SERVE_TOKEN` every route needs `Authorization: Bearer <token>`; with `VEIN_SERVE_WRITE_TOKEN` uploads (`PUT`) and shard compilation (`POST /v1/compile-shard`) need that token, while reads (`GET`, `HEAD`) accept either. Tokens are compared in constant time. Binding to anything other than loopback without a token is refused at startup. The bind host must be `localhost` or an IPv4 address.
 - The server has no TLS; put it behind a TLS-terminating proxy for use across machines.
+
+## Distributed shard compilation
+
+When `VEIN_WORKERS` is set to a comma-separated list of `http://` or `https://` `vein serve` URLs, a cache miss can offload LLVM IR (`.ll`) compilation shards to matching workers (`shard_client.blood`, `shard_worker.blood`):
+
+- **Discovery and matching.** Before launching the compiler, `apply_shard_workers` probes each worker's `GET /v1/worker-info` (`vein-worker-1|<os>|<arch>|<cpus>|<clang_digest>|<clang_version>`). Only workers whose `clang --version` first line matches the local compiler (`BLOOD_CC`, else `clang`) join the pool. `BLOOD_JOBS` is raised to `min(local_slots + remote_slots, 64)` and `VEIN_LOCAL_WEIGHT` is set to `local_slots`.
+- **Auth.** Requests send `Authorization: Bearer <token>` using `VEIN_WORKERS_TOKEN`, falling back to `VEIN_REMOTE_TOKEN` when unset. Because `POST /v1/compile-shard` is a write route, use `VEIN_SERVE_WRITE_TOKEN` when the server configures a separate write token.
+- **Platform shim behavior.**
+  - On **Unix** (Linux and macOS), VEIN writes an executable shim at `$VEIN_HOME/bin/vein-clang` (`exec "$VEIN_SHARD_EXE" __shard-cc "$@"`) and sets `BLOOD_CC` to that shim while recording the real compiler in `VEIN_LOCAL_CC`. On **macOS**, if `VEIN_LOCAL_CC` is `/usr/bin/clang` and `SDKROOT` is unset, VEIN passes `SDKROOT=/` and `VEIN_SHARD_UNSET_SDKROOT=1` to preserve Blood's Clang driver selection and unsets `SDKROOT` before falling back to local `/usr/bin/clang`.
+  - On **Windows**, Blood invokes `vein.exe` directly (`BLOOD_CC` points to the `vein` executable itself). When `vein` starts on Windows with `VEIN_MATCHED_WORKERS` set and `BLOOD_CC` equal to its own executable path, `vein_cli.run` dispatches straight to `run_shard_cc` without a shell shim.
+- **Protocol and worker cache.** Eligible calls (`-c`, `-o <out>`, one `.ll` input, and only allowlisted codegen flags including `-fms-runtime-lib=dll` and `-faddrsig`) are hashed by IR bytes to split work deterministically between local execution (`VEIN_LOCAL_WEIGHT`) and remote workers (`4` weight per matched worker). Remote shards are posted to `POST /v1/compile-shard` with the `VEIN-SHARD-1` header carrying the sanitized `.ll` basename (so Linux ELF `STT_FILE` records stay byte-identical) and flags. The worker re-validates every flag against `is_safe_codegen_flag`, caches compiled objects in `shards/` and `blobs/` under a `vein-shard-v1` key (clang digest, `.ll` basename, flags and IR digest), and returns the `.o` bytes.
+- **Local fallback.** Unmatched workers, non-shard or unsupported compiler arguments, local-bucket selections, network errors or non-200 responses all fall back transparently to `VEIN_LOCAL_CC`.
 
 ## Garbage collection and verification
 

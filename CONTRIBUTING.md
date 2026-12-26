@@ -38,11 +38,11 @@ git grep -n -i -F -f .leak-words -- . ':!.leak-words' && echo "private words fou
 
 ## Development setup
 
-Install Blood 0.0.19 and an LLVM toolchain (Clang 16+ and LLD on Linux, the Xcode Command Line Tools on macOS):
+Install Blood 0.0.22 and an LLVM toolchain (Clang 16+ and LLD on Linux, the Xcode Command Line Tools on macOS, or MSVC + LLVM/LLD on Windows):
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.19
+sh install.sh --version 0.0.22
 export PATH="$HOME/.blood/bin:$PATH"
 blood pkg fetch
 ```
@@ -56,6 +56,14 @@ blood check                              # types and ownership
 blood test                               # unit and integration tests
 blood build --release vein_cli.main -o vein && ./vein --version
 python3 docs/media/render.py --check     # if you touched docs/benchmarks or docs/media
+```
+
+On Windows, run the test suite from Git Bash at the workspace root with Python 3, pointing `VEIN_TEST_SHELL` at Git Bash's `sh.exe` and building the `vein-fixture.exe` helper first:
+
+```sh
+export VEIN_TEST_SHELL="$(cygpath -w /usr/bin/sh.exe)"
+blood build vein_fixture.main -o vein-fixture.exe
+python .github/scripts/blood_test.py --timeout=60
 ```
 
 Most integration tests run the real `blood` from your `PATH` through a wrapper, or a small fake compiler script, against temporary workspaces and stores; they do not touch your `~/.cache/vein`.

@@ -28,7 +28,7 @@ This page is derived from `crates/vein-cli/src/cli.blood` (parsing and the built
 | [`vein watch [--poll-ms N] -- <blood args...>`](#vein-watch) | Pre-warm the store after each settled edit |
 | [`vein bench`](#vein-bench) | Measure cache behaviour on a generated project |
 | `vein help`, `--help`, `-h` | Print the built-in help |
-| `vein version`, `--version`, `-V` | Print `vein 0.1.0` |
+| `vein version`, `--version`, `-V` | Print `vein 0.2.1` |
 
 Flags take their value as `--flag value` or `--flag=value`; an empty value is an error. Commands without options reject extra arguments.
 
@@ -112,7 +112,7 @@ vein serve [--bind HOST:PORT] [--dir DIR] [--token TOKEN]
 | `--dir` | `$VEIN_HOME/remote-server`. With `--dir`, the server needs no store root |
 | `--token` | `VEIN_SERVE_TOKEN`. `--token` is visible in `ps`; prefer the variable. |
 
-Starts the HTTP/1.1 cache server and prints `vein: serving <dir> on http://<host>:<port> (<auth>)`. With a token, every route, including `/v1/health`, needs `Authorization: Bearer <token>`. Set `VEIN_SERVE_WRITE_TOKEN` to require a separate token for uploads; reads then accept either token. If `VEIN_SERVE_TOKEN` or `VEIN_SERVE_WRITE_TOKEN` is not valid UTF-8, the server does not start: it prints `vein: <variable> is not valid UTF-8` and exits 2. With `--token`, `VEIN_SERVE_TOKEN` is not read. Binding to a non-loopback address without a token is refused: `refusing to listen on <addr> without a token; set VEIN_SERVE_TOKEN` (exit 2). The server runs until it receives `SIGINT` or `SIGTERM`. Routes and verification are described in [ARCHITECTURE.md](ARCHITECTURE.md#vein-serve).
+Starts the HTTP/1.1 cache server and prints `vein: serving <dir> on http://<host>:<port> (<auth>)`. With a token, every route, including `/v1/health` and `/v1/worker-info`, needs `Authorization: Bearer <token>`. Set `VEIN_SERVE_WRITE_TOKEN` to require a separate token for uploads (`PUT`) and distributed shard compilation (`POST /v1/compile-shard`); reads (`GET`, `HEAD`) then accept either token. When `clang` (or a versioned `clang-N`) is available on the host, the server also advertises its worker identity on `GET /v1/worker-info` and compiles eligible LLVM IR shards on `POST /v1/compile-shard`. If `VEIN_SERVE_TOKEN` or `VEIN_SERVE_WRITE_TOKEN` is not valid UTF-8, the server does not start: it prints `vein: <variable> is not valid UTF-8` and exits 2. With `--token`, `VEIN_SERVE_TOKEN` is not read. Binding to a non-loopback address without a token is refused: `refusing to listen on <addr> without a token; set VEIN_SERVE_TOKEN` (exit 2). The server runs until it receives `SIGINT` or `SIGTERM`. Routes and verification are described in [ARCHITECTURE.md](ARCHITECTURE.md#vein-serve) and [Distributed shard compilation](ARCHITECTURE.md#distributed-shard-compilation).
 
 ### `vein toolchain prime`
 
@@ -238,6 +238,8 @@ A `miss` whose note is one of these ran the compiler but stored nothing:
 | `VEIN_LIB_BUNDLE=0` | Build without the library bundle |
 | `VEIN_LIB_BUNDLE_ROOT` | Library bundle directory (default `$VEIN_HOME/lib`). Used only if it is a real directory, yours, mode 0700. `toolchain prime --deps` always seals `$VEIN_HOME/lib` |
 | `VEIN_LOG=1` | Print the [one-line summary](#dispositions-and-vein_log) on standard error |
+| `VEIN_WORKERS` | Comma-separated `http://` or `https://` `vein serve` URLs for distributed LLVM IR shard compilation on cache misses. Workers are probed via `GET /v1/worker-info` and used only when their `clang --version` matches the local compiler; unmatched workers, unsupported flags and failed requests fall back to local compilation |
+| `VEIN_WORKERS_TOKEN` | Bearer token for `VEIN_WORKERS` requests; falls back to `VEIN_REMOTE_TOKEN` when unset. Use the server's `VEIN_SERVE_WRITE_TOKEN` when a separate write token is configured |
 | `VEIN_FORK` | `0` never, `1` always reuse another worktree's `.blood`; unset: saves after cold compiles of 1.5 s or more, and refreshes an existing session only after compiles of 10 s or more |
 | `VEIN_AUTO_JOBS` | `0`, `off` or `false` disables automatic `BLOOD_JOBS` sizing. Otherwise, when `BLOOD_JOBS` is unset, VEIN sets `BLOOD_JOBS` to the host CPU slots divided by active compile leases |
 | `VEIN_OBJ_CACHE` | `0`, `off` or `false` disables automatic `BLOOD_OBJ_CACHE` wiring. Otherwise, when `BLOOD_OBJ_CACHE` is unset (and not `VEIN_EPHEMERAL`), VEIN points `BLOOD_OBJ_CACHE` at `$VEIN_HOME/objs` so cold worktrees and new commits reuse unchanged `.o` shards |
