@@ -16,6 +16,8 @@ All notable changes to VEIN are documented here. The format follows [Keep a Chan
 
 ### Changed
 
+- When a `.blood` session snapshot is due, VEIN starts a detached background snapshot and returns after publishing the output. `VEIN_SYNC_SNAPSHOT=1` keeps the snapshot on the calling process. The snapshot child and later builds share a per-worktree lock, and a snapshot whose sources changed again is skipped.
+- `vein watch` polls every 50 ms by default, starts the first pre-warm without waiting for a second poll, and cancels an in-flight pre-warm when a newer edit arrives. A foreground `vein blood` of the same key coalesces onto that pre-warm or hits once it has stored the result.
 - **Only targets for the host OS are cacheable.** This withdraws the universal target caching announced in v0.2.0. A `--target` for any other OS (iOS, Android, WASM/WASI or another desktop OS), and a host build with `BLOOD_NATIVE_TARGET` set, now bypass the cache, because VEIN does not hash the tools the compiler finds for them.
 - More host tools are part of the toolchain digest: `ar`, `llvm-ar`, `objcopy` and `llvm-objcopy` on Linux, `libtool` and `libLTO.dylib` in the selected Apple toolchain, and the libLLVM libraries the compiler probes for.
 - `BLOOD_LLVM_DLL`, a `BLOOD_CC` that does not name an executable file, and an environment entry that is not UTF-8 now bypass the cache. A bypassed compiler receives the environment byte for byte.

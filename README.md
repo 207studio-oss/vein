@@ -157,7 +157,7 @@ vein blood check                     # replays from the same store
 VEIN_LOG=1 vein blood test           # one stderr line: hit, miss or bypass, timings and the reason
 ```
 
-`alias blood='vein blood'` is safe for agents: VEIN locates the real compiler itself and never calls the alias. Full flags, environment variables and exit codes are in **[docs/CLI.md](docs/CLI.md)**.
+`alias blood='vein blood'` is safe for agents: VEIN locates the real compiler itself and never calls the alias. For the edit loop, leave `vein watch -- build` running: it pre-warms each settled save, cancels a stale compile when you save again, and the next `vein blood build` hits. Full flags, environment variables and exit codes are in **[docs/CLI.md](docs/CLI.md)**.
 
 ---
 
@@ -238,7 +238,7 @@ Each `vein blood` invocation is classified (only `build`, `check`, `test` and `l
 | `vein serve [--bind ADDR] [--dir DIR] [--token TOKEN]` | Run the Warp Remote CAS server (default `127.0.0.1:7878`). |
 | `vein toolchain prime [--deps]` | Hash the toolchain now so the next build does not have to; `--deps` first seals the workspace's locked packages into a library bundle. |
 | `vein daemon <start\|stop\|status>` | Manage the resident compiler daemon of this worktree, or the shared one. |
-| `vein watch [--poll-ms N] -- <blood args...>` | Pre-warm the store after each settled edit by running the build. |
+| `vein watch [--poll-ms N] -- <blood args...>` | Pre-warm the store after each settled edit by running the build. A newer edit cancels a stale pre-warm. |
 | `vein bench` | Measure cache behaviour on a generated project. |
 
 Every flag, environment variable, bypass reason and exit code: **[docs/CLI.md](docs/CLI.md)**.
