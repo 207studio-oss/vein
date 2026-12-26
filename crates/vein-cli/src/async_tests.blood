@@ -12,13 +12,14 @@ priv fn async_workspace_root() -> str needs { std.sys.Fs } fails { std.sys.IoErr
     }
 }
 
-priv fn async_build_vein(dir: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, vein_sys.ProcessError } {
+priv fn async_build_vein() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, vein_sys.ProcessError } {
+    let root = async_workspace_root()?
+    let dir = std.path.join(root, ".blood")
     let out = std.path.join(dir, vein_sys.exe_candidates("vein")[0])
     if std.sys.Fs.exists(out)? { return out.clone() }
-    let root = async_workspace_root()?
-    std.sys.Fs.make_dir_all(std.path.join(root, ".blood"))?
+    std.sys.Fs.make_dir_all(dir)?
     let held = try {
-        vein_sys.FileLock.acquire(std.path.join(root, ".blood/async-test-build.lock"), 180_000)?
+        vein_sys.FileLock.acquire(std.path.join(dir, "async-test-build.lock"), 180_000)?
     } catch {
         vein_sys.LockError.Timeout { path } | vein_sys.LockError.Io { path, .. } => fail std.sys.io(.Invalid, path),
     }
@@ -88,7 +89,7 @@ test "vein_cli async snapshot does not hold a piped caller" {
         let t = std.test.TempDir.with_prefix("vein-async-pipe")?
         defer std.test.TempDir.close_quiet(move t)
         let on = async_fixture(t.path())?
-        let vein = async_build_vein(t.path())?
+        let vein = async_build_vein()?
         check_toolchain_settled(on)?
         let cmd = std.sys.command(vein)
         cmd.args = ["blood", "build"]
@@ -127,7 +128,7 @@ test "vein_cli immediate follow-up edit after an async snapshot keeps the store 
         let t = std.test.TempDir.with_prefix("vein-async-follow")?
         defer std.test.TempDir.close_quiet(move t)
         let on = async_fixture(t.path())?
-        let vein = async_build_vein(t.path())?
+        let vein = async_build_vein()?
         check_toolchain_settled(on)?
         let first = async_run(vein, on, ["build"], "1")?
         assert first.exit_code == 0
@@ -156,7 +157,7 @@ test "vein_cli watch pre-warm hits and supersedes a stale edit" {
         let t = std.test.TempDir.with_prefix("vein-async-watch")?
         defer std.test.TempDir.close_quiet(move t)
         let on = async_fixture(t.path())?
-        let vein = async_build_vein(t.path())?
+        let vein = async_build_vein()?
         check_toolchain_settled(on)?
         std.sys.write_text(std.path.join(on.dir, "tools/slow"), "")?
         let watch = vein_sys.CommandSpec.new(vein)
