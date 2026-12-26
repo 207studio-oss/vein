@@ -1,11 +1,7 @@
 namespace vein_cli
 
-priv fn check_program(dir: str, name: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let script = std.path.join(dir, "script")
-    std.sys.write_text(script, "#!/bin/sh\necho 'blood 9.9.9'\n")?
-    let program = std.path.join(dir, name)
-    check_install(script, program)?
-    program
+priv fn check_program(dir: str, name: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    check_script(dir, name, "echo 'blood 9.9.9'\n")?
 }
 
 priv fn check_clean_env() -> std.sys.EnvPatch {
@@ -51,11 +47,12 @@ test "vein_cli doctor says why the compiler is stock blood" {
         defer std.test.TempDir.close_quiet(move t)
         let dir = std.sys.Fs.resolve(t.path())?
         let stock = check_program(dir, "blood")?
-        let found = check_doctor_with(dir, [("HOME", dir.clone()), ("PATH", dir.clone())])?.text()
+        let path = if vein_sys.is_windows() { "$dir;${std.sys.Env.var("PATH") ?? ""}" } else { dir.clone() }
+        let found = check_doctor_with(dir, [("HOME", dir.clone()), ("PATH", path.clone())])?.text()
         assert found.contains("compiler: $stock (no vein-blood-driver was found beside the executable or in ~/.local/bin)\n")
         let named = check_doctor_with(dir, [("VEIN_BLOOD_BIN", stock.clone()), ("VEIN_DRIVER", "0")])?.text()
         assert named.contains("compiler: $stock (chosen by VEIN_BLOOD_BIN)\n")
-        let skipped = check_doctor_with(dir, [("HOME", dir.clone()), ("PATH", dir.clone()), ("VEIN_DRIVER", "0")])?.text()
+        let skipped = check_doctor_with(dir, [("HOME", dir.clone()), ("PATH", path.clone()), ("VEIN_DRIVER", "0")])?.text()
         assert skipped.contains("compiler: $stock (VEIN_DRIVER=0 skips vein-blood-driver)\n")
     }
 }
@@ -88,18 +85,20 @@ test "vein_cli doctor reports a library bundle that is absent, ready or unsafe" 
         let unsafe_line = "0 warning: unsafe library bundle $lib is ignored: it must be a real directory, yours, mode 0700"
         vein_sys.ensure_private_dir(lib)?
         assert check_bundle_line(dir, driver, [])? == "0 library bundle: ready at $lib"
-        check_set_mode(lib, 0o755)?
-        assert check_bundle_line(dir, driver, [])? == unsafe_line
+        if !vein_sys.is_windows() {
+            check_set_mode(lib, 0o755)?
+            assert check_bundle_line(dir, driver, [])? == unsafe_line
+        }
         std.sys.Fs.remove_tree(lib)?
         std.sys.write_text(lib, "a file")?
         assert check_bundle_line(dir, driver, [])? == unsafe_line
         std.sys.Fs.remove(lib)?
-        std.sys.Fs.symlink(std.path.join(dir, "gone"), lib)?
+        std.test.make_dir_link(lib, std.path.join(dir, "gone"))?
         assert check_bundle_line(dir, driver, [])? == unsafe_line
-        std.sys.Fs.remove(lib)?
+        if vein_sys.is_windows() { std.sys.Fs.remove_tree(lib)? } else { std.sys.Fs.remove(lib)? }
         let target = std.path.join(dir, "target")
         vein_sys.ensure_private_dir(target)?
-        std.sys.Fs.symlink(target, lib)?
+        std.test.make_dir_link(lib, target)?
         assert check_bundle_line(dir, driver, [])? == unsafe_line
     }
 }
@@ -131,7 +130,12 @@ test "vein_cli doctor reports an explicit VEIN_LIB_BUNDLE_ROOT" {
         assert !std.sys.Fs.exists(other)?
         vein_sys.ensure_private_dir(other)?
         assert check_bundle_line(dir, driver, set)? == "0 library bundle: ready at $other (VEIN_LIB_BUNDLE_ROOT)"
-        check_set_mode(other, 0o750)?
+        if vein_sys.is_windows() {
+            std.sys.Fs.remove_tree(other)?
+            std.sys.write_text(other, "not a directory")?
+        } else {
+            check_set_mode(other, 0o750)?
+        }
         assert check_bundle_line(dir, driver, set)? == "0 warning: unsafe library bundle $other (VEIN_LIB_BUNDLE_ROOT) is ignored: it must be a real directory, yours, mode 0700"
         let patch = check_clean_env()
             .set("VEIN_BLOOD_BIN", driver)?

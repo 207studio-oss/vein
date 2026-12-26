@@ -16,7 +16,7 @@ priv fn check_measured(compiler: Compiler, cache: DigestCache, scratch: str) -> 
     state
 }
 
-priv fn check_toolchain_history(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, PathError, CheckFailed, StoreError } {
+priv fn check_toolchain_history(root: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, PathError, CheckFailed, StoreError } {
     let home = std.path.join(root, "toolchain")
     let developer = std.path.join(root, "developer")
     let scratch = std.path.join(root, "scratch")
@@ -29,7 +29,7 @@ priv fn check_toolchain_history(root: str) needs { std.sys.Fs, std.sys.Env, std.
     check_write(std.path.join(root, "real-ld"), "linker one")?
     check_write(std.path.join(root, "other-ld"), "linker two")?
     let linker = std.path.join(developer, "usr/bin/ld")
-    std.sys.Fs.symlink(std.path.join(root, "real-ld"), linker)?
+    assert std.test.try_make_file_link(linker, std.path.join(root, "real-ld"))?
     let compiler = Compiler { path: std.path.join(home, "blood") }
 
     let first = check_measured(compiler, cache, scratch)?
@@ -55,7 +55,7 @@ priv fn check_toolchain_history(root: str) needs { std.sys.Fs, std.sys.Env, std.
     check_that(mutated.rehashed == 1, "one changed tool re-hashes one entry: ${mutated.rehashed}")?
 
     std.sys.Fs.remove(linker)?
-    std.sys.Fs.symlink(std.path.join(root, "other-ld"), linker)?
+    assert std.test.try_make_file_link(linker, std.path.join(root, "other-ld"))?
     let retargeted = check_measured(compiler, cache, scratch)?
     check_that(retargeted.rehashed == 1 && retargeted.digest != mutated.digest, "retargeted link: ${retargeted.rehashed}")?
 
@@ -118,7 +118,7 @@ priv fn check_std_digest(prefix: str, cache: DigestCache) -> vein_core.Digest ne
     measure_toolchain(cache, Compiler { path: std.path.join(prefix, "bin/blood") })?.digest
 }
 
-priv fn check_std_history(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, PathError, CheckFailed } {
+priv fn check_std_history(root: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, PathError, CheckFailed } {
     let prefix = std.path.join(root, "one")
     let twin = std.path.join(root, "deeper/two")
     check_prefix(prefix)?
@@ -152,7 +152,7 @@ priv fn check_std_history(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Cl
     check_that(!seen.contains(check_std_digest(prefix, cache)?), "a same size edit with its old mtime")?
 
     std.sys.Fs.remove_tree(std.path.join(prefix, "bin/std-store"))?
-    std.sys.Fs.symlink(std.path.join(prefix, "bin/$NEXT_LEAF"), std.path.join(prefix, "bin/std-store"))?
+    std.test.make_dir_link(std.path.join(prefix, "bin/std-store"), std.path.join(prefix, "bin/$NEXT_LEAF"))?
     let index = DigestCache.open(std.path.join(root, "linked-cache"))
     let linked = measure_toolchain(index, Compiler { path: std.path.join(prefix, "bin/blood") })?
     let walks: Vec<str> = [m.clone() for m in linked.marks if m.contains("|file|sysroot.k2|") && (m.starts_with("current-bin-store|") || m.starts_with("plain-bin|"))]
@@ -171,7 +171,7 @@ test "vein_runtime toolchain digest follows every input of the std-store choice"
     }
 }
 
-priv fn check_workspace(ws: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn check_workspace(ws: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     check_write(std.path.join(ws, "workspace.blood"), "Workspace {\n    members: [\"crates/*\"]\n}\n")?
     check_write(std.path.join(ws, "crates/one/package.blood"), "Package {\n    name: \"one\"\n}\n")?
     check_write(std.path.join(ws, "crates/one/src/deep/er/a.blood"), "namespace one\n")?
@@ -187,8 +187,8 @@ priv fn check_workspace(ws: str) needs { std.sys.Fs } fails { std.sys.IoError } 
     check_write(std.path.join(ws, ".swarm-logs/x.blood"), "ignored")?
     check_write(std.path.join(ws, "store/package.blood"), "ignored")?
     check_write(std.path.join(ws, "bin/out"), "output")?
-    std.sys.Fs.symlink("z.blood", std.path.join(ws, "crates/one/src/link.blood"))?
-    std.sys.Fs.symlink("../notes.txt", std.path.join(ws, "crates/note-link"))?
+    assert std.test.try_make_file_link(std.path.join(ws, "crates/one/src/link.blood"), "z.blood")?
+    assert std.test.try_make_file_link(std.path.join(ws, "crates/note-link"), "../notes.txt")?
 }
 
 priv fn check_snapshot(ws: str, cache: str, sources_only: bool) -> WorkspaceSnapshot needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, PathError } {
@@ -218,7 +218,7 @@ priv fn check_snapshot_contents(ws: str, cache: str) needs { std.sys.Fs, std.sys
     let edited = check_snapshot(ws, cache, true)?.tree
     check_that(edited != sources.tree, "a source edit changes the tree")?
     vein_sys.set_file_executable(std.path.join(ws, "crates/one/src/z.blood"), true)?
-    check_that(check_snapshot(ws, cache, true)?.tree != edited, "the executable bit is part of the tree")?
+    check_that((check_snapshot(ws, cache, true)?.tree == edited) == vein_sys.is_windows(), "native executable mode")?
 }
 
 test "vein_runtime snapshot records exactly the traced files of a workspace" {

@@ -161,7 +161,7 @@ priv fn check_send(method: http.Method, url: str, token: str, body: [u8]) -> u64
 }
 
 priv fn check_head_only(port: u64, header: str, expected: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let command = vein_sys.CommandSpec.new("/usr/bin/python3")
+    let command = vein_sys.CommandSpec.new(if vein_sys.is_windows() { "python.exe" } else { "/usr/bin/python3" })
     for part in ["-I", "-c", HEADERS_ONLY] {
         command.arg(part)
     }
@@ -420,7 +420,7 @@ test "vein_runtime server answers an oversized blob from its size alone and read
 }
 
 priv fn check_ninth(port: u64) -> i32 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let command = vein_sys.CommandSpec.new("/usr/bin/python3")
+    let command = vein_sys.CommandSpec.new(if vein_sys.is_windows() { "python.exe" } else { "/usr/bin/python3" })
     for part in ["-I", "-c", NINTH_CLIENT] {
         command.arg(part)
     }
@@ -461,7 +461,7 @@ test "vein_runtime server makes a ninth client wait instead of dropping it" {
 priv fn check_half_client(port: u64, served: CasStore, dir: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, StoreError } {
     let ready = std.path.join(dir, "ready")
     let go = std.path.join(dir, "go")
-    let cmd = std.sys.command("/usr/bin/python3")
+    let cmd = std.sys.command(if vein_sys.is_windows() { "python.exe" } else { "/usr/bin/python3" })
     for part in ["-I", "-c", TWO_HALVES, "$port", digest_of_text("arrives in two halves").to_hex(), ready.clone(), go.clone()] {
         std.sys.arg(mut cmd, part)
     }

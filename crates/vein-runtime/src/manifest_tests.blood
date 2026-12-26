@@ -200,7 +200,7 @@ test "vein_runtime driver caches a pinned workspace whose compiler is not in a v
         let store = check_store(std.path.join(t.path(), "home"))?
         let ws = std.path.join(t.path(), "a")
         check_fixture(ws)?
-        let wrapper = std.path.join(t.path(), "tools/blood")
+        let wrapper = check_exe(t.path(), "tools/blood")
         let _ = check_toolchain(t.path())?
         let version: str = Compiler { path: wrapper }.version(store.digest_cache()) ?? ""
         check_that(!version.is_empty(), "the compiler reports a release version")?
@@ -230,9 +230,8 @@ test "vein_runtime driver accepts vein-blood-driver in a workspace pinned to its
         let t = std.test.TempDir.with_prefix("vein-pinned-driver")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
-        let driver = std.path.join(t.path(), "vein/vein-blood-driver")
-        check_write(driver, "#!/bin/sh\n$FAKE_DRIVER\n")?
-        vein_sys.set_file_executable(driver, true)?
+        let driver = check_exe(t.path(), "vein/vein-blood-driver")
+        vein_fixture.write_tool(driver, "#!/bin/sh\n$FAKE_DRIVER\n")?
         let ws = std.path.join(t.path(), "a")
         check_project(ws, "pinned")?
         check_pinned(ws, "0.0.19")?

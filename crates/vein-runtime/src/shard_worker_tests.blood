@@ -8,7 +8,7 @@ test "vein_runtime shard worker flag allowlist accepts safe codegen flags and re
         "--target=wasm32-wasi",
         "-mcpu=apple-m1",
         "-march=x86-64",
-        "-fPIC", "-ffunction-sections", "-fdata-sections",
+        "-fPIC", "-fms-runtime-lib=dll", "-ffile-compilation-dir=.", "-fdebug-compilation-dir=.", "-faddrsig", "-ffunction-sections", "-fdata-sections",
         "-msimd128", "-w", "-g", "-Wno-override-module",
     ] {
         assert is_safe_codegen_flag(good)
@@ -87,7 +87,8 @@ test "vein_runtime shard worker serves worker-info and compiles + caches identic
             assert info_status == 200
             assert info_body.starts_with("vein-worker-1|")
 
-            let good_flags: [str; 1] = ["-O2"]
+            let target = if vein_sys.is_windows() { "--target=x86_64-unknown-linux-gnu" } else { "-fPIC" }
+            let good_flags: [str; 2] = ["-O2", target.clone()]
             let payload = encode_shard_request("unit.ll", good_flags, std.bytes.of_str(TINY_IR).view_of())
             let (unauth_status, _) = check_post_shard("$base/v1/compile-shard", "", payload.view_of())
             assert unauth_status == 401
@@ -108,13 +109,13 @@ test "vein_runtime shard worker serves worker-info and compiles + caches identic
             check_write(ll_file, TINY_IR)?
             let remote_patch = std.sys.EnvPatch.new().set("VEIN_MATCHED_WORKERS", base.clone())?.set("VEIN_WORKERS_TOKEN", "sesame")?.set("VEIN_LOCAL_CC", "clang")?
             provide { std.sys.Env.Overlay(remote_patch) } {
-                let args: [str; 6] = ["-c", "-O2", "-o", remote_o.clone(), "--", ll_file.clone()]
+                let args: [str; 7] = ["-c", "-O2", target.clone(), "-o", remote_o.clone(), "--", ll_file.clone()]
                 let out = run_shard_cc(args)?
                 assert out.exit_code == 0
             }
             let fallback_patch = std.sys.EnvPatch.new().set("VEIN_MATCHED_WORKERS", "http://127.0.0.1:1")?.set("VEIN_WORKERS_TOKEN", "sesame")?.set("VEIN_LOCAL_CC", "clang")?
             provide { std.sys.Env.Overlay(fallback_patch) } {
-                let args: [str; 6] = ["-c", "-O2", "-o", local_o.clone(), "--", ll_file.clone()]
+                let args: [str; 7] = ["-c", "-O2", target.clone(), "-o", local_o.clone(), "--", ll_file.clone()]
                 let out = run_shard_cc(args)?
                 assert out.exit_code == 0
             }

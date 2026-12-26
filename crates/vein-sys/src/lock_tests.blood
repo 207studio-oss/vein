@@ -1,29 +1,22 @@
 namespace vein_sys
 
-const HOLDER_SCRIPT: str = "import fcntl,os,sys,time\nf=open(sys.argv[1],'a+')\nfcntl.flock(f,fcntl.LOCK_EX)\nopen(sys.argv[2],'w').close()\ntime.sleep(60)"
-const PROBE_SCRIPT: str = "import fcntl,sys\nf=open(sys.argv[1],'a+')\ntry:\n fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\nexcept BlockingIOError:\n sys.exit(11)"
-
-priv fn check_python(script: str, args: [str]) -> std.sys.Command {
-    let cmd = std.sys.command("/usr/bin/python3")
-    std.sys.arg(mut cmd, "-I")
-    std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, script)
-    for a in args {
-        std.sys.arg(mut cmd, a)
+priv fn check_lock_script() -> str {
+    let lock = if is_windows() {
+        let offset = (std.sys.WIN_LOCK_OFFSET_HI.to_u64() << 32u64) | std.sys.WIN_LOCK_OFFSET_LO.to_u64()
+        "import msvcrt\nf.seek($offset)\ntry: msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)\nexcept PermissionError: sys.exit(11)"
+    } else {
+        "import fcntl\ntry: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\nexcept BlockingIOError: sys.exit(11)"
     }
-    cmd
+    "import sys,time\nf=open(sys.argv[1],'a+b')\n$lock\nif len(sys.argv)>2:\n open(sys.argv[2],'w').close()\n time.sleep(float(sys.argv[3]))"
 }
 
 priv fn check_probe(path: str) -> i32 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
-    let spec = CommandSpec.new("/usr/bin/python3")
-    spec.arg("-I")
-    spec.arg("-c")
-    spec.arg(PROBE_SCRIPT)
+    let spec = check_python_process(check_lock_script())
     spec.arg(path)
     run_command(spec)?.exit_code
 }
 
-priv fn check_holder(script: str, path: str, ready: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn check_holder(seconds: str, path: str, ready: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let options = std.sys.SpawnOptions {
         stdin: .Null,
         stdout: .Null,
@@ -31,7 +24,11 @@ priv fn check_holder(script: str, path: str, ready: str) -> std.sys.IoChild need
         own_group: false,
         reset_sigpipe: true,
     }
-    let child = std.sys.spawn_io(check_python(script, [path.clone(), ready.clone()]), options)?
+    let spec = check_python_process(check_lock_script())
+    let command = std.sys.command(spec.program)
+    command.args = spec.args.clone()
+    for arg in [path.clone(), ready.clone(), seconds.clone()] { std.sys.arg(mut command, arg) }
+    let child = std.sys.spawn_io(command, options)?
     check_ready(ready)
     child
 }
@@ -137,7 +134,7 @@ test "vein_sys lock times out against a live holder and recovers when the holder
         defer std.test.TempDir.close_quiet(move t)
         let path = std.path.join(t.path(), "cache.lock")
         let ready = std.path.join(t.path(), "ready")
-        let holder = check_holder(HOLDER_SCRIPT, path, ready)?
+        let holder = check_holder("60", path, ready)?
         let locked_out = !(check_free(path) ?? true)
         let started = std.sys.Clock.now()
         let timed_out = check_timeout(path, 200) ?? false
@@ -157,8 +154,7 @@ test "vein_sys lock acquire waits for a holder that goes away" {
         defer std.test.TempDir.close_quiet(move t)
         let path = std.path.join(t.path(), "cache.lock")
         let ready = std.path.join(t.path(), "ready")
-        let brief = HOLDER_SCRIPT.replace("time.sleep(60)", "time.sleep(0.4)")
-        let holder = check_holder(brief, path, ready)?
+        let holder = check_holder("0.4", path, ready)?
         let contended = !(check_free(path) ?? true)
         let timed_out = check_timeout(path, 20_000) ?? true
         let status = std.sys.IoChild.wait(move holder)?

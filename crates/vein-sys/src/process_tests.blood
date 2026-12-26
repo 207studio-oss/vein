@@ -1,7 +1,15 @@
 namespace vein_sys
 
 priv fn check_shell(script: str) -> CommandSpec {
-    let spec = CommandSpec.new("/bin/sh")
+    let spec = CommandSpec.new(if is_windows() { "sh.exe" } else { "/bin/sh" })
+    spec.arg("-c")
+    spec.arg(script)
+    spec
+}
+
+priv fn check_python_process(script: str) -> CommandSpec {
+    let spec = CommandSpec.new(if is_windows() { "python.exe" } else { "/usr/bin/python3" })
+    spec.arg("-I")
     spec.arg("-c")
     spec.arg(script)
     spec
@@ -24,7 +32,12 @@ priv fn check_alive(pid: u32) -> bool needs { std.sys.Process } {
     }
 }
 
-priv fn check_tool(path: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn check_tool(path: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, ProcessError } {
+    if is_windows() {
+        let cmd = find_program("cmd.exe")?
+        atomic_write("$path.exe", std.sys.Fs.read(cmd)?.view_of())?
+        return
+    }
     atomic_write(path, std.bytes.of_str("#!/bin/sh\nprintf mine").view_of())?
     set_file_executable(path, true)?
 }
@@ -42,6 +55,16 @@ priv fn check_refusal(spec: CommandSpec) -> str needs { std.sys.Process, std.sys
     }
 }
 
+priv fn check_tool_text(mut spec: CommandSpec) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError, std.Malformed } {
+    if is_windows() {
+        for arg in ["/d", "/c", "echo", "mine"] { spec.arg(arg) }
+    }
+    let out = check_run(spec)?
+    assert out.exit_code == 0
+    let text = check_text(out.stdout)?
+    if is_windows() { text.trim().clone() } else { text }
+}
+
 test "vein_sys run_command reports exit codes and keeps streams apart" {
     provide { std.sys.Host } {
         let out = check_run(check_shell("printf 'out\\000\\377'; printf err >&2; exit 7"))?
@@ -54,10 +77,20 @@ test "vein_sys run_command reports exit codes and keeps streams apart" {
 
 test "vein_sys run_command maps death by signal to 128 plus the signal" {
     provide { std.sys.Host } {
-        assert check_run(check_shell("kill -KILL $$$$"))?.exit_code == 137
-        let termed = check_run(check_shell("printf before >&2; kill -TERM $$$$"))?
-        assert termed.exit_code == 143
-        assert check_text(termed.stderr)? == "before"
+        if is_windows() {
+            for signal in [std.sys.SIGKILL, std.os.SIGTERM] {
+                let running = start_command(check_python_process("import time; time.sleep(30)"))?
+                let killed = try std.sys.Process.kill(RunningCommand.pid(running).to_u64(), signal)
+                let out = RunningCommand.finish(move running)?
+                assert killed.is_ok()
+                assert out.exit_code == 128 + signal
+            }
+        } else {
+            assert check_run(check_shell("kill -KILL $$$$"))?.exit_code == 137
+            let termed = check_run(check_shell("printf before >&2; kill -TERM $$$$"))?
+            assert termed.exit_code == 143
+            assert check_text(termed.stderr)? == "before"
+        }
     }
 }
 
@@ -70,10 +103,14 @@ test "vein_sys run_command honours cwd and environment changes" {
         in_dir.cwd = t.path().clone()
         assert check_text(check_run(in_dir)?.stdout.clone())? == "here"
 
-        let inherited = check_run(check_shell("printf %s \"$$HOME\""))?
+        let inherited = check_run(if is_windows() {
+            check_python_process("import os; print(os.environ.get('HOME',''),end='')")
+        } else { check_shell("printf %s \"$$HOME\"") })?
         assert check_text(inherited.stdout)? == (std.sys.Env.var("HOME") ?? "")
 
-        let changed = check_shell("printf '%s|%s|%s' \"$$VEIN_SYS_A\" \"$${HOME-unset}\" \"$${PATH:+path}\"")
+        let changed = if is_windows() {
+            check_python_process("import os; e=os.environ; print(e['VEIN_SYS_A'],e.get('HOME','unset'),'path' if e.get('PATH') else '',sep='|',end='')")
+        } else { check_shell("printf '%s|%s|%s' \"$$VEIN_SYS_A\" \"$${HOME-unset}\" \"$${PATH:+path}\"") }
         changed.env("VEIN_SYS_A", "old")
         changed.env("VEIN_SYS_A", "a=b c")
         changed.unset_env("HOME")
@@ -87,7 +124,7 @@ test "vein_sys run_command honours cwd and environment changes" {
 
 test "vein_sys run_command gives the child a null stdin" {
     provide { std.sys.Host } {
-        let silent = check_run(CommandSpec.new("/bin/cat"))?
+        let silent = check_run(CommandSpec.new(if is_windows() { "cat.exe" } else { "/bin/cat" }))?
         assert silent.exit_code == 0 && silent.stdout.len() == 0
     }
 }
@@ -105,17 +142,19 @@ test "vein_sys run_command captures more than a mebibyte on both streams" {
 
 test "vein_sys run_command measures the child peak resident size and duration" {
     provide { std.sys.Host } {
-        let big = CommandSpec.new("/usr/bin/python3")
-        big.arg("-I")
-        big.arg("-c")
-        big.arg("x = b'x' * 200000000")
+        let big = check_python_process("x = b'x' * 200000000")
         let small = check_run(check_shell("/bin/sleep 0.2"))?
         let large = check_run(big)?
         assert large.exit_code == 0
-        let small_peak = small.max_rss_bytes ?? 0
-        let large_peak = large.max_rss_bytes ?? 0
-        assert small_peak > 0 && small_peak < 100_000_000
-        assert large_peak >= 200_000_000
+        if is_windows() {
+            assert small.max_rss_bytes is .None
+            assert large.max_rss_bytes is .None
+        } else {
+            let small_peak = small.max_rss_bytes ?? 0
+            let large_peak = large.max_rss_bytes ?? 0
+            assert small_peak > 0 && small_peak < 100_000_000
+            assert large_peak >= 200_000_000
+        }
         assert small.duration_ms >= 200 && small.duration_ms < 60_000
     }
 }
@@ -135,7 +174,7 @@ test "vein_sys run_command reports missing programs and working directories as e
 test "vein_sys find_program resolves through PATH and the child PATH override is used" {
     provide { std.sys.Host } {
         let sh = find_program("sh")?
-        assert std.path.is_abs(sh) && sh.ends_with("/sh")
+        assert is_abs_path(sh) && leaf_segment(sh) == (if is_windows() { "sh.exe" } else { "sh" })
         assert is_executable_file(sh)?
 
         let t = std.test.TempDir.with_prefix("vein-sys-path")?
@@ -143,11 +182,11 @@ test "vein_sys find_program resolves through PATH and the child PATH override is
         check_tool(std.path.join(t.path(), "vein-sys-private-tool"))?
         let spec = CommandSpec.new("vein-sys-private-tool")
         spec.env("PATH", t.path())
-        assert check_text(check_run(spec)?.stdout.clone())? == "mine"
+        assert check_tool_text(mut spec)? == "mine"
 
         let relative = CommandSpec.new("./vein-sys-private-tool")
         relative.cwd = t.path().clone()
-        assert check_text(check_run(relative)?.stdout.clone())? == "mine"
+        assert check_tool_text(mut relative)? == "mine"
     }
 }
 
@@ -176,33 +215,58 @@ priv fn check_odd_env() -> std.sys.EnvMap fails { std.Malformed } {
     ])?
 }
 
+priv fn check_env_program() -> str needs { std.sys.Fs, std.sys.Env } fails { ProcessError } {
+    if is_windows() { find_program("python.exe")? } else { "/usr/bin/env" }
+}
+
+priv fn check_env_spec(program: str) -> CommandSpec {
+    let spec = CommandSpec.new(program)
+    if is_windows() {
+        spec.arg("-I")
+        spec.arg("-S")
+        spec.arg("-c")
+        spec.arg("import os,sys;sys.stdout.buffer.write(''.join(k+'='+v+chr(10) for k,v in sorted(os.environ.items())).encode('utf-8','surrogatepass'))")
+    }
+    spec
+}
+
+priv fn check_env_dump(spec: CommandSpec) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { ProcessError, std.Malformed } {
+    let out = check_run(spec)?
+    assert out.exit_code == 0
+    check_text(out.stdout)?
+}
+
 test "vein_sys children never inherit non-UTF-8 entries or profiler channels" {
     provide { std.sys.Host } {
+        let program = check_env_program()?
         let map = check_odd_env()?
         provide { std.sys.Env.Fixed(move map) } {
-            let plain = check_run(CommandSpec.new("/usr/bin/env"))?
-            assert check_text(plain.stdout)? == "PATH=/usr/bin:/bin\nVEIN_SYS_KEPT=kept\n"
+            let plain = check_env_spec(program)
+            assert check_env_dump(plain)? == "PATH=/usr/bin:/bin\nVEIN_SYS_KEPT=kept\n"
 
-            let changed = CommandSpec.new("/usr/bin/env")
+            let changed = check_env_spec(program)
             changed.env("VEIN_SYS_SET", "set")
-            assert check_text(check_run(changed)?.stdout)? == "PATH=/usr/bin:/bin\nVEIN_SYS_KEPT=kept\nVEIN_SYS_SET=set\n"
+            assert check_env_dump(changed)? == "PATH=/usr/bin:/bin\nVEIN_SYS_KEPT=kept\nVEIN_SYS_SET=set\n"
         }
     }
 }
 
 test "vein_sys overrides and removals apply to names whose inherited value is not UTF-8" {
     provide { std.sys.Host } {
+        let program = check_env_program()?
         let map = check_odd_env()?
         provide { std.sys.Env.Fixed(move map) } {
-            let replaced = CommandSpec.new("/usr/bin/env")
+            let replaced = check_env_spec(program)
             replaced.env("VEIN_SYS_RAW", "fixed")
             replaced.env("BLOOD_PROFILE_STATS_FD", "asked")
-            assert check_text(check_run(replaced)?.stdout)? == "PATH=/usr/bin:/bin\nVEIN_SYS_KEPT=kept\nVEIN_SYS_RAW=fixed\nBLOOD_PROFILE_STATS_FD=asked\n"
+            let kept = "PATH=/usr/bin:/bin\nVEIN_SYS_KEPT=kept\nVEIN_SYS_RAW=fixed\n"
+            let explicit = "BLOOD_PROFILE_STATS_FD=asked\n"
+            assert check_env_dump(replaced)? == (if is_windows() { "$explicit$kept" } else { "$kept$explicit" })
 
-            let removed = CommandSpec.new("/usr/bin/env")
+            let removed = check_env_spec(program)
             removed.unset_env("VEIN_SYS_RAW")
             removed.unset_env("VEIN_SYS_KEPT")
-            assert check_text(check_run(removed)?.stdout)? == "PATH=/usr/bin:/bin\n"
+            assert check_env_dump(removed)? == "PATH=/usr/bin:/bin\n"
         }
     }
 }
@@ -214,10 +278,12 @@ priv fn check_find(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { P
 test "vein_sys program lookup keeps the decodable directories of a non-UTF-8 PATH" {
     provide { std.sys.Host } {
         let path = check_env_word("/no/such/", .Some(255))
-        path.push_str(":/bin")
+        let sh = find_program("sh")?
+        let dir = parent_dir(sh) ?? ""
+        path.push_str(if is_windows() { ";$dir" } else { ":/bin" })
         let map = std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), [std.sys.EnvEntryBytes { key: check_env_word("PATH", .None), value: path }])?
         provide { std.sys.Env.Fixed(move map) } {
-            assert check_find("sh")? == "/bin/sh"
+            assert check_find("sh")? == (if is_windows() { sh } else { "/bin/sh" })
             let spec = CommandSpec.new("sh")
             spec.arg("-c")
             spec.arg("exit 5")
@@ -233,7 +299,8 @@ priv fn check_cwd_lookup() -> str needs { std.sys.Process, std.sys.Env, std.sys.
     let inherited = try {
         find_program(CHECK_CWD_TOOL)?
     } catch {
-        _ => "missing",
+        ProcessError.ProgramNotFound { .. } => "missing",
+        ProcessError.BadWorkingDirectory { .. } | ProcessError.BadEnvironment { .. } | ProcessError.Spawn { .. } | ProcessError.Io { .. } => "unexpected lookup failure",
     }
     let report = "<$inherited"
     for value in ["", ":", ".", "bin"] {
@@ -274,12 +341,19 @@ test "vein_sys program lookup never finds a program in the working directory" {
     }
 }
 
+priv fn check_raw_word(text: str) -> std.bytes.Bytes {
+    if !is_windows() { return check_env_word(text, .Some(255)) }
+    let word = check_env_word(text, .None)
+    word.push_bytes([237, 160, 128])
+    word
+}
+
 priv fn check_raw_env() -> std.sys.EnvMap fails { std.Malformed } {
-    let path = check_env_word("/no/such/", .Some(255))
+    let path = check_raw_word("/no/such/")
     path.push_str(":/bin")
     std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), [
         std.sys.EnvEntryBytes { key: check_env_word("PATH", .None), value: path },
-        std.sys.EnvEntryBytes { key: check_env_word("VEIN_SYS_RAW", .None), value: check_env_word("v", .Some(255)) },
+        std.sys.EnvEntryBytes { key: check_env_word("VEIN_SYS_RAW", .None), value: check_raw_word("v") },
         check_entry("BLOOD_PROFILE_STATS_FD", "9"),
         check_entry("BLOOD_PROFILE_ALLOC_SITES", "1"),
         check_entry("BLOOD_PROFILE_STATS_PPID", "2"),
@@ -288,8 +362,10 @@ priv fn check_raw_env() -> std.sys.EnvMap fails { std.Malformed } {
     ])?
 }
 
-priv fn check_child_bytes(move env: std.sys.EnvMap, out: str) -> Vec<u8> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
-    let command = std.sys.RawCommand { argv: [check_env_word("/usr/bin/env", .None)], cwd: "", env: .Some(move env) }
+priv fn check_child_bytes(spec: CommandSpec, move env: std.sys.EnvMap, out: str) -> Vec<u8> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let argv: Vec<std.bytes.Bytes> = [check_env_word(spec.program, .None)]
+    for arg in spec.args { argv.push(check_env_word(arg, .None)) }
+    let command = std.sys.RawCommand { argv, cwd: "", env: .Some(move env) }
     let options = std.sys.SpawnOptions {
         stdin: .Null,
         stdout: std.sys.Stream.File { path: out.clone() },
@@ -297,7 +373,7 @@ priv fn check_child_bytes(move env: std.sys.EnvMap, out: str) -> Vec<u8> needs {
         own_group: false,
         reset_sigpipe: true,
     }
-    let _ = std.sys.run_raw_inherit(command, options)?
+    assert std.sys.run_raw_inherit(command, options)? == std.sys.Exit.Code { code: 0u8 }
     std.sys.Fs.read(out)?
 }
 
@@ -305,22 +381,21 @@ test "vein_sys raw environment hands the child undecodable bytes with overrides 
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-sys-raw-env")?
         defer std.test.TempDir.close_quiet(move t)
+        let program = check_env_program()?
         let map = check_raw_env()?
         let built = provide { std.sys.Env.Fixed(move map) } {
-            let spec = CommandSpec.new("/usr/bin/env")
+            let spec = check_env_spec(program)
             spec.env("VEIN_SYS_REPLACED", "new")
             spec.env("VEIN_SYS_SET", "first")
             spec.env("VEIN_SYS_SET", "last")
             spec.unset_env("VEIN_SYS_DROPPED")
             raw_child_environment(spec)?
         }
-        let expected = std.bytes.Bytes.new()
-        expected.push_str("PATH=/no/such/")
-        expected.push_byte(255)
-        expected.push_str(":/bin\nVEIN_SYS_RAW=v")
-        expected.push_byte(255)
+        let expected = check_raw_word("PATH=/no/such/")
+        expected.push_str(":/bin\nVEIN_SYS_RAW=")
+        expected.push_bytes(check_raw_word("v").view_of())
         expected.push_str("\nVEIN_SYS_REPLACED=new\nVEIN_SYS_SET=last\n")
-        let seen = check_child_bytes(move built, std.path.join(t.path(), "env"))?
+        let seen = check_child_bytes(check_env_spec(program), move built, std.path.join(t.path(), "env"))?
         assert std.bytes.eq(seen.view_of(), expected.view_of())
     }
 }
@@ -348,9 +423,7 @@ test "vein_sys names the first undecodable inherited entry outside the profiler 
 const CHECK_WAIT_FOR: str = "wait_for() { n=0; while [ ! -e \"$$1\" ]; do n=$$((n+1)); [ $$n -gt 500 ] && exit 9; sleep 0.02; done; }; "
 
 priv fn check_in(dir: str, script: str) -> CommandSpec {
-    let spec = CommandSpec.new("/bin/sh")
-    spec.arg("-c")
-    spec.arg("$CHECK_WAIT_FOR$script")
+    let spec = check_shell("$CHECK_WAIT_FOR$script")
     spec.cwd = dir.clone()
     spec
 }
@@ -367,7 +440,7 @@ priv fn check_leftovers(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.Io
     std.sys.Fs.list(dir)?.len()
 }
 
-priv fn check_scratch_env(dir: str) -> std.sys.EnvMap fails { std.sys.IoError, std.Malformed } {
+priv fn check_scratch_env(dir: str) -> std.sys.EnvMap fails { std.Malformed } {
     let key = std.bytes.Bytes.new()
     key.push_str("TMPDIR")
     let value = std.bytes.Bytes.new()
@@ -423,10 +496,17 @@ test "vein_sys finish reports output, exit status, signal, peak memory and run t
         assert out.exit_code == 3
         assert check_text(out.stdout)? == "out"
         assert check_text(out.stderr)? == "err"
-        assert (out.max_rss_bytes ?? 0) > 0
+        assert ((out.max_rss_bytes ?? 0) > 0) == !is_windows()
         assert out.duration_ms >= 200
-        let killed = check_start(check_shell("kill -TERM $$$$"))?
-        assert check_finish(move killed)?.exit_code == 143
+        if is_windows() {
+            let child = check_start(check_python_process("import time; time.sleep(30)"))?
+            let killed = try std.sys.Process.kill(RunningCommand.pid(child).to_u64(), std.os.SIGTERM)
+            assert check_finish(move child)?.exit_code == 143
+            assert killed.is_ok()
+        } else {
+            let killed = check_start(check_shell("kill -TERM $$$$"))?
+            assert check_finish(move killed)?.exit_code == 143
+        }
     }
 }
 
@@ -439,19 +519,33 @@ test "vein_sys a failed spawn or output read leaves no scratch directory and no 
         let broken = std.path.join(t.path(), "broken")
         atomic_write(broken, std.bytes.of_str("#!/no/such/interpreter\n").view_of())?
         set_file_executable(broken, true)?
+        let shell = find_program("sh")?
         let map = check_scratch_env(scratch)?
         provide { std.sys.Env.Fixed(move map) } {
             assert check_refusal(CommandSpec.new(broken)) == "spawn"
             assert check_leftovers(scratch)? == 0
 
             let bad_env = check_shell("true")
+            bad_env.program = shell.clone()
             bad_env.env("A=B", "x")
             assert check_refusal(bad_env) == "env"
             assert check_leftovers(scratch)? == 0
 
-            let vanishing = check_in(scratch, "rm .vein-run*/stdout")
-            assert check_refusal(vanishing) == "io"
-            assert check_leftovers(scratch)? == 0
+            if is_windows() {
+                let spec = check_shell("exit 0")
+                spec.program = shell.clone()
+                let running = start_command(spec)?
+                let stdout = stdout_path(running.scratch)
+                let removed = try std.sys.Fs.remove(stdout)
+                let refusal = check_wait_refusal(move running)
+                assert removed.is_ok()
+                assert refusal != "finished" && refusal != "other"
+                assert check_leftovers(scratch)? == 0
+            } else {
+                let vanishing = check_in(scratch, "rm .vein-run*/stdout")
+                assert check_refusal(vanishing) == "io"
+                assert check_leftovers(scratch)? == 0
+            }
         }
     }
 }
@@ -482,16 +576,26 @@ test "vein_sys finish kills a child it cannot wait for" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-sys-wait")?
         defer std.test.TempDir.close_quiet(move t)
-        let map = check_scratch_env(t.path())?
-        provide { std.sys.Env.Fixed(move map) } {
-            let spec = CommandSpec.new("/bin/sleep")
-            spec.arg("20")
-            let running = check_start(spec)?
-            let pid = RunningCommand.pid(running)
-            let refused = provide { CheckNoWait } { check_wait_refusal(move running) }
-            assert check_reaped_exit(pid)? == std.sys.Exit.Signal { number: std.sys.SIGKILL.to_u8() }
-            assert refused == "wait4 failed with errno ${std.os.EPERM}"
-            assert check_leftovers(t.path())? == 0
+        if is_windows() {
+            let child = check_start(check_python_process("import time; time.sleep(30)"))?
+            let pid = RunningCommand.pid(child)
+            let killed = try std.sys.Process.kill(pid.to_u64(), std.sys.SIGKILL)
+            let done = provide { CheckNoWait } { check_finish(move child)? }
+            assert killed.is_ok()
+            assert done.exit_code == 137
+            assert !check_alive(pid)
+        } else {
+            let map = check_scratch_env(t.path())?
+            provide { std.sys.Env.Fixed(move map) } {
+                let spec = CommandSpec.new("/bin/sleep")
+                spec.arg("20")
+                let running = check_start(spec)?
+                let pid = RunningCommand.pid(running)
+                let refused = provide { CheckNoWait } { check_wait_refusal(move running) }
+                assert check_reaped_exit(pid)? == std.sys.Exit.Signal { number: std.sys.SIGKILL.to_u8() }
+                assert refused == "wait4 failed with errno ${std.os.EPERM}"
+                assert check_leftovers(t.path())? == 0
+            }
         }
     }
 }
@@ -510,13 +614,12 @@ priv fn check_signal(target: SignalTarget, signal: i32) -> Option<SignalError> n
 
 priv fn check_recorded_pid(record: str) -> u32 needs { std.sys.Fs, std.sys.Clock } {
     for _ in 0..1000 {
-        let text = try {
-            std.sys.Fs.read_text(record)?
+        let recorded = try {
+            parse_u64(std.sys.Fs.read_text(record)?.trim())
         } catch {
-            std.sys.IoError { .. } => "",
-            std.Malformed { .. } => "",
+            std.sys.IoError { .. } | std.Malformed { .. } => Option<u64>.None,
         }
-        if parse_u64(text.trim()) is .Some(pid) {
+        if recorded is .Some(pid) {
             return pid.to_u32()
         }
         std.sys.Clock.sleep(std.time.millis(10))
@@ -536,41 +639,54 @@ priv fn check_gone(pid: u32) -> bool needs { std.sys.Process, std.sys.Clock } {
 
 test "vein_sys send_signal to a group kills the child and its grandchild" {
     provide { std.sys.Host, std.sys.ProcSys } {
-        let t = std.test.TempDir.with_prefix("vein-sys-group")?
-        defer std.test.TempDir.close_quiet(move t)
-        let record = std.path.join(t.path(), "grandchild")
-        let cmd = std.sys.command("/bin/sh")
-        std.sys.arg(mut cmd, "-c")
-        std.sys.arg(mut cmd, "/bin/sleep 60 & echo $$! > \"$$1.tmp\"; mv \"$$1.tmp\" \"$$1\"; wait")
-        std.sys.arg(mut cmd, "sh")
-        std.sys.arg(mut cmd, record)
-        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
-        let leader = std.sys.IoChild.pid(child)
-        let grandchild = check_recorded_pid(record)
-        let alive = grandchild > 1 && check_alive(grandchild)
-        let sent = check_signal(.Group(leader), std.sys.SIGKILL)
-        if sent is .Some(_) {
-            std.sys.IoChild.abort(move child)
-            assert false
+        if is_windows() {
+            let pid = std.sys.Process.pid()
+            assert check_signal(.Group(pid), std.sys.SIGKILL) == Option.Some(SignalError.Unsupported)
+            assert check_alive(pid)
         } else {
-            let status = std.sys.IoChild.wait(move child)?
-            assert alive
-            assert status == std.sys.Exit.Signal { number: std.sys.SIGKILL.to_u8() }
-            assert check_gone(grandchild)
+            let t = std.test.TempDir.with_prefix("vein-sys-group")?
+            defer std.test.TempDir.close_quiet(move t)
+            let record = std.path.join(t.path(), "grandchild")
+            let cmd = std.sys.command("/bin/sh")
+            std.sys.arg(mut cmd, "-c")
+            std.sys.arg(mut cmd, "/bin/sleep 60 & echo $$! > \"$$1.tmp\"; mv \"$$1.tmp\" \"$$1\"; wait")
+            std.sys.arg(mut cmd, "sh")
+            std.sys.arg(mut cmd, record)
+            let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+            let leader = std.sys.IoChild.pid(child)
+            let grandchild = check_recorded_pid(record)
+            let alive = grandchild > 1 && check_alive(grandchild)
+            let sent = check_signal(.Group(leader), std.sys.SIGKILL)
+            if sent is .Some(_) {
+                std.sys.IoChild.abort(move child)
+                assert false
+            } else {
+                let status = std.sys.IoChild.wait(move child)?
+                assert alive
+                assert status == std.sys.Exit.Signal { number: std.sys.SIGKILL.to_u8() }
+                assert check_gone(grandchild)
+            }
         }
     }
 }
 
 test "vein_sys send_signal rejects reserved targets and reports a missing process" {
     provide { std.sys.Host, std.sys.ProcSys } {
-        for id in [0u32, 1u32, std.u32.MAX] {
-            assert check_signal(.Process(id), 0) == Option.Some(SignalError.ReservedTarget)
-            assert check_signal(.Group(id), 0) == Option.Some(SignalError.ReservedTarget)
+        if is_windows() {
+            for id in [0u32, 1u32, std.sys.Process.pid(), std.u32.MAX] {
+                assert check_signal(.Process(id), 0) == Option.Some(SignalError.Unsupported)
+                assert check_signal(.Group(id), 0) == Option.Some(SignalError.Unsupported)
+            }
+        } else {
+            for id in [0u32, 1u32, std.u32.MAX] {
+                assert check_signal(.Process(id), 0) == Option.Some(SignalError.ReservedTarget)
+                assert check_signal(.Group(id), 0) == Option.Some(SignalError.ReservedTarget)
+            }
+            assert check_signal(.Process(std.sys.Process.pid()), 0) is .None
+            let finished = check_run(check_shell("printf %s $$$$"))?
+            let pid = parse_u64(check_text(finished.stdout)?) ?? 0
+            assert pid > 1
+            assert check_signal(.Process(pid.to_u32()), 0) == Option.Some(SignalError.NoSuchProcess)
         }
-        assert check_signal(.Process(std.sys.Process.pid()), 0) is .None
-        let finished = check_run(check_shell("printf %s $$$$"))?
-        let pid = parse_u64(check_text(finished.stdout)?) ?? 0
-        assert pid > 1
-        assert check_signal(.Process(pid.to_u32()), 0) == Option.Some(SignalError.NoSuchProcess)
     }
 }

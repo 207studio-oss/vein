@@ -110,7 +110,7 @@ priv fn parse_remote(url: str, token: str, write: bool, allow_insecure_token: bo
     let trimmed: str = if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() }
     if trimmed.starts_with("file://") {
         let path: str = trimmed[7..trimmed.len()].clone()
-        if !path.starts_with("/") { fail RemoteError.BadUrl { detail: "file:// needs an absolute path" } }
+        if !vein_sys.is_abs_path(path) { fail RemoteError.BadUrl { detail: "file:// needs an absolute path" } }
         return RemoteConfig { backend: .Directory(path), token: "", write }
     }
     let plain = trimmed.starts_with("http://")

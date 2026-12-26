@@ -3,9 +3,9 @@ namespace vein_runtime
 const COPYING_COMPILER: str = "#!/bin/sh\nout=tiny\nprev=\nfor a in \"$$@\"; do\n  if [ \"$$prev\" = \"-o\" ]; then out=\"$$a\"; fi\n  prev=\"$$a\"\ndone\ncat src/main.blood > \"$$out\"\necho \"ok: built tiny.main -> $$out\"\n"
 const MARKING_COMPILER: str = "#!/bin/sh\ntools=$$(dirname \"$$0\")\n: > \"$$tools/ran\"\nout=tiny\nprev=\nfor a in \"$$@\"; do\n  if [ \"$$prev\" = \"-o\" ]; then out=\"$$a\"; fi\n  prev=\"$$a\"\ndone\ncase \"$$1\" in\n  build) echo built > \"$$out\"; echo \"ok: built tiny.main -> $$out\" ;;\n  *) echo ok ;;\nesac\n"
 
-priv fn check_tool(tools: str, name: str, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let compiler = std.path.join(tools, name)
-    check_program_text(compiler, text)?
+priv fn check_tool(tools: str, name: str, text: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let compiler = check_exe(tools, name)
+    vein_fixture.write_tool(compiler, text)?
     std.sys.Fs.make_dir_all(std.path.join(tools, "developer"))?
     compiler
 }
@@ -47,7 +47,7 @@ priv fn check_edit_during_pull(root: str) needs { std.os.Libc, std.sys.Host } fa
     check_fixture(ws)?
     let compiler = check_tool(std.path.join(root, "tools"), "blood", COPYING_COMPILER)?
     let main = std.path.join(ws, "src/main.blood")
-    let out = std.path.join(ws, "tiny")
+    let out = check_exe(ws, "tiny")
     let first = FIXTURE_MAIN.clone()
     let second: str = FIXTURE_MAIN.replace("{ 0 }", "{ 2 }")
     let third: str = FIXTURE_MAIN.replace("{ 0 }", "{ 3 }")
@@ -119,7 +119,7 @@ priv fn check_complete_replays(root: str, variant: str) needs { std.os.Libc, std
     let ws = std.path.join(root, "ws")
     check_fixture(ws)?
     let makefile = std.path.join(ws, "Makefile")
-    let out = std.path.join(ws, "tiny")
+    let out = check_exe(ws, "tiny")
     check_write(makefile, "all:\n")?
     let compiler = check_tool(std.path.join(root, "tools"), "blood", COPYING_COMPILER)?
     let patch = check_quiet_patch(compiler)?
@@ -220,7 +220,7 @@ priv fn check_peak(command: str, set: Vec<(str, str)>, recorded: bool, ordinary:
         }
     }
     let found = check_recorded_peaks(store)
-    check_that(found == if recorded { 1 } else { 0 }, "$command ordinary=$ordinary recorded $found peaks")?
+    check_that(found == if recorded && !vein_sys.is_windows() { 1 } else { 0 }, "$command ordinary=$ordinary recorded $found peaks")?
 }
 
 test "vein_runtime peak memory is recorded unless a daemon may have compiled" {
@@ -250,8 +250,8 @@ test "vein_runtime only worktrees of one project hydrate each other" {
         defer std.test.TempDir.close_quiet(move t)
         let root = std.sys.Fs.resolve(t.path())?
         let store = check_store(std.path.join(root, "home"))?
-        let compiler = std.path.join(root, "fake-blood")
-        check_program_text(compiler, FAKE_COMPILER)?
+        let compiler = check_exe(root, "fake-blood")
+        vein_fixture.write_tool(compiler, FAKE_COMPILER)?
 
         let base = std.path.join(root, "base")
         check_project(base, "base")?

@@ -140,12 +140,8 @@ test "vein_cli store commands fail when the store cannot be opened" {
     }
 }
 
-priv fn check_compiler(dir: str, status: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let script = std.path.join(dir, "script")
-    std.sys.write_text(script, "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo 'blood 9.9.9'; exit 0; fi\necho run >> '$dir/runs'\nexit $status\n")?
-    let program = std.path.join(dir, "blood")
-    check_install(script, program)?
-    program
+priv fn check_compiler(dir: str, status: u64) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    check_script(dir, "blood", "if [ \"$$1\" = --version ]; then echo 'blood 9.9.9'; exit 0; fi\necho run >> '$dir/runs'\nexit $status\n")?
 }
 
 priv fn check_runs(dir: str) -> u64 needs { std.sys.Fs } {
@@ -301,10 +297,7 @@ test "vein_cli daemon output that cannot be written fails the command" {
         let t = std.test.TempDir.with_prefix("vein-cli-daemon-out")?
         defer std.test.TempDir.close_quiet(move t)
         let dir = std.sys.Fs.resolve(t.path())?
-        let script = std.path.join(dir, "script")
-        std.sys.write_text(script, "#!/bin/sh\necho running\n")?
-        let compiler = std.path.join(dir, "blood")
-        check_install(script, compiler)?
+        let compiler = check_script(dir, "blood", "echo running\n")?
         let patch = std.sys.EnvPatch.new()
             .set("VEIN_BLOOD_BIN", compiler)?
             .set("VEIN_HOME", std.path.join(dir, "home"))?

@@ -40,7 +40,8 @@ priv fn arch_of(cpu: Option<std.os.CpuArch>) -> Arch {
 }
 
 pub fn host_profile() -> HostProfile needs { std.os.Libc, std.sys.Env } {
-    HostProfile { os: std.os.target(), arch: arch_of(std.os.host_arch()), cpu_count: std.os.cpu_count() }
+    let cpu = if std.os.target() is .Windows { std.os.host_arch_raw() } else { std.os.host_arch() }
+    HostProfile { os: std.os.target(), arch: arch_of(cpu), cpu_count: std.os.cpu_count() }
 }
 
 pub fn is_windows() -> bool {

@@ -3,8 +3,8 @@ namespace vein_runtime
 const HOLDER_SCRIPT: str = "import fcntl,sys,time\nf=open(sys.argv[1],'a+')\nfcntl.flock(f,fcntl.LOCK_EX)\nopen(sys.argv[2],'w').close()\ntime.sleep(float(sys.argv[3]))\nif len(sys.argv)>4: open(sys.argv[4],'w').write('published')"
 
 priv fn check_holder(lock: str, ready: str, seconds: str, result: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let cmd = std.sys.command("/usr/bin/python3")
-    for a in ["-I", "-c", HOLDER_SCRIPT] {
+    let cmd = std.sys.command(if vein_sys.is_windows() { "python.exe" } else { "/usr/bin/python3" })
+    for a in ["-I", "-c", check_lock_code(HOLDER_SCRIPT)] {
         std.sys.arg(mut cmd, a)
     }
     std.sys.arg(mut cmd, lock)
@@ -203,4 +203,15 @@ test "vein_runtime a held lease with an unreadable record blocks admission until
         let after = check_admit(table, "after", 100, 5000)
         std.test.assert_msg(after == "admitted", after)
     }
+}
+
+priv fn check_lock_code(code: str) -> str {
+    if !vein_sys.is_windows() { return code.clone() }
+    let offset = (std.sys.WIN_LOCK_OFFSET_HI.to_u64() << 32u64) | std.sys.WIN_LOCK_OFFSET_LO.to_u64()
+    code.replace("import fcntl,", "import msvcrt,")
+        .replace("'a+'", "'a+b'")
+        .replace("fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)", "f.seek($offset); msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)")
+        .replace("fcntl.flock(f,fcntl.LOCK_EX)", "f.seek($offset); msvcrt.locking(f.fileno(),msvcrt.LK_LOCK,1)")
+        .replace("fcntl.flock(f,fcntl.LOCK_UN)", "f.seek($offset); msvcrt.locking(f.fileno(),msvcrt.LK_UNLCK,1)")
+        .replace("except BlockingIOError:", "except PermissionError:")
 }

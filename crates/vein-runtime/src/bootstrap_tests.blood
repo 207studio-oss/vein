@@ -2,17 +2,16 @@ namespace vein_runtime
 
 const PROBE_COMPILER: str = "#!/bin/sh\ntools=$(cd \"$(dirname \"$0\")\" && pwd)\necho \"$$*\" >> \"$$tools/calls\"\necho $$$$ > \"$$tools/pid\"\nif [ -e \"$$tools/summary\" ]; then\n  dir=$(cat \"$$tools/summary\")\n  if [ -n \"$(ls \"$$dir\" 2>/dev/null)\" ]; then echo late > \"$$tools/overlap\"; else\n    echo never > \"$$tools/overlap\"\n    i=0\n    while [ $$i -lt 2000 ]; do\n      if [ -n \"$(ls \"$$dir\" 2>/dev/null)\" ]; then echo during > \"$$tools/overlap\"; break; fi\n      sleep 0.01; i=$((i+1))\n    done\n  fi\nfi\nif [ -e \"$$tools/swap\" ]; then echo 'clang two' > \"$$tools/developer/usr/bin/clang\"; fi\nif [ -e \"$$tools/mutate\" ]; then rm \"$$tools/mutate\"; echo '// touched by the run' >> src/main.blood; fi\n: > \"$$tools/started\"\nwhile [ -e \"$$tools/hold\" ]; do sleep 0.01; done\n: > \"$$tools/finished\"\nif grep -q BROKEN src/main.blood; then echo 'error: broken' >&2; exit 7; fi\nout=tiny\nprev=\nfor a in \"$$@\"; do\n  if [ \"$$prev\" = \"-o\" ]; then out=\"$$a\"; fi\n  prev=\"$$a\"\ndone\nif [ \"$$1\" = build ]; then echo built > \"$$out\"; echo \"ok: built tiny.main -> $$out\"; else echo 'ok: check'; fi\n"
 
-priv fn check_probe_compiler(tools: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let compiler = std.path.join(tools, "fake-blood")
-    check_write(compiler, PROBE_COMPILER)?
-    vein_sys.set_file_executable(compiler, true)?
+priv fn check_probe_compiler(tools: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let compiler = check_exe(tools, "fake-blood")
+    vein_fixture.write_tool(compiler, PROBE_COMPILER)?
     check_write(std.path.join(tools, "blood-dev"), "tool one")?
     std.sys.Fs.make_dir_all(std.path.join(tools, "developer"))?
     compiler
 }
 
 priv fn check_heavy_tool(tools: str, size: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { vein_sys.ProcessError, CheckFailed } {
-    let spec = vein_sys.CommandSpec.new("/usr/bin/truncate")
+    let spec = vein_sys.CommandSpec.new(if vein_sys.is_windows() { "truncate.exe" } else { "/usr/bin/truncate" })
     for a in ["-s", size.clone(), "blood-dev"] {
         spec.arg(a)
     }
@@ -155,21 +154,19 @@ test "vein_runtime bootstrap reports the compiler time when hashing outlasts it"
         let tools = std.path.join(t.path(), "tools")
         check_fixture(ws)?
         let compiler = check_probe_compiler(tools)?
-        check_heavy_tool(tools, "64m")?
+        check_heavy_tool(tools, "128m")?
         let store = CasStore.open(std.path.join(t.path(), "home"))?
         check_settle()
         let cold = check_outcome(store, ws, compiler, "build")?
         let spent = cold.timings
-        check_that(spent.compile_ms < spent.toolchain_ms, "compile=${spent.compile_ms} toolchain=${spent.toolchain_ms} overlap=${spent.overlap_ms}")?
+        if vein_sys.is_windows() {
+            check_that(spent.overlap_ms > 0 && spent.compile_ms >= spent.overlap_ms, "Windows waits for the owned process handle")?
+        } else {
+            check_that(spent.compile_ms < spent.toolchain_ms, "compile=${spent.compile_ms} toolchain=${spent.toolchain_ms} overlap=${spent.overlap_ms}")?
+        }
         check_that(spent.overlap_ms <= spent.compile_ms + 1, "only the shared time is overlap")?
         check_that(spent.compile_ms + spent.toolchain_ms <= spent.total_ms, "phases fit in the total")?
     }
-}
-
-priv fn check_seal(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(path, .Read)?
-    defer std.sys.close_quiet(move fd)
-    std.sys.set_file_mode(fd, 0)?
 }
 
 test "vein_runtime bootstrap reaps the compiler and keeps its exit code when hashing fails" {
@@ -181,9 +178,9 @@ test "vein_runtime bootstrap reaps the compiler and keeps its exit code when has
         check_fixture(ws)?
         check_write(std.path.join(ws, "src/main.blood"), "BROKEN")?
         let compiler = check_probe_compiler(tools)?
-        check_seal(std.path.join(tools, "blood-dev"))?
+        let denied = std.path.join(std.sys.Fs.resolve(tools)?, "blood-dev")
         let store = CasStore.open(std.path.join(t.path(), "home"))?
-        let outcome = check_outcome(store, ws, compiler, "build")?
+        let outcome = provide { DeniedStoreFileFs(denied) } { check_outcome(store, ws, compiler, "build")? }
         check_that(outcome.disposition == .Miss && outcome.exit_code == 7, "exit code is the compiler's")?
         check_that(check_text(outcome.stderr.clone()) == "error: broken\n", "output is the compiler's")?
         check_that(outcome.note.starts_with("not stored: cannot hash the toolchain"), outcome.note)?
@@ -245,13 +242,33 @@ priv fn check_report_of(store: CasStore, ws: str, compiler: str, mode: str) -> s
     }
 }
 
-priv fn check_end_process(pid: i32) needs { std.sys.ProcSys } {
-    let status = std.sys.SpawnStatus { value: 0 }
-    let _ = std.sys.ProcSys.kill(pid, 9)
-    let _: Result<i32, std.os.Errno> = try std.sys.ProcSys.wait(pid, mut status, 0)
+priv fn check_peer(root: str, action: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let spec = vein_sys.CommandSpec.new(std.sys.Process.self_path()?)
+    spec.env("VEIN_TEST_PEER", root)
+    spec.env("VEIN_TEST_ACTION", action)
+    let cmd = std.sys.command(spec.program)
+    cmd.args = std.os.args()
+    cmd.env = .Some(try {
+        vein_sys.child_environment(spec)?
+    } catch {
+        _ => fail std.sys.io(.Invalid, spec.program),
+    })
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    })?
 }
 
 priv fn check_two_processes(mode: str, summary: str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, std.os.Errno, CheckFailed, DriverError } {
+    if std.sys.Env.var("VEIN_TEST_PEER") is .Some(root) {
+        let store = CasStore.open(std.path.join(root, "home"))?
+        let report = check_report_of(store, std.path.join(root, "ws"), check_exe(root, "tools/fake-blood"), mode)
+        check_write(std.path.join(root, "first"), report)?
+        return
+    }
     let t = std.test.TempDir.with_prefix("vein-race")?
     defer std.test.TempDir.close_quiet(move t)
     let ws = std.path.join(t.path(), "ws")
@@ -266,22 +283,16 @@ priv fn check_two_processes(mode: str, summary: str) needs { std.os.Libc, std.sy
     let hold = std.path.join(tools, "hold")
     check_write(hold, "")?
     let said = std.path.join(t.path(), "first")
-    provide { std.sys.ProcSys, std.test.TrapChild } {
-        let pid = std.r#test.TrapChild.fork()?
-        if pid == 0 {
-            let _: Result<(), std.sys.IoError> = try check_write(said, check_report_of(store, ws, compiler, mode))
-            std.sys.ProcSys._exit(0)
-        }
-        defer check_end_process(pid)
-        check_that(check_appears(std.path.join(tools, "started"), 3000), "first compiler started")?
-        let release: Vec<str> = [hold.clone()]
-        let releaser = check_actor(RELEASE_SCRIPT, release.view_of())?
-        defer check_reap(move releaser)
-        let second = check_outcome(store, ws, compiler, "check")?
-        check_that(second.disposition == .Coalesced, "second is ${second.disposition.name()} ${second.note}")?
-        check_that(check_text(second.stdout.clone()) == "ok: check\n", "second replays the first")?
-        check_that(check_appears(said, 3000), "first process finished")?
-    }
+    let peer = check_peer(t.path(), mode)?
+    defer check_reap(move peer)
+    check_that(check_appears(std.path.join(tools, "started"), 3000), "first compiler started")?
+    let release: Vec<str> = [hold.clone()]
+    let releaser = check_actor(RELEASE_SCRIPT, release.view_of())?
+    defer check_reap(move releaser)
+    let second = check_outcome(store, ws, compiler, "check")?
+    check_that(second.disposition == .Coalesced, "second is ${second.disposition.name()} ${second.note}")?
+    check_that(check_text(second.stdout.clone()) == "ok: check\n", "second replays the first")?
+    check_that(check_appears(said, 3000), "first process finished")?
     check_that(check_read(said)? == "miss exit=0 note=", check_read(said)?)?
     check_that(check_calls(tools) == 1 && check_generations(store)? == 1, "compiler ran ${check_calls(tools)} times")?
 }

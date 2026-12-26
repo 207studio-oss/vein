@@ -1,0 +1,4 @@
+Package {
+    name: "vein_fixture"
+    entry: "vein_fixture.main"
+}

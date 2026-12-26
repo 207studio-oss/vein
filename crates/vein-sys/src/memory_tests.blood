@@ -89,7 +89,8 @@ test "vein_sys memory falls back to a flagged conservative snapshot" {
 test "vein_sys memory_snapshot measures the live host" {
     provide { std.sys.Host } {
         let got = memory_snapshot()
-        assert !got.estimated
+        assert got.estimated == is_windows()
+        if got.estimated { assert got.pressure == MemoryPressure.Warn }
         assert got.available_bytes > 0
         assert got.available_bytes <= got.total_bytes
         assert got.total_bytes >= 1_073_741_824
@@ -101,7 +102,7 @@ const CHECK_LOCALE_PROBE: str = "VEIN_SYS_LOCALE_PROBE"
 test "vein_sys memory_snapshot is measured under a comma-decimal locale" {
     provide { std.sys.Host } {
         if std.sys.Env.var(CHECK_LOCALE_PROBE) is .Some(_) {
-            assert !memory_snapshot().estimated
+            assert memory_snapshot().estimated == is_windows()
         } else {
             let spec = CommandSpec.new(std.sys.Process.self_path()?)
             spec.args = std.os.args()

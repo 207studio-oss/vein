@@ -37,7 +37,7 @@ pub fn own_executable() -> str needs { std.sys.Process, std.sys.Fs } fails { Sup
     }
 }
 
-pub fn spawn_child(spec: vein_sys.CommandSpec, output: std.sys.Stream, errors: std.sys.Stream, own_group: bool) -> u32 needs { std.sys.Process, std.sys.Env } fails { SuperviseError } {
+pub fn spawn_child(spec: vein_sys.CommandSpec, output: std.sys.Stream, errors: std.sys.Stream, own_group: bool) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { SuperviseError } {
     let cmd = std.sys.command(spec.program)
     cmd.args = spec.args.clone()
     cmd.cwd = spec.cwd.clone()
@@ -54,7 +54,14 @@ pub fn spawn_child(spec: vein_sys.CommandSpec, output: std.sys.Stream, errors: s
         reset_sigpipe: true,
     }
     try {
-        let child = std.sys.spawn_io(cmd, options)?
+        std.sys.spawn_io(cmd, options)?
+    } catch {
+        std.sys.IoError { kind, path } => fail failed("cannot start $path: ${std.sys.IoKind.message(kind)}"),
+    }
+}
+
+priv fn detach_child(move child: std.sys.IoChild) -> u32 needs { std.sys.Process } fails { SuperviseError } {
+    try {
         let pid = child.pid()
         match std.sys.IoChild.detach(move child) {
             .Ok(_) => pid,
@@ -70,15 +77,18 @@ pub fn spawn_child(spec: vein_sys.CommandSpec, output: std.sys.Stream, errors: s
 }
 
 priv fn deliver(target: vein_sys.SignalTarget, number: i32) needs { std.os.Libc } fails { vein_sys.SignalError } {
-    try {
-        provide { std.sys.ProcSys } { vein_sys.send_signal(target, number)? }
-    } catch {
-        vein_sys.SignalError.NoSuchProcess => {}
-        e => fail e,
-    }
+    provide { std.sys.ProcSys } { vein_sys.send_signal(target, number)? }
 }
 
-pub fn exited(pid: u32) -> bool needs { std.os.Libc } {
+pub fn exited(pid: u32) -> bool needs { std.os.Libc, std.sys.Process } {
+    if std.os.target() is .Windows {
+        return try {
+            std.sys.Process.kill(pid.to_u64(), 0)?
+            false
+        } catch {
+            std.os.Errno { code } => code == std.os.ESRCH,
+        }
+    }
     provide { std.sys.ProcSys } {
         try {
             std.sys.peek_child_exit(pid.to_i32())?.is_some()
@@ -111,17 +121,22 @@ priv fn stop(pid: u32, target: vein_sys.SignalTarget) -> u8 needs { std.os.Libc,
     try {
         deliver(target, std.sys.SIGKILL)?
     } catch {
-        e => if !exited(pid) { fail failed("cannot kill process $pid: $e") }
+        e => if !(e is .NoSuchProcess) && !exited(pid) { fail failed("cannot kill process $pid: $e") }
     }
     reap(pid)
 }
 
-pub fn stop_child(pid: u32) needs { std.os.Libc, std.sys.Process, std.sys.Clock } fails { SuperviseError } {
+pub fn stop_child(move child: std.sys.IoChild) needs { std.os.Libc, std.sys.Process, std.sys.Clock } fails { SuperviseError } {
+    if std.os.target() is .Windows {
+        std.sys.IoChild.abort(move child)
+        return
+    }
+    let pid = detach_child(move child)?
     let _ = stop(pid, .Process(pid))?
 }
 
 priv fn private_scratch() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let temp: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let temp = vein_sys.temp_dir()
     let scratch = vein_sys.unique_staging_path(temp, "vein-supervised")
     std.sys.Fs.make_dir_all(scratch)?
     scratch
@@ -138,7 +153,22 @@ pub fn supervise(mut spec: vein_sys.CommandSpec, command: SupervisedCommand, sto
     }
     defer remove_scratch(scratch)
     if scratch is .Some(dir) { spec.env("TMPDIR", dir) }
-    let pid = spawn_child(spec, .Inherit, .Inherit, true)?
+    let child = spawn_child(spec, .Inherit, .Inherit, true)?
+    if std.os.target() is .Windows {
+        defer std.sys.IoChild.abort(move child)
+        loop {
+            if child.try_wait()? is .Some(status) {
+                return .Exited { code: match status {
+                    .Code { code } => code,
+                    .Signal { number } => 128 + number,
+                    .Unknown => 1,
+                } }
+            }
+            if stop_requested() is .Some(signal) { return .Stopped { signal } }
+            std.sys.Clock.sleep(std.time.millis(SUPERVISE_POLL_MS))
+        }
+    }
+    let pid = detach_child(move child)?
     while !exited(pid) {
         if stop_requested() is .Some(signal) {
             let _ = stop(pid, .Group(pid))?

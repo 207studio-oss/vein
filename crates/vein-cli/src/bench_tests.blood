@@ -81,20 +81,13 @@ test "vein_cli bench warns only when the load is above the cpu count" {
     assert !load_exceeds("unavailable", 1)
 }
 
-priv fn check_script(dir: str, name: str, body: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let script = std.path.join(dir, "$name.source")
-    std.sys.write_text(script, "#!/bin/sh\n$body")?
-    let program = std.path.join(dir, name)
-    check_install(script, program)?
-    program
-}
-
-priv fn check_bench(dir: str, refusals: u64) -> Bench needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn check_bench(dir: str, refusals: u64) -> Bench needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     for project in ["primary", "second", "plain"] {
         std.sys.Fs.make_dir_all(std.path.join(dir, project))?
     }
-    let compiler = check_script(dir, "compiler", "echo plain >> '$dir/order'\necho same > app\n")?
-    let vein = check_script(dir, "fake-vein", "if [ \"$$1\" = toolchain ]; then\n  echo prime >> '$dir/order'\n  [ \"$$(grep -c prime '$dir/order')\" -gt $refusals ] && exit 0\n  echo 'not saved: too recent'\n  exit 1\nfi\necho vein >> '$dir/order'\necho same > app\nif [ \"$${PWD##*/}\" = second ]; then found=remote-hit; else found=miss; fi\necho \"vein: $$found total=1ms overlap=0ms exit=0\" >&2\n")?
+    let output = vein_sys.exe_candidates("app")[0]
+    let compiler = check_script(dir, "compiler", "echo plain >> '$dir/order'\necho same > $output\n")?
+    let vein = check_script(dir, "fake-vein", "if [ \"$$1\" = toolchain ]; then\n  echo prime >> '$dir/order'\n  [ \"$$(grep -c prime '$dir/order')\" -gt $refusals ] && exit 0\n  echo 'not saved: too recent'\n  exit 1\nfi\necho vein >> '$dir/order'\necho same > $output\nif [ \"$${PWD##*/}\" = second ]; then found=remote-hit; else found=miss; fi\necho \"vein: $$found total=1ms overlap=0ms exit=0\" >&2\n")?
     Bench { base: dir.clone(), compiler, vein }
 }
 
@@ -131,8 +124,9 @@ test "vein_cli bench retries a prime that did not save and gives up after a boun
         let dir = std.sys.Fs.resolve(t.path())?
         prime(check_bench(dir, 2)?, std.path.join(dir, "home"))?
         assert check_order(dir)? == "prime prime prime"
+        let deadline: u64 = if vein_sys.is_windows() { 3_000_000_000 } else { 500_000_000 }
         let gave_up = try {
-            prime_within(check_bench(dir, 1_000_000)?, std.path.join(dir, "home"), 500_000_000)?
+            prime_within(check_bench(dir, 1_000_000)?, std.path.join(dir, "home"), deadline)?
             ""
         } catch {
             BenchError.Setup { detail } => detail.clone(),
@@ -143,7 +137,7 @@ test "vein_cli bench retries a prime that did not save and gives up after a boun
     }
 }
 
-const CHECK_ENV_REPORT: str = "seen=$$(env | grep -E '^(VEIN_SERVE_WRITE_TOKEN|VEIN_EPHEMERAL|BLOOD_DB|BLOOD_DAEMON|BLOOD_KEPT)=' | sort | tr '\\n' ' ')\necho \"$$1: $$seen\" >> \"$$(dirname \"$$0\")/env.log\"\necho same > \"$$(dirname \"$$0\")/app\"\n"
+const CHECK_ENV_REPORT: str = "seen=$$(env | grep -E '^(VEIN_SERVE_WRITE_TOKEN|VEIN_EPHEMERAL|BLOOD_DB|BLOOD_DAEMON|BLOOD_KEPT)=' | sort | tr -d '\\r' | tr '\\n' ' ')\necho \"$$1: $$seen\" >> \"$$(dirname \"$$0\")/env.log\"\necho same > \"$$(dirname \"$$0\")/app\"\n"
 
 test "vein_cli bench keeps the caller's VEIN_ settings and BLOOD_DB from every child" {
     provide { std.sys.Host } {
@@ -171,9 +165,11 @@ test "vein_cli bench keeps the caller's VEIN_ settings and BLOOD_DB from every c
     }
 }
 
-priv fn check_helper_parent(dir: str) needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { BenchError } {
-    let bench = Bench { base: dir.clone(), compiler: "unused", vein: std.path.join(dir, "fake-vein") }
-    let _ = start_helper(watch_command(bench, dir, dir), std.path.join(dir, "watch.log"))?
+priv fn check_helper_parent(dir: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError, std.sys.IoError } {
+    let bench = Bench { base: dir.clone(), compiler: "unused", vein: std.path.join(dir, vein_sys.exe_candidates("fake-vein")[0]) }
+    let child = start_helper(watch_command(bench, dir, dir), std.path.join(dir, "watch.log"))?
+    defer std.sys.IoChild.abort(move child)
+    std.sys.write_text(std.path.join(dir, "pid"), "${child.pid()}\n")?
     std.sys.Clock.sleep(std.time.millis(60_000))
 }
 
@@ -186,21 +182,24 @@ test "vein_cli bench watch helper stops with its supervised parent" {
         let t = std.test.TempDir.with_prefix("vein-cli-bench-group")?
         defer std.test.TempDir.close_quiet(move t)
         let dir = std.sys.Fs.resolve(t.path())?
-        let vein = check_script(dir, "fake-vein", "echo $$$$ > '$dir/helper'\nexec sleep 60\n")?
+        let vein = check_script(dir, "fake-vein", "[ \"$$1\" = watch ] || exit 1\necho ready > '$dir/helper'\nexec sleep 60\n")?
         let bench = Bench { base: dir.clone(), compiler: "unused", vein }
         assert parse(watch_command(bench, dir, dir).args.view_of())? is .Watch { supervised: true, .. }
-        let parent = vein_sys.CommandSpec.new("/bin/sh")
-        for arg in ["-c", "exec \"$$@\" > /dev/null 2>&1", "sh"] {
-            parent.arg(arg)
+        let running = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
+        let parent = if vein_sys.is_windows() {
+            vein_sys.CommandSpec.new(running)
+        } else {
+            check_command(["/bin/sh", "-c", "exec \"$$@\" > /dev/null 2>&1", "sh", running.clone()])
         }
-        parent.arg(std.sys.Fs.resolve(std.sys.Process.self_path()?)?)
         for arg in std.os.args() {
             parent.arg(arg)
         }
         parent.env("VEIN_CLI_BENCH_PARENT", dir)
         let ready = std.path.join(dir, "helper")
+        let pid = std.path.join(dir, "pid")
         let started = std.sys.Clock.now()
-        assert supervise(mut parent, .Bench) { => check_stop_when(check_written(ready) || std.sys.Clock.now() - started > 20_000_000_000) }? is .Stopped { .. }
-        assert check_gone(check_number(ready)?)
+        assert supervise(mut parent, .Bench) { => check_stop_when((check_written(ready) && check_written(pid)) || std.sys.Clock.now() - started > 20_000_000_000) }? is .Stopped { .. }
+        assert check_written(ready)
+        assert check_gone(check_number(pid)?)
     }
 }

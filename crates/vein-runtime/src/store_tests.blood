@@ -228,8 +228,20 @@ test "vein_runtime gc keeps a young blob through cap pressure even when its reco
     }
 }
 
-priv fn check_permissions(path: str, mode: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { vein_sys.ProcessError, CheckFailed } {
-    check_mode(path, mode)?
+priv layer DeniedStoreFileFs(move denied: str): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if path == denied { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.open(path, how)?
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        if path == denied { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.remove(path)?
+    }
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if path == denied { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.read(path)?
+    }
+    ..
 }
 
 test "vein_runtime gc reports only what it really removed" {
@@ -240,13 +252,10 @@ test "vein_runtime gc reports only what it really removed" {
         let body = std.bytes.of_str("cannot be removed")
         let blob = store.put_bytes(body.view_of())?
         check_age(store.blob_path(blob), 1000)?
-        let dir = parent_of(store.blob_path(blob))
-        check_permissions(dir, "500")?
         let swept: Option<(u64, u64)> = try {
-            let report = store.gc(1_000_000, false)?
+            let report = provide { DeniedStoreFileFs(store.blob_path(blob)) } { store.gc(1_000_000, false)? }
             (report.removed_blobs.len(), report.bytes_after)
         }
-        check_permissions(dir, "700")?
         assert swept == .Some((0, body.len()))
         assert check_exists(store.blob_path(blob))
     }
@@ -264,15 +273,13 @@ test "vein_runtime gc deletes nothing when a record cannot be read" {
         check_age(store.blob_path(orphan), 1000)?
         let generation = store.put_generation(check_generation("unit", blob, body.len()))?
         let record = store.path("generations/${generation.to_hex()}")
-        check_permissions(record, "000")?
         let outcome = try {
-            let _ = store.gc(1_000_000, false)?
+            let _ = provide { DeniedStoreFileFs(record.clone()) } { store.gc(1_000_000, false)? }
             "swept"
         } catch {
             StoreError.Io { .. } => "aborted",
             other => other.render(),
         }
-        check_permissions(record, "600")?
         assert outcome == "aborted"
         assert check_exists(record)
         assert check_exists(store.blob_path(blob))

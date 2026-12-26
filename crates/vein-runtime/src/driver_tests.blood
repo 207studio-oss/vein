@@ -14,6 +14,7 @@ priv fn check_that(held: bool, what: str) needs { std.sys.Stdio } fails { CheckF
 }
 
 priv fn check_store(home: str) -> CasStore needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, StoreError } {
+    if vein_sys.is_windows() { return CasStore.open(home)? }
     let temp: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
     let shared = std.path.join(temp, "vein-test-digest-records")
     std.sys.Fs.make_dir_all(shared)?
@@ -28,9 +29,9 @@ priv fn check_fixture(ws: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     check_write(std.path.join(ws, "src/main.blood"), FIXTURE_MAIN)?
 }
 
-priv fn check_toolchain(root: str) -> std.sys.EnvPatch needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, vein_sys.ProcessError } {
+priv fn check_toolchain(root: str) -> std.sys.EnvPatch needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, vein_sys.ProcessError } {
     let tools = std.path.join(root, "tools")
-    let wrapper = std.path.join(tools, "blood")
+    let wrapper = check_exe(tools, "blood")
     let developer = std.path.join(tools, "developer")
     if !path_exists(wrapper) {
         let real = vein_sys.find_program("blood")?
@@ -39,8 +40,7 @@ priv fn check_toolchain(root: str) -> std.sys.EnvPatch needs { std.sys.Env, std.
             .None => "unset DEVELOPER_DIR",
         }
         std.sys.Fs.make_dir_all(developer)?
-        check_write(wrapper, "#!/bin/sh\n$restore\nexec '$real' \"$$@\"\n")?
-        vein_sys.set_file_executable(wrapper, true)?
+        vein_fixture.write_tool(wrapper, "#!/bin/sh\n$restore\nexec '$real' \"$$@\"\n")?
         check_settle()
     }
     std.sys.EnvPatch.new().set("VEIN_BLOOD_BIN", wrapper)?.set("DEVELOPER_DIR", developer)?.set("VEIN_DRIVER", "0")?.set("VEIN_DAEMON", "0")?
@@ -84,13 +84,13 @@ test "vein_runtime driver replays a build byte for byte and from a second worktr
         let store = check_store(std.path.join(t.path(), "home"))?
         let ws = std.path.join(t.path(), "a")
         check_fixture(ws)?
-        let binary = std.path.join(ws, "tiny")
+        let binary = check_exe(ws, "tiny")
 
         let cold = check_run(store, ws, "build")?
         check_that(cold.disposition == .Miss && cold.exit_code == 0, "cold.disposition == .Miss && cold.exit_code == 0")?
         check_that(cold.note == "", "cold.note == ")?
         let built = check_file(binary)
-        check_that(check_text(cold.stdout.clone()) == "ok: built tiny.main -> tiny\n", "check_text(cold.stdout.clone()) == ok: built tiny.main -> tinyn")?
+        check_that(check_text(cold.stdout.clone()) == "ok: built tiny.main -> ${check_exe_name("tiny")}\n", "check_text(cold.stdout.clone()) == ok: built tiny.main -> tinyn")?
 
         let warm = check_run(store, ws, "build")?
         check_that(warm.disposition == .Hit, "warm.disposition == .Hit")?
@@ -106,7 +106,7 @@ test "vein_runtime driver replays a build byte for byte and from a second worktr
         check_fixture(other)?
         let shared = check_run(store, other, "build")?
         check_that(shared.disposition == .Hit, "shared.disposition == .Hit")?
-        check_that(check_file(std.path.join(other, "tiny")) == built, "check_file(std.path.join(other, tiny)) == built")?
+        check_that(check_file(check_exe(other, "tiny")) == built, "check_file(std.path.join(other, tiny)) == built")?
     }
 }
 
@@ -177,7 +177,7 @@ test "vein_runtime driver treats a corrupted blob as a miss and rebuilds correct
         let ws = std.path.join(t.path(), "a")
         check_fixture(ws)?
         check_that(check_run(store, ws, "build -o out/app")?.disposition == .Miss, "check_run(store, ws, build -o out/app)?.disposition == .Miss")?
-        let app = std.path.join(ws, "out/app")
+        let app = check_exe(ws, "out/app")
         let built = check_file(app)
         check_flip(store.blob_path(built), 100)?
         std.sys.Fs.remove(app)?
@@ -231,7 +231,7 @@ test "vein_runtime driver never replays a suite whose test reads outside the wor
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
         let ws = std.path.join(t.path(), "a")
-        let outside = std.path.join(t.path(), "outside")
+        let outside = vein_sys.normalize_path(std.path.join(t.path(), "outside"))
         check_write(outside, "good")?
         check_fixture(ws)?
         let reads = "namespace tiny\n\ntest \"reads outside\" {\n    provide { std.sys.Host } { assert std.sys.Fs.read_text(\"$outside\")? == \"good\" }\n}\n"
@@ -290,9 +290,8 @@ test "vein_runtime driver snapshots automatically only after an expensive compil
         let t = std.test.TempDir.with_prefix("vein-driver-policy")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
-        let compiler = std.path.join(t.path(), "fake-blood")
-        check_write(compiler, FAKE_COMPILER)?
-        vein_sys.set_file_executable(compiler, true)?
+        let compiler = check_exe(t.path(), "fake-blood")
+        vein_fixture.write_tool(compiler, FAKE_COMPILER)?
 
         let cheap = std.path.join(t.path(), "cheap")
         check_project(cheap, "cheap")?
@@ -341,7 +340,7 @@ test "vein_runtime driver serves a second machine from a file remote and ignores
         let first = check_store(std.path.join(t.path(), "machine-one"))?
         let built = check_run_with_remote(first, ws, url, "1")?
         check_that(built.disposition == .Miss && built.note == "", "built.disposition == .Miss && built.note == ")?
-        let artifact = check_file(std.path.join(ws, "tiny"))
+        let artifact = check_file(check_exe(ws, "tiny"))
 
         let other = std.path.join(t.path(), "b")
         check_fixture(other)?
@@ -349,7 +348,7 @@ test "vein_runtime driver serves a second machine from a file remote and ignores
         let pulled = check_run_with_remote(second, other, url, "0")?
         check_that(pulled.disposition == .RemoteHit, "pulled.disposition == .RemoteHit")?
         check_that(pulled.stdout == built.stdout && pulled.stderr == built.stderr, "pulled.stdout == built.stdout && pulled.stderr == built.stderr")?
-        check_that(check_file(std.path.join(other, "tiny")) == artifact, "check_file(std.path.join(other, tiny)) == artifact")?
+        check_that(check_file(check_exe(other, "tiny")) == artifact, "check_file(std.path.join(other, tiny)) == artifact")?
 
         let third = check_store(std.path.join(t.path(), "machine-three"))?
         let unreachable = check_run_with_remote(third, other, "http://127.0.0.1:1", "1")?
@@ -361,8 +360,8 @@ test "vein_runtime driver serves a second machine from a file remote and ignores
 const PUBLISHER_SCRIPT: str = "import fcntl,os,sys,time\nf=open(sys.argv[1],'a+')\nfcntl.flock(f,fcntl.LOCK_EX)\nopen(sys.argv[2],'w').close()\ntime.sleep(float(sys.argv[3]))\nos.rename(sys.argv[4],sys.argv[5])"
 
 priv fn check_publisher(lock: str, ready: str, parked: str, published: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let cmd = std.sys.command("/usr/bin/python3")
-    for a in ["-I", "-c", PUBLISHER_SCRIPT] {
+    let cmd = std.sys.command(if vein_sys.is_windows() { "python.exe" } else { "/usr/bin/python3" })
+    for a in ["-I", "-c", check_lock_code(PUBLISHER_SCRIPT)] {
         std.sys.arg(mut cmd, a)
     }
     std.sys.arg(mut cmd, lock)
@@ -396,7 +395,7 @@ test "vein_runtime driver waits on another process building the same probe and r
         let store = check_store(std.path.join(t.path(), "home"))?
         let ws = std.path.join(t.path(), "a")
         check_fixture(ws)?
-        let binary = std.path.join(ws, "tiny")
+        let binary = check_exe(ws, "tiny")
         let first = check_run(store, ws, "build")?
         check_that(first.disposition == .Miss, "first.disposition == .Miss")?
         let built = check_file(binary)
@@ -466,11 +465,11 @@ test "vein_runtime driver refuses a generation that writes somewhere the build w
         check_fixture(ws)?
         check_that(check_run(store, ws, "build")?.disposition == .Miss, "check_run(store, ws, build)?.disposition == .Miss")?
         check_redirect(store, ".git/hooks/post-checkout")?
-        std.sys.Fs.remove(std.path.join(ws, "tiny"))?
+        std.sys.Fs.remove(check_exe(ws, "tiny"))?
         let again = check_run(store, ws, "build")?
         check_that(again.disposition == .Hit, "again.disposition == .Hit")?
         check_that(!path_exists(std.path.join(ws, ".git/hooks/post-checkout")), "!path_exists(std.path.join(ws, .git/hooks/post-checkout))")?
-        check_that(path_exists(std.path.join(ws, "tiny")), "path_exists(std.path.join(ws, tiny))")?
+        check_that(path_exists(check_exe(ws, "tiny")), "path_exists(std.path.join(ws, tiny))")?
     }
 }
 

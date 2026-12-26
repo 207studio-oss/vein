@@ -54,3 +54,11 @@ priv fn check_generation(name: str, blob: vein_core.Digest, size: u64) -> vein_c
 priv fn check_settings() -> RunSettings {
     RunSettings { mem_limit_bytes: .None, output_lock_ms: DEFAULT_FLIGHT_TIMEOUT_MS }
 }
+
+priv fn check_exe(dir: str, name: str) -> str {
+    std.path.join(dir, check_exe_name(name))
+}
+
+priv fn check_exe_name(name: str) -> str {
+    vein_sys.exe_candidates(name)[0].clone()
+}

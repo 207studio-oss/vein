@@ -24,7 +24,8 @@ priv fn nearest_with(start: str, name: str) -> Option<str> needs { std.sys.Fs } 
 
 pub fn Checkout.discover(cwd: str) -> Checkout needs { std.sys.Fs } fails { Declined } {
     let here = try {
-        std.sys.Fs.resolve(cwd)?
+        let resolved = std.sys.Fs.resolve(cwd)?
+        if vein_sys.is_windows() { vein_sys.slash_path(resolved) } else { resolved }
     } catch {
         e => fail Declined { why: "cannot resolve working directory: $e" },
     }

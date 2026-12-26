@@ -23,7 +23,8 @@ priv fn host_os_label() -> str {
 }
 
 priv fn host_arch_label() -> str needs { std.sys.Env } {
-    match std.os.host_arch() {
+    let cpu = if std.os.target() is .Windows { std.os.host_arch_raw() } else { std.os.host_arch() }
+    match cpu {
         .Some(.Aarch64) => "aarch64",
         .Some(.X86_64) => "x86_64",
         _ => "unknown",
@@ -93,7 +94,7 @@ pub fn is_safe_codegen_flag(flag: str) -> bool {
     match flag {
         "-O0" | "-O1" | "-O2" | "-O3" | "-Os" | "-Oz"
         | "-fPIC" | "-fpic" | "-fPIE" | "-fpie" | "-fno-PIC" | "-fno-PIE"
-        | "-ffunction-sections" | "-fdata-sections"
+        | "-fms-runtime-lib=dll" | "-ffile-compilation-dir=." | "-fdebug-compilation-dir=." | "-faddrsig" | "-ffunction-sections" | "-fdata-sections"
         | "-fno-exceptions" | "-fno-rtti"
         | "-fno-unwind-tables" | "-fno-asynchronous-unwind-tables"
         | "-fomit-frame-pointer" | "-fno-omit-frame-pointer" | "-ffp-contract=off" | "-ffp-contract=fast" | "-ffp-contract=on"

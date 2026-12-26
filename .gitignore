@@ -1,6 +1,8 @@
 .blood/
 .swarm-logs/
 vein
+/vein.exe
+/vein-fixture.exe
 vein-blood-driver
 std-store/
 *.o

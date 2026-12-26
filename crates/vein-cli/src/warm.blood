@@ -78,7 +78,8 @@ priv fn seal_into(root: str, cwd: str, mut report: Report) needs { std.os.Libc, 
     for line in output {
         if line.starts_with("lib-bundle:") { report.line(line) }
     }
-    if vein_runtime.with_bundle(spec, .Some(store.root())).lib_bundle != sealed.path {
+    let active = vein_runtime.with_bundle(spec, .Some(store.root())).lib_bundle
+    if vein_sys.normalize_path(active) != vein_sys.normalize_path(sealed.path) {
         let selected = vein_runtime.select_bundle(spec.vein_driver, .Some(store.root()))
         report.line("warning: builds will not use this bundle: ${bundle_reason(selected)}")
     }

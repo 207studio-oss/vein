@@ -184,6 +184,7 @@ pub fn run_shard_cc(args: [str]) -> vein_sys.ProcessOutput needs { std.sys.Fs, s
     }
     let local_cc: str = std.sys.Env.var("VEIN_LOCAL_CC") ?? "clang"
     let spec = vein_sys.CommandSpec.new(local_cc)
+    if std.sys.Env.var("VEIN_SHARD_UNSET_SDKROOT") == .Some("1") { spec.unset_env("SDKROOT") }
     for arg in args { spec.arg(arg) }
     try {
         vein_sys.run_command(spec)?
@@ -192,17 +193,10 @@ pub fn run_shard_cc(args: [str]) -> vein_sys.ProcessOutput needs { std.sys.Fs, s
     }
 }
 
-priv fn ensure_shard_shim(store: CasStore, vein_exe: str) -> Option<str> needs { std.sys.Fs } {
-    let bin_dir = store.path("bin")
-    let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(bin_dir)
-    if vein_sys.is_windows() {
-        let shim = std.path.join(bin_dir, "vein-shard-cc.cmd")
-        let body = "@echo off\r\n\"$vein_exe\" __shard-cc %*\r\n"
-        let _: Result<(), std.sys.IoError> = try vein_sys.atomic_write(shim, std.bytes.of_str(body).view_of())
-        return if path_exists(shim) { .Some(shim) } else { .None }
-    }
-    let shim = std.path.join(bin_dir, "vein-shard-cc")
-    let body = "#!/bin/sh\nexec \"$vein_exe\" __shard-cc \"$$@\"\n"
+priv fn shard_shim(store: CasStore, exe: str) -> Option<str> needs { std.sys.Fs } {
+    if std.os.target() is .Windows { return .Some(exe.clone()) }
+    let shim = store.path("bin/vein-clang")
+    let body = "#!/bin/sh\nexec \"$$VEIN_SHARD_EXE\" __shard-cc \"$$@\"\n"
     try {
         vein_sys.atomic_write(shim, std.bytes.of_str(body).view_of())?
         vein_sys.set_file_executable(shim, true)?
@@ -217,10 +211,17 @@ pub fn apply_shard_workers(mut spec: vein_sys.CommandSpec, store: CasStore, loca
     if raw.trim().is_empty() { return }
     let .Some(pool) = probe_matching_workers() else { return }
     let .Some(vein_exe) = vein_sys.current_exe_path() else { return }
-    let .Some(shim) = ensure_shard_shim(store, vein_exe) else { return }
+    if pool.local_cc == vein_exe { return }
     let local_slots: u64 = local_jobs ?? 4
     let combined: u64 = local_slots + pool.remote_slots
     let total_slots: u64 = if combined > 64 { 64 } else { combined }
+    let .Some(shim) = shard_shim(store, vein_exe) else { return }
+    if std.os.target() is .MacOs && pool.local_cc == "/usr/bin/clang" {
+        if std.sys.Env.var("SDKROOT").is_some() { return }
+        spec.env("SDKROOT", "/")
+        spec.env("VEIN_SHARD_UNSET_SDKROOT", "1")
+    }
+    spec.env("VEIN_SHARD_EXE", vein_exe)
     spec.env("BLOOD_CC", shim)
     spec.env("VEIN_LOCAL_CC", pool.local_cc)
     spec.env("VEIN_MATCHED_WORKERS", std.text.join(pool.urls, ","))

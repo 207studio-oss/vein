@@ -45,7 +45,7 @@ test "vein_runtime a wasm build runs unstaged, keeps the native output and store
         let t = std.test.TempDir.with_prefix("vein-wasm")?
         defer std.test.TempDir.close_quiet(move t)
         let on = check_bench(t.path(), true)?
-        check_program_text(on.compiler, SUFFIXING_COMPILER)?
+        vein_fixture.write_tool(on.compiler, SUFFIXING_COMPILER)?
         let native = std.path.join(on.ws, "tiny")
         check_write(native, "native build")?
         let result = check_in(on, "build --target wasm32-wasip1")
@@ -85,7 +85,7 @@ test "vein_runtime BLOOD_LLVM_DLL and a BLOOD_CC that is not an executable bypas
         let dll = check_under(on, [("BLOOD_LLVM_DLL", "/elsewhere/libLLVM.so")], "build")?
         check_that(dll.starts_with("bypass exit=0") && dll.ends_with("note=BLOOD_LLVM_DLL points at inputs VEIN cannot trace"), dll)?
         let plain = std.path.join(on.tools, "not-executable")
-        check_write(plain, "text")?
+        if vein_sys.is_windows() { std.sys.Fs.make_dir_all(plain)? } else { check_write(plain, "text")? }
         for chosen in ["/no/such/clang", "vein-no-such-clang", "./fake-blood", plain] {
             let result = check_under(on, [("BLOOD_CC", chosen.clone())], "build")?
             check_that(result.starts_with("bypass exit=0") && result.ends_with("note=BLOOD_CC does not name an executable file"), "$chosen: $result")?
@@ -152,9 +152,9 @@ priv fn check_raw_environment(on: Bench) needs { std.os.Libc, std.sys.Host } fai
     let outcome = run_blood(args.view_of(), on.ws, on.store.duplicate())?
     check_that(outcome.disposition == .Bypass && outcome.exit_code == 7, "bypass keeps the exit code: ${outcome.exit_code}")?
     check_that(outcome.note == "environment entry VEIN_RAW_PROBE is not valid UTF-8", outcome.note)?
-    let expected: [u8; 3] = ['a', 255, 'b']
+    let expected = check_raw_value()
     let got = std.sys.Fs.read(std.path.join(on.tools, "raw"))?
-    check_that(got.len() == 3 && got[0] == expected[0] && got[1] == expected[1] && got[2] == expected[2], "the byte changed")?
+    check_that(got == expected, "the byte changed")?
     check_write(std.path.join(on.tools, "die"), "")?
     check_that(run_uncached(args.view_of(), on.ws)?.exit_code == 143, "a signal maps to 128 plus its number")?
     let daemon: str = try {
@@ -175,14 +175,18 @@ priv fn check_raw_environment(on: Bench) needs { std.os.Libc, std.sys.Host } fai
     check_that(check_argv(on.tools) == ["build", "build"], "the daemon or priming reached the compiler")?
 }
 
+priv fn check_raw_value() -> Vec<u8> {
+    if vein_sys.is_windows() { ['a', 237, 160, 128, 'b'] } else { ['a', 255, 'b'] }
+}
+
 test "vein_runtime a bypass hands the compiler an undecodable environment byte unchanged" {
     provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-raw-env")?
         defer std.test.TempDir.close_quiet(move t)
         let on = check_bench(t.path(), true)?
-        check_program_text(on.compiler, RAW_ENV_COMPILER)?
-        let raw: [u8; 3] = ['a', 255, 'b']
-        let patch = check_stage_patch(on.compiler)?.set_bytes(std.bytes.of_str("VEIN_RAW_PROBE").view_of(), raw)?
+        vein_fixture.write_tool(on.compiler, if vein_sys.is_windows() { "capture-env VEIN_RAW_PROBE" } else { RAW_ENV_COMPILER })?
+        let raw = check_raw_value()
+        let patch = check_stage_patch(on.compiler)?.set_bytes(std.bytes.of_str("VEIN_RAW_PROBE").view_of(), raw.view_of())?
         provide { std.sys.Env.Overlay(patch) } { check_raw_environment(on)? }
     }
 }
@@ -192,7 +196,7 @@ test "vein_runtime a daemon command returns what the compiler wrote and its exit
         let t = std.test.TempDir.with_prefix("vein-daemon-output")?
         defer std.test.TempDir.close_quiet(move t)
         let on = check_bench(t.path(), true)?
-        check_program_text(on.compiler, RAW_ENV_COMPILER)?
+        vein_fixture.write_tool(on.compiler, RAW_ENV_COMPILER)?
         let patch = check_stage_patch(on.compiler)?.unset("VEIN_DAEMON")
         provide { std.sys.Env.Overlay(patch) } {
             let out = DaemonAction.Status.run()?

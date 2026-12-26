@@ -54,6 +54,7 @@ test "vein_sys platform has a cache base only for an absolute home" {
 }
 
 priv fn check_uname() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError, std.Malformed } {
+    if is_windows() { return std.text.lower(std.sys.Env.var("PROCESSOR_ARCHITECTURE") ?? "") }
     let spec = CommandSpec.new("uname")
     spec.arg("-m")
     let out = run_command(spec)?
@@ -95,17 +96,23 @@ test "vein_sys current_exe_dir is the real directory of the executable whatever 
         } else {
             let exe = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
             let dir = current_exe_dir() ?? ""
-            assert std.path.is_abs(dir)
+            assert is_abs_path(dir)
             assert std.sys.Fs.exists(dir)?
-            assert dir == std.path.parent(exe)?
+            assert parent_dir(exe) == .Some(dir.clone())
             assert std.sys.Fs.resolve(dir)? == dir
 
             let t = std.test.TempDir.with_prefix("vein-sys-exe")?
             defer std.test.TempDir.close_quiet(move t)
-            let link = std.path.join(t.path(), "linked")
-            std.sys.Fs.symlink(exe, link)?
             assert check_exe_dir_from(exe, t.path())?.contains("<$dir>")
-            assert check_exe_dir_from(link, t.path())?.contains("<$dir>")
+            let link = std.path.join(t.path(), "linked")
+            if is_windows() {
+                std.test.make_dir_link(link, dir)?
+                let linked = std.path.join(link, leaf_segment(exe))
+                assert check_exe_dir_from(linked, t.path())?.contains("<$dir>")
+            } else {
+                std.sys.Fs.symlink(exe, link)?
+                assert check_exe_dir_from(link, t.path())?.contains("<$dir>")
+            }
         }
     }
 }

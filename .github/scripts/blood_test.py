@@ -5,6 +5,7 @@ CONTRIBUTING.md#known-host-dependent-tests explains why these depend on the host
 """
 
 import json
+import shutil
 import subprocess
 import sys
 
@@ -16,8 +17,10 @@ HOST_DEPENDENT = {
 
 
 def main():
+    launcher = ["vein"] if shutil.which("vein") else []
     run = subprocess.run(
         [
+            *launcher,
             "blood",
             "test",
             "--json",
@@ -26,6 +29,7 @@ def main():
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     sys.stderr.write(run.stderr)
     start = run.stdout.find("{")
@@ -52,9 +56,10 @@ def main():
         print()
 
     print(f"picked={report.get('picked')} executed={report.get('executed')} cached={report.get('cached')} passed={report.get('passed')} failed={report.get('failed')} refused={report.get('refused')}")
-    unexpected = [name for name in failed if name not in HOST_DEPENDENT]
+    allowed = set() if sys.platform == "win32" else HOST_DEPENDENT
+    unexpected = [name for name in failed if name not in allowed]
     for name in failed:
-        if name in HOST_DEPENDENT:
+        if name in allowed:
             print(f"::warning::host-dependent test failed on this runner: {name}")
     if report.get("refused"):
         print(f"::error::blood test refused {report['refused']} test(s)")

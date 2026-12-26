@@ -356,6 +356,11 @@ priv fn required(root: Option<str>) -> str fails { StoreRootError } {
 
 pub fn run(args: [str]) -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks } {
     try {
+        if std.os.target() is .Windows && std.sys.Env.var("VEIN_MATCHED_WORKERS") is .Some(workers) && !workers.is_empty() {
+            if vein_sys.current_exe_path() is .Some(exe) && std.sys.Env.var("BLOOD_CC") == .Some(exe) {
+                return execute(.ShardCc { args: [arg.clone() for arg in args] })?
+            }
+        }
         execute(parse(args)?)?
     } catch {
         UsageError.NoCommand => {

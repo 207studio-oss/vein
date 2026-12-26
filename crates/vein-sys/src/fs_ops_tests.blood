@@ -65,9 +65,12 @@ test "vein_sys file_stamp is absent for missing files and changes on a same-size
         let .Some(first) = file_stamp(path)? else { fail std.sys.io(.NotFound, path) }
         assert first.size == 4 && first.mtime_secs == 1_000_000 && first.mtime_nanos == 0
         assert file_stamp(path)? == Option.Some(first)
-        std.sys.Clock.sleep(std.time.millis(20))
-        check_overwrite_in_place(path, "bbbb")?
-        check_set_mtime(path, 1_000_000)?
+        let started = std.sys.Clock.now()
+        loop {
+            check_overwrite_in_place(path, "bbbb")?
+            check_set_mtime(path, 1_000_000)?
+            if file_stamp(path)? != Option.Some(first) || std.sys.Clock.now() - started >= 100_000_000 { break }
+        }
         let .Some(second) = file_stamp(path)? else { fail std.sys.io(.NotFound, path) }
         assert second.size == first.size && second.mtime_secs == first.mtime_secs
         assert second.ino == first.ino && second.dev == first.dev
@@ -100,7 +103,7 @@ test "vein_sys walk never follows symlinks" {
         atomic_write(std.path.join(outside, "big"), std.bytes.of_str("0123456789").view_of())?
         atomic_write(std.path.join(tree, "z"), std.bytes.of_str("12345").view_of())?
         atomic_write(std.path.join(tree, "a/b/c"), std.bytes.of_str("123").view_of())?
-        std.sys.Fs.symlink(outside, std.path.join(tree, "link"))?
+        std.test.make_dir_link(std.path.join(tree, "link"), outside)?
         let entries = walk_files(tree)?
         let names = [entry.path.clone() for entry in entries]
         assert names.len() == 5
@@ -117,10 +120,11 @@ test "vein_sys set_file_executable switches between the executable and regular m
         defer std.test.TempDir.close_quiet(move t)
         let path = std.path.join(t.path(), "file")
         atomic_write(path, std.bytes.of_str("x").view_of())?
+        let before = check_mode(path)?
         set_file_executable(path, true)?
-        assert check_stat(path)?.mode & 511 == 493
+        assert check_mode(path)? == (if is_windows() { before } else { 493 })
         set_file_executable(path, false)?
-        assert check_stat(path)?.mode & 511 == 420
+        assert check_mode(path)? == (if is_windows() { before } else { 420 })
     }
 }
 
@@ -134,7 +138,7 @@ test "vein_sys is_executable_file and unique_staging_path" {
         atomic_write(tool, std.bytes.of_str("x").view_of())?
         set_file_executable(tool, true)?
         assert is_executable_file(tool)?
-        assert !is_executable_file(plain)?
+        assert is_executable_file(plain)? == is_windows()
         assert !is_executable_file(t.path())?
         assert !is_executable_file(std.path.join(t.path(), "absent"))?
         let first = unique_staging_path(t.path(), "s")
@@ -199,7 +203,7 @@ test "vein_sys ensure_private_dir creates 0700 without a later chmod and leaves 
             ensure_private_dir(dir)?
             ensure_private_dir("$dir/")?
         }
-        assert check_mode(dir)? == 448
+        assert check_mode(dir)? == (if is_windows() { check_mode(ordinary)? } else { 448 })
         assert check_mode(parent)? == check_mode(ordinary)?
         assert check_mode(std.path.join(t.path(), "a"))? == check_mode(ordinary)?
     }
@@ -224,10 +228,18 @@ test "vein_sys ensure_private_dir tightens a directory only we could write" {
         let cases: Vec<(str, u32)> = [("open", 493), ("readonly", 320)]
         for (name, mode) in cases {
             let dir = std.path.join(t.path(), name)
-            check_dir(dir, mode)?
-            assert !is_private_dir(dir)
-            ensure_private_dir(dir)?
-            assert check_mode(dir)? == 448
+            if is_windows() {
+                std.sys.Fs.make_dir_all(dir)?
+                let before = check_stat(dir)?
+                ensure_private_dir(dir)?
+                assert check_stat(dir)?.inode == before.inode
+                assert check_mode(dir)? == before.mode & 4095
+            } else {
+                check_dir(dir, mode)?
+                assert !is_private_dir(dir)
+                ensure_private_dir(dir)?
+                assert check_mode(dir)? == 448
+            }
             assert is_private_dir(dir)
         }
     }
@@ -237,13 +249,22 @@ test "vein_sys ensure_private_dir refuses a group- or world-writable directory" 
     provide { std.sys.Host, std.os.Libc } {
         let t = std.test.TempDir.with_prefix("vein-sys-private-shared")?
         defer std.test.TempDir.close_quiet(move t)
-        let cases: Vec<(str, u32)> = [("group", 509), ("world", 511), ("group-only", 464), ("other-only", 450)]
-        for (name, mode) in cases {
-            let dir = std.path.join(t.path(), name)
-            check_dir(dir, mode)?
-            assert check_private_refusal(dir) is .Some(.Denied)
-            assert check_mode(dir)?.to_u32() == mode
-            assert !is_private_dir(dir)
+        if is_windows() {
+            let shared = std.path.join(t.path(), "shared")
+            std.sys.Fs.make_dir_all(shared)?
+            let through = std.path.join(shared, "..")
+            assert check_private_refusal(through) is .Some(.Invalid)
+            assert !is_private_dir(through)
+            assert is_private_dir(shared)
+        } else {
+            let cases: Vec<(str, u32)> = [("group", 509), ("world", 511), ("group-only", 464), ("other-only", 450)]
+            for (name, mode) in cases {
+                let dir = std.path.join(t.path(), name)
+                check_dir(dir, mode)?
+                assert check_private_refusal(dir) is .Some(.Denied)
+                assert check_mode(dir)?.to_u32() == mode
+                assert !is_private_dir(dir)
+            }
         }
     }
 }
@@ -255,14 +276,16 @@ test "vein_sys private directory refuses symlinks and leaves their targets alone
         let private = std.path.join(t.path(), "private")
         let wider = std.path.join(t.path(), "wider")
         ensure_private_dir(private)?
-        check_dir(wider, 493)?
+        if is_windows() { std.sys.Fs.make_dir_all(wider)? } else { check_dir(wider, 493)? }
+        let before_wider = check_mode(wider)?
+        let before_private = check_mode(private)?
         let to_private = std.path.join(t.path(), "to-private")
         let to_wider = std.path.join(t.path(), "to-wider")
         let dangling = std.path.join(t.path(), "dangling")
         let absent = std.path.join(t.path(), "absent")
-        std.sys.Fs.symlink(private, to_private)?
-        std.sys.Fs.symlink(wider, to_wider)?
-        std.sys.Fs.symlink(absent, dangling)?
+        std.test.make_dir_link(to_private, private)?
+        std.test.make_dir_link(to_wider, wider)?
+        std.test.make_dir_link(dangling, absent)?
         for link in [to_private.clone(), "$to_private/", "$to_private/.", to_wider.clone(), "$to_wider/", dangling.clone()] {
             assert !is_private_dir(link)
             assert check_private_refusal(link) is .Some(_)
@@ -271,8 +294,8 @@ test "vein_sys private directory refuses symlinks and leaves their targets alone
         assert check_private_refusal(dangling) is .Some(.NotDir)
         assert std.sys.Fs.lstat(to_private)?.kind is .Symlink
         assert std.sys.Fs.lstat(dangling)?.kind is .Symlink
-        assert check_mode(wider)? == 493
-        assert check_mode(private)? == 448
+        assert check_mode(wider)? == before_wider
+        assert check_mode(private)? == before_private
         assert !std.sys.Fs.exists(absent)?
     }
 }
@@ -283,17 +306,19 @@ test "vein_sys private directory rejects files, missing, relative and NUL paths"
         defer std.test.TempDir.close_quiet(move t)
         let file = std.path.join(t.path(), "file")
         atomic_write(file, std.bytes.of_str("keep").view_of())?
-        check_chmod(file, 448)?
+        if !is_windows() { check_chmod(file, 448)? }
+        let mode = check_mode(file)?
         assert !is_private_dir(file)
-        assert check_private_refusal(file) is .Some(.NotDir)
+        let refusal = check_private_refusal(file)
+        assert refusal is .Some(.NotDir) || (is_windows() && refusal is .Some(.Exists))
         assert check_bytes(file)? == "keep"
-        assert check_mode(file)? == 448
+        assert check_mode(file)? == mode
         assert !is_private_dir(std.path.join(t.path(), "missing"))
         let dir = std.path.join(t.path(), "lib")
         ensure_private_dir(dir)?
         let here = std.sys.Fs.resolve(".")?
-        let relative = std.path.relative(here, std.sys.Fs.resolve(dir)?)
-        assert std.sys.Fs.lstat(relative)?.mode & 4095 == 448
+        let relative = std.path.relative_in(std.path.host_flavor(), here, std.sys.Fs.resolve(dir)?)
+        assert check_mode(relative)? == check_mode(dir)?
         assert !is_private_dir(relative)
         assert check_private_refusal(relative) is .Some(.Invalid)
         assert !is_private_dir("")
@@ -305,13 +330,25 @@ test "vein_sys private directory rejects files, missing, relative and NUL paths"
 
 test "vein_sys private directory refuses a directory owned by someone else" {
     provide { std.sys.Host, std.os.Libc } {
-        let foreign = check_foreign_private_dir()
-        let raw = std.os.lstat(foreign)?
-        assert std.os.current_euid() is .Some(euid) && euid != std.sys.stat_uid(raw)
-        assert check_mode(foreign)? == 448
-        assert !is_private_dir(foreign)
-        assert check_private_refusal(foreign) is .Some(.Denied)
-        assert !is_private_dir("/")
-        assert !is_private_dir("/usr")
+        if is_windows() {
+            let t = std.test.TempDir.with_prefix("vein-sys-private-owner")?
+            defer std.test.TempDir.close_quiet(move t)
+            let dir = std.path.join(t.path(), "lib")
+            ensure_private_dir(dir)?
+            let link = std.path.join(t.path(), "alias")
+            std.test.make_dir_link(link, dir)?
+            assert !is_private_dir(link)
+            assert check_private_refusal(link) is .Some(_)
+            assert is_private_dir(dir)
+        } else {
+            let foreign = check_foreign_private_dir()
+            let raw = std.os.lstat(foreign)?
+            assert std.os.current_euid() is .Some(euid) && euid != std.sys.stat_uid(raw)
+            assert check_mode(foreign)? == 448
+            assert !is_private_dir(foreign)
+            assert check_private_refusal(foreign) is .Some(.Denied)
+            assert !is_private_dir("/")
+            assert !is_private_dir("/usr")
+        }
     }
 }

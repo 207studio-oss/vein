@@ -2,10 +2,9 @@ namespace vein_runtime
 
 const PAUSING_COMPILER: str = "#!/bin/sh\ntools=$(cd \"$(dirname \"$0\")\" && pwd)\nout=tiny\ntag=dev\nprev=\nfor a in \"$@\"; do\n  if [ \"$$prev\" = \"-o\" ]; then out=\"$$a\"; fi\n  if [ \"$$a\" = \"--release\" ]; then tag=release; fi\n  prev=\"$$a\"\ndone\necho \"built with $$tag\" > \"$$out\"\n: > \"$$tools/started-$$tag\"\nwhile [ -e \"$$tools/hold\" ]; do sleep 0.01; done\necho \"ok: built tiny.main -> $$out\"\necho \"note from $$tag\" >&2\n"
 
-priv fn check_compiler(tools: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let compiler = std.path.join(tools, "fake-blood")
-    check_write(compiler, PAUSING_COMPILER)?
-    vein_sys.set_file_executable(compiler, true)?
+priv fn check_compiler(tools: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let compiler = check_exe(tools, "fake-blood")
+    vein_fixture.write_tool(compiler, PAUSING_COMPILER)?
     check_write(std.path.join(tools, "blood-dev"), "tool one")?
     std.sys.Fs.make_dir_all(std.path.join(tools, "developer"))?
     compiler
@@ -60,12 +59,12 @@ priv fn check_mutation(change: str) -> str {
 }
 
 priv fn check_actor(script: str, args: [str]) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command("/bin/sh")
+    let cmd = std.sys.command(if vein_sys.is_windows() { "sh.exe" } else { "/bin/sh" })
     for a in ["-c", script.clone(), "sh"] {
         std.sys.arg(mut cmd, a)
     }
     for a in args {
-        std.sys.arg(mut cmd, a)
+        std.sys.arg(mut cmd, vein_sys.slash_path(a))
     }
     std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Null,
@@ -109,7 +108,7 @@ priv fn check_change_on_path(change: str, expected: str, ordinary: bool) needs {
         defer check_reap(move actor)
         check_fake(home, ws, compiler, "build", "60000")
     }
-    check_that(result.starts_with("miss exit=0 out=ok: built tiny.main -> tiny err=note from dev note=$expected"), "$change: $result")?
+    check_that(result.starts_with("miss exit=0 out=ok: built tiny.main -> ${check_exe_name("tiny")} err=note from dev note=$expected"), "$change: $result")?
     let stored = measured(store, .Generations)?.count
     check_that(stored == if expected.is_empty() { 1 } else { 0 }, "$change stored $stored")?
     if expected.is_empty() {
@@ -157,7 +156,7 @@ test "vein_runtime miss stores nothing when a source is deleted during the compi
 
 test "vein_runtime miss stores nothing when a source mode changes during the compile" {
     provide { std.os.Libc, std.sys.Host } {
-        check_change_during_compile("chmod", "inputs changed while the compiler ran")?
+        check_change_during_compile("chmod", if vein_sys.is_windows() { "" } else { "inputs changed while the compiler ran" })?
     }
 }
 
@@ -211,8 +210,8 @@ priv fn check_stored_bytes(store: CasStore, tag: str) -> u64 needs { std.sys.Fs 
 const INTRUDER: str = "import fcntl,os,sys,time\nlock,started,hold,out,seen=sys.argv[1:6]\nfor _ in range(6000):\n    if os.path.exists(started): break\n    time.sleep(0.01)\nf=open(lock,'a+')\ntry:\n    fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\n    open(seen,'w').write('free')\n    open(out,'w').write('built with intruder\\n')\n    fcntl.flock(f,fcntl.LOCK_UN)\nexcept BlockingIOError:\n    open(seen,'w').write('held')\nos.remove(hold)\n"
 
 priv fn check_intruder(args: [str]) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command("/usr/bin/python3")
-    for a in ["-I", "-c", INTRUDER] {
+    let cmd = std.sys.command(if vein_sys.is_windows() { "python.exe" } else { "/usr/bin/python3" })
+    for a in ["-I", "-c", check_lock_code(INTRUDER)] {
         std.sys.arg(mut cmd, a)
     }
     for a in args {
@@ -239,7 +238,7 @@ priv fn check_output_lock_held(ordinary: bool) needs { std.os.Libc, std.sys.Host
     let compiler = check_compiler(tools)?
     let hold = std.path.join(tools, "hold")
     check_write(hold, "")?
-    let out = std.path.join(std.sys.Fs.resolve(ws)?, "out")
+    let out = check_exe(std.sys.Fs.resolve(ws)?, "out")
     let lock = check_lock_file(output_keys([out.clone()])[0])?
     let seen = std.path.join(t.path(), "seen")
     let first: str = {
@@ -274,7 +273,7 @@ test "vein_runtime output lock wait refreshes the snapshot before a hit or a com
         check_fixture(ws)?
         let compiler = check_compiler(std.path.join(t.path(), "tools"))?
         check_that(check_fake(home, ws, compiler, "build", "60000").starts_with("miss exit=0"), "seeded")?
-        let key = output_keys([std.path.join(std.sys.Fs.resolve(ws)?, "tiny")])[0].clone()
+        let key = output_keys([check_exe(std.sys.Fs.resolve(ws)?, "tiny")])[0].clone()
         let waited: str = {
             let other = check_holder(check_lock_file(key)?, std.path.join(t.path(), "ready"), "1.0", std.path.join(ws, "src/main.blood"))?
             defer check_reap(move other)
@@ -300,23 +299,23 @@ priv fn check_held_output(ordinary: bool) needs { std.os.Libc, std.sys.Host } fa
     let compiler = check_compiler(tools)?
     let real = std.sys.Fs.resolve(ws)?
     let linked = std.path.join(t.path(), "linked")
-    std.sys.Fs.symlink(real, linked)?
-    let out = std.path.join(real, "tiny")
+    std.test.make_dir_link(linked, real)?
+    let out = check_exe(real, "tiny")
     let keys = output_keys([out.clone()])
-    check_that(output_keys([std.path.join(linked, "tiny")]) == keys, "a symlinked parent shares the lock")?
+    check_that(output_keys([check_exe(linked, "tiny")]) == keys, "a symlinked parent shares the lock")?
     check_write(out, "the holder's bytes")?
     let started = std.path.join(tools, "started-dev")
     {
         let other = check_holder(check_lock_file(keys[0])?, std.path.join(t.path(), "ready"), "60", "")?
         defer check_reap(move other)
         let cached = check_fake(home, ws, compiler, "build", "50")
-        check_that(cached.starts_with("driver error: ") && cached.contains("another build holds the output $out"), cached)?
+        check_that(cached.starts_with("driver error: ") && cached.contains("another build holds the output") && vein_sys.slash_path(cached).contains(vein_sys.slash_path(out)), cached)?
         let commands = [
             "build -o tiny",
             "build -o=tiny --made-up-flag",
             "build tiny.main --made-up-flag",
-            "build --emit-header tiny --made-up-flag",
-            "build --emit-header=tiny -o other --made-up-flag",
+            "build --emit-header ${check_exe_name("tiny")} --made-up-flag",
+            "build --emit-header=${check_exe_name("tiny")} -o other --made-up-flag",
         ]
         for command in commands {
             let refused = check_fake(other_home, ws, compiler, command, "50")
@@ -371,16 +370,18 @@ test "vein_runtime output lock directory must be private and our own" {
             check_that(false, "a fresh directory is accepted")?
             return
         }
-        check_that(std.sys.Fs.stat(dir)?.mode & 63 == 0, "private")?
+        if !vein_sys.is_windows() { check_that(std.sys.Fs.stat(dir)?.mode & 63 == 0, "private")? }
         check_that(output_lock_dir_in(base, owner) == .Some(dir.clone()), "reused")?
         let root = std.path.join(base, "vein-$owner")
-        for mode in ["770", "707"] {
-            check_mode(root, mode)?
-            check_that(output_lock_dir_in(base, owner) is .None, "writable by others: $mode")?
+        if !vein_sys.is_windows() {
+            for mode in ["770", "707"] {
+                check_mode(root, mode)?
+                check_that(output_lock_dir_in(base, owner) is .None, "writable by others: $mode")?
+            }
+            check_mode(root, "700")?
         }
-        check_mode(root, "700")?
         std.sys.Fs.rename(root, std.path.join(base, "moved"))?
-        std.sys.Fs.symlink(std.path.join(base, "moved"), root)?
+        std.test.make_dir_link(root, std.path.join(base, "moved"))?
         check_that(output_lock_dir_in(base, owner) is .None, "a symlink")?
         check_that(owner == 0 || !private_dir("/Library"), "owned by someone else")?
     }
@@ -396,9 +397,8 @@ priv fn check_snapshots(command: str, during: str, ephemeral: str, ordinary: boo
     let ws = std.path.join(t.path(), "ws")
     check_fixture(ws)?
     let tools = std.path.join(t.path(), "compiler")
-    let compiler = std.path.join(tools, "fake-blood")
-    check_write(compiler, BUILDING_COMPILER)?
-    vein_sys.set_file_executable(compiler, true)?
+    let compiler = check_exe(tools, "fake-blood")
+    vein_fixture.write_tool(compiler, BUILDING_COMPILER)?
     check_write(std.path.join(tools, "blood-dev"), "tool one")?
     if !during.is_empty() { check_write(std.path.join(tools, "during"), during)? }
     let patch = std.sys.EnvPatch.new().set("VEIN_EPHEMERAL", ephemeral)?
@@ -432,9 +432,8 @@ test "vein_runtime an ephemeral run is not hydrated" {
         let t = std.test.TempDir.with_prefix("vein-ephemeral")?
         defer std.test.TempDir.close_quiet(move t)
         let store = check_store(std.path.join(t.path(), "home"))?
-        let compiler = std.path.join(t.path(), "fake-blood")
-        check_write(compiler, FAKE_COMPILER)?
-        vein_sys.set_file_executable(compiler, true)?
+        let compiler = check_exe(t.path(), "fake-blood")
+        vein_fixture.write_tool(compiler, FAKE_COMPILER)?
         let base = std.path.join(t.path(), "base")
         check_project(base, "base")?
         check_that(check_run_automatic(store, base, "check", compiler, "1")?.disposition == .Miss, "seeded")?

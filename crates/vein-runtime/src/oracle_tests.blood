@@ -64,7 +64,8 @@ test "vein_runtime snapshot oracle invalidates on edit, add, delete and mode cha
 
         let chmodded = check_observed(store, ws, blob)?
         vein_sys.set_file_executable(std.path.join(ws, "src/util.blood"), true)?
-        assert check_reads(store, ws, chmodded)? == "directory tree changed or unreadable: Ws:"
+        let mode_result = if vein_sys.is_windows() { "valid" } else { "directory tree changed or unreadable: Ws:" }
+        assert check_reads(store, ws, chmodded)? == mode_result
 
         let linted = check_observed(store, ws, blob)?
         check_write(std.path.join(ws, "blood-lint.json"), "{}")?

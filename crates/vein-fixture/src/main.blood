@@ -1,0 +1,70 @@
+namespace vein_fixture
+
+pub fn write_tool(path: str, body: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        let launcher = "vein-fixture.exe"
+        let bytes = std.sys.Fs.read(launcher)?
+        if body.len() > 65535 { fail std.sys.io(.Invalid, path) }
+        for b in std.bytes.of_str(body) { bytes.push(b) }
+        bytes.push((body.len() % 256).to_u8())
+        bytes.push((body.len() / 256).to_u8())
+        vein_sys.atomic_write(path, bytes.view_of())?
+        let cmd = std.sys.command(path)
+        cmd.args = ["__vein_fixture_preflight"]
+        let status = std.sys.Process.run_status(cmd)?.status
+        if !(status is .Code { code: 0u8 }) { fail std.sys.io(.Invalid, path) }
+    } else {
+        vein_sys.atomic_write(path, std.bytes.of_str(body).view_of())?
+        vein_sys.set_file_executable(path, true)?
+    }
+}
+
+pub fn read_tool(exe: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !vein_sys.is_windows() { return std.sys.Fs.read_text(exe)? }
+    let image = std.sys.Fs.read(exe)?
+    if image.len() < 2 { fail std.sys.io(.Invalid, exe) }
+    let end = image.len() - 2
+    let size = image[end].to_u64() + image[end + 1].to_u64() * 256
+    if size == 0 || size > end { fail std.sys.io(.Invalid, exe) }
+    std.text.from_utf8_slice(image[end - size..end])?.clone()
+}
+
+priv fn launch() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if std.os.args() == ["__vein_fixture_preflight"] { return 0 }
+    let exe = std.sys.Process.self_path()?
+    let body = read_tool(exe)?
+    if body.starts_with("capture-env ") {
+        let name = body[12..body.len()].clone()
+        let dir = vein_sys.parent_dir(exe) ?? "."
+        let log = std.path.join(dir, "argv")
+        let previous: str = if std.sys.Fs.exists(log)? { std.sys.Fs.read_text(log)? } else { "" }
+        std.sys.write_text(log, "$previous${std.text.join(std.os.args(), " ")}\n")?
+        let .Some(bytes) = std.sys.Env.var_bytes(name) else { return 125 }
+        vein_sys.atomic_write(std.path.join(dir, "raw"), bytes.view_of())?
+        return if std.sys.Fs.exists(std.path.join(dir, "die"))? { 143 } else { 7 }
+    }
+    if !body.starts_with("#!/bin/sh") { return 126 }
+    let cmd = std.sys.command(std.sys.Env.var("VEIN_TEST_SHELL") ?? "sh.exe")
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    cmd.args = ["-c", body.clone(), vein_sys.slash_path(exe)]
+    for arg in std.os.args() { cmd.args.push(arg.clone()) }
+    let ran = std.sys.Process.run_status(cmd)?
+    match ran.status {
+        .Code { code } => code,
+        .Signal { number } => 128 + number,
+        .Unknown => 127,
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { launch()? } catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("$path: ${std.sys.IoKind.message(kind)}")
+                127
+            },
+            std.Malformed { .. } => 126,
+        }
+    }
+}

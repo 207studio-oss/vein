@@ -1,7 +1,6 @@
 namespace vein_cli
 
 const BENCH_SAMPLES: u64 = 6
-const ARTIFACT: str = "app"
 const WATCH_POLL_MS: u64 = 100
 const HELPER_TIMEOUT_NS: u64 = 180_000_000_000
 const PRIME_WAIT_NS: u64 = 60_000_000_000
@@ -34,6 +33,10 @@ struct Settings {
 
 pub enum BenchError {
     Setup { detail: str }
+}
+
+priv fn bench_artifact() -> str {
+    if vein_sys.is_windows() { "app.exe" } else { "app" }
 }
 
 priv fn Paired.new() -> Paired { Paired { vein: [], plain: [] } }
@@ -77,7 +80,7 @@ priv fn build_spec(program: str, leading: [str], project: str) -> vein_sys.Comma
     for arg in leading {
         spec.arg(arg)
     }
-    for arg in ["build", "fx.main", "-o", ARTIFACT] {
+    for arg in ["build", "fx.main", "-o", bench_artifact()] {
         spec.arg(arg)
     }
     spec.cwd = project.clone()
@@ -126,7 +129,7 @@ priv fn prime(bench: Bench, home: str) needs { std.sys.Process, std.sys.Env, std
 }
 
 priv fn clear_output(project: str) needs { std.sys.Fs } {
-    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(std.path.join(project, ARTIFACT))
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(std.path.join(project, bench_artifact()))
 }
 
 priv fn clear_state(project: str) needs { std.sys.Fs } {
@@ -136,7 +139,7 @@ priv fn clear_state(project: str) needs { std.sys.Fs } {
 
 priv fn artifact(project: str) -> Vec<u8> needs { std.sys.Fs } fails { BenchError } {
     try {
-        std.sys.Fs.read(std.path.join(project, ARTIFACT))?
+        std.sys.Fs.read(std.path.join(project, bench_artifact()))?
     } catch {
         std.sys.IoError { .. } => fail setup("no build output in $project"),
     }
@@ -193,7 +196,7 @@ priv fn print_ratio(label: str, pairs: Paired) needs { std.sys.Stdio } {
     say("  ${pad(label, 62)}$text\n")
 }
 
-priv fn await_text(path: str, pid: u32, marker: str, count: u64) -> str needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { BenchError } {
+priv fn await_text(path: str, pid: u32, marker: str, count: u64) -> str needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Process } fails { BenchError } {
     let started = std.sys.Clock.now()
     while std.sys.Clock.now() - started < HELPER_TIMEOUT_NS {
         let text: str = try {
@@ -209,7 +212,7 @@ priv fn await_text(path: str, pid: u32, marker: str, count: u64) -> str needs { 
     fail setup("timed out waiting for '$marker' in $path")
 }
 
-priv fn start_helper(spec: vein_sys.CommandSpec, log: str) -> u32 needs { std.sys.Process, std.sys.Env } fails { BenchError } {
+priv fn start_helper(spec: vein_sys.CommandSpec, log: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { BenchError } {
     try {
         spawn_child(spec, .File { path: log.clone() }, .File { path: "$log.err" }, false)?
     } catch {
@@ -217,9 +220,9 @@ priv fn start_helper(spec: vein_sys.CommandSpec, log: str) -> u32 needs { std.sy
     }
 }
 
-priv fn stop_helper(pid: u32) needs { std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+priv fn stop_helper(move child: std.sys.IoChild) needs { std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     try {
-        stop_child(pid)?
+        stop_child(move child)?
     } catch {
         SuperviseError.Failed { detail } => complain(detail),
     }
@@ -401,7 +404,7 @@ priv fn server_command(bench: Bench) -> vein_sys.CommandSpec needs { std.sys.Env
 
 priv fn watch_command(bench: Bench, home: str, project: str) -> vein_sys.CommandSpec needs { std.sys.Env } {
     let spec = bench_spec(bench.vein)
-    for arg in ["watch", SUPERVISED_FLAG, "--poll-ms", "$WATCH_POLL_MS", "--", "build", "fx.main", "-o", ARTIFACT] {
+    for arg in ["watch", SUPERVISED_FLAG, "--poll-ms", "$WATCH_POLL_MS", "--", "build", "fx.main", "-o", bench_artifact()] {
         spec.arg(arg)
     }
     vein_env(bench, mut spec, Settings { home: home.clone() })
@@ -418,8 +421,9 @@ priv fn measure_watch(bench: Bench, mut warming: Vec<u64>, mut problems: Vec<str
     let _ = plain_build(bench, plain)?
     let home = std.path.join(bench.base, "home-watch")
     let log = std.path.join(bench.base, "watch.log")
-    let pid = start_helper(watch_command(bench, home, watched), log)?
-    defer stop_helper(pid)
+    let child = start_helper(watch_command(bench, home, watched), log)?
+    let pid = child.pid()
+    defer stop_helper(move child)
     let first = await_text(log, pid, "vein watch: cycle ", 1)?
     check(mut problems, first.contains(": miss, exit 0, "), "e. the first watch cycle: ${first.trim()}")
 
@@ -522,8 +526,9 @@ priv fn measure(bench: Bench, mut problems: Vec<str>) needs { std.sys.Process, s
     let server_log = std.path.join(bench.base, "serve.log")
     let cold: Vec<(str, str, Paired)> = []
     {
-        let pid = start_helper(server_command(bench), server_log)?
-        defer stop_helper(pid)
+        let child = start_helper(server_command(bench), server_log)?
+        let pid = child.pid()
+        defer stop_helper(move child)
         let url = served_url(await_text(server_log, pid, "http://", 1)?)?
         let file_remote = "file://${std.path.join(bench.base, "file-remote")}"
         cold = measure_cold(bench, warm_home, file_remote, url, mut problems)?
@@ -604,7 +609,7 @@ priv fn bench_in(base: str) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.
 }
 
 pub fn run_bench() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
-    let temp: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let temp = vein_sys.temp_dir()
     let base = vein_sys.unique_staging_path(temp, "vein-bench")
     defer remove_tree_quietly(base)
     try {
