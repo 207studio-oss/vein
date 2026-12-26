@@ -109,7 +109,8 @@ test "vein_runtime the compiler version comes from the binary, not its directory
         let driver = check_exe(root, "vein/vein-blood-driver")
         check_banner_compiler(driver, log, "0.0.19")?
         assert Compiler { path: driver.clone() }.version(cache) == .Some("0.0.19")
-        let expected = if vein_sys.is_windows() { "/${lowered(driver[0..1].clone())} local" } else { "/ local" }
+        let here = std.sys.Fs.resolve(".")?
+        let expected = if vein_sys.is_windows() { "/${lowered(here[0..1].clone())} local" } else { "/ local" }
         assert check_probes(log) == [expected]
         assert Compiler { path: driver.clone() }.version(cache) == .Some("0.0.19")
         assert check_probes(log).len() == 1

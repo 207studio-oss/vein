@@ -292,6 +292,7 @@ test "vein_runtime driver snapshots automatically only after an expensive compil
         let store = check_store(std.path.join(t.path(), "home"))?
         let compiler = check_exe(t.path(), "fake-blood")
         vein_fixture.write_tool(compiler, FAKE_COMPILER)?
+        let _ = prime_toolchain(store, Compiler { path: compiler.clone() })?
 
         let cheap = std.path.join(t.path(), "cheap")
         check_project(cheap, "cheap")?

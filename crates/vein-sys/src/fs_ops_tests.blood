@@ -318,9 +318,13 @@ test "vein_sys private directory rejects files, missing, relative and NUL paths"
         ensure_private_dir(dir)?
         let here = std.sys.Fs.resolve(".")?
         let relative = std.path.relative_in(std.path.host_flavor(), here, std.sys.Fs.resolve(dir)?)
-        assert check_mode(relative)? == check_mode(dir)?
-        assert !is_private_dir(relative)
-        assert check_private_refusal(relative) is .Some(.Invalid)
+        if !is_abs_path(relative) {
+            assert check_mode(relative)? == check_mode(dir)?
+            assert !is_private_dir(relative)
+            assert check_private_refusal(relative) is .Some(.Invalid)
+        }
+        assert !is_private_dir("relative/lib")
+        assert check_private_refusal("relative/lib") is .Some(.Invalid)
         assert !is_private_dir("")
         assert !is_private_dir("$dir\0tail")
         assert check_private_refusal("$dir\0tail") is .Some(_)
