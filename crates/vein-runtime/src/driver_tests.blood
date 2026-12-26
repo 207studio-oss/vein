@@ -292,17 +292,16 @@ test "vein_runtime driver snapshots automatically only after an expensive compil
         let store = check_store(std.path.join(t.path(), "home"))?
         let compiler = check_exe(t.path(), "fake-blood")
         vein_fixture.write_tool(compiler, FAKE_COMPILER)?
-        let _ = prime_toolchain(store, Compiler { path: compiler.clone() })?
-
-        let cheap = std.path.join(t.path(), "cheap")
-        check_project(cheap, "cheap")?
-        check_that(check_run_automatic(store, cheap, "check", compiler, "auto")?.disposition == .Miss, "check_run_automatic(store, cheap, check, compiler, auto)?.disposition == .Miss")?
-        check_that(measured(store, .Sessions)?.count == 0, "measured(store, .Sessions)?.count == 0")?
 
         let never = std.path.join(t.path(), "never")
         check_project(never, "never")?
         check_write(std.path.join(never, "slow"), "")?
         check_that(check_run_automatic(store, never, "check", compiler, "")?.disposition == .Miss, "check_run_automatic(store, never, check, compiler, )?.disposition == .Miss")?
+        check_that(measured(store, .Sessions)?.count == 0, "measured(store, .Sessions)?.count == 0")?
+
+        let cheap = std.path.join(t.path(), "cheap")
+        check_project(cheap, "cheap")?
+        check_that(check_run_automatic(store, cheap, "check", compiler, "auto")?.disposition == .Miss, "check_run_automatic(store, cheap, check, compiler, auto)?.disposition == .Miss")?
         check_that(measured(store, .Sessions)?.count == 0, "measured(store, .Sessions)?.count == 0")?
 
         let costly = std.path.join(t.path(), "costly")
