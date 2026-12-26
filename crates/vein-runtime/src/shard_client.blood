@@ -193,13 +193,43 @@ pub fn run_shard_cc(args: [str]) -> vein_sys.ProcessOutput needs { std.sys.Fs, s
     }
 }
 
-priv fn shard_shim(store: CasStore, exe: str) -> Option<str> needs { std.sys.Fs } {
+priv fn sibling_lld(compiler: str) -> Option<str> needs { std.sys.Fs } {
+    let resolved: str = try {
+        std.sys.Fs.resolve(compiler)?
+    } catch {
+        std.sys.IoError { .. } => compiler.clone(),
+    }
+    let .Some(dir) = vein_sys.parent_dir(resolved) else { return .None }
+    let beside = std.path.join(dir, "ld.lld")
+    let present = try {
+        std.sys.Fs.exists(beside)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if present { .Some(beside) } else { .None }
+}
+
+priv fn pin_shim_linker(shim: str, compiler: str) -> bool needs { std.sys.Fs } {
+    let .Some(dir) = vein_sys.parent_dir(shim) else { return false }
+    let pinned = std.path.join(dir, "ld.lld")
+    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(pinned)
+    let .Some(linker) = sibling_lld(compiler) else { return true }
+    try {
+        std.sys.Fs.symlink(linker, pinned)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn shard_shim(store: CasStore, exe: str, compiler: str) -> Option<str> needs { std.sys.Fs } {
     if std.os.target() is .Windows { return .Some(exe.clone()) }
     let shim = store.path("bin/vein-clang")
     let body = "#!/bin/sh\nexec \"$$VEIN_SHARD_EXE\" __shard-cc \"$$@\"\n"
     try {
         vein_sys.atomic_write(shim, std.bytes.of_str(body).view_of())?
         vein_sys.set_file_executable(shim, true)?
+        if std.os.target() is .Linux && !pin_shim_linker(shim, compiler) { return .None }
         .Some(shim)
     } catch {
         std.sys.IoError { .. } => .None,
@@ -217,7 +247,7 @@ pub fn apply_shard_workers(mut spec: vein_sys.CommandSpec, store: CasStore, loca
     let local_slots: u64 = local_jobs ?? 4
     let combined: u64 = local_slots + pool.remote_slots
     let total_slots: u64 = if combined > 64 { 64 } else { combined }
-    let .Some(shim) = shard_shim(store, vein_exe) else { return }
+    let .Some(shim) = shard_shim(store, vein_exe, pool.local_cc) else { return }
     if std.os.target() is .MacOs && pool.local_cc == "/usr/bin/clang" {
         if std.sys.Env.var("SDKROOT").is_some() { return }
         spec.env("SDKROOT", "/")
