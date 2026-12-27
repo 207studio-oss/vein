@@ -117,7 +117,7 @@ priv fn watch_parts(name: str) -> Vec<str> {
 }
 
 priv fn compiler_watch_leaf(leaf: str) -> bool {
-    leaf == ".blood" || leaf.starts_with(".vein-") || leaf.starts_with(".b2-") || leaf.starts_with(".blood-link-") || leaf.starts_with(".blood-stage-") || leaf.starts_with(".blood-dsym-")
+    leaf == ".blood" || leaf.contains(".blood-tmp") || leaf.starts_with(".vein-") || leaf.starts_with(".b2-") || leaf.starts_with(".blood-link-") || leaf.starts_with(".blood-stage-") || leaf.starts_with(".blood-dsym-")
 }
 
 priv fn ignored_watch_leaf(leaf: str, allowed: Vec<str>) -> bool {
@@ -161,8 +161,10 @@ priv fn ignored_watch_name(name: str, allowed: Vec<str>) -> bool {
     if name.is_empty() || allowed.contains(name) { return true }
     let parts = watch_parts(name)
     if parts.is_empty() { return true }
-    for i in 0..parts.len() - 1 {
-        if parts[i].starts_with(".") { return true }
+    for i in 0..parts.len() {
+        if i + 1 < parts.len() && parts[i].starts_with(".") { return true }
+        if parts[i].contains(".blood-tmp") { return true }
+        if parts[i].ends_with(".dSYM") && allowed.contains(parts[i]) { return true }
     }
     ignored_watch_leaf(parts[parts.len() - 1], allowed)
 }

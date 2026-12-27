@@ -14,6 +14,9 @@ test "vein_runtime compile watch ignores paths under a dot-directory and still s
         check_that(ignored_watch_name(".blood-stage-1-2", allowed), "windows pe stage")?
         check_that(ignored_watch_name("out\\.blood-stage-1-2\\tiny.exe", allowed), "windows pe stage path")?
         check_that(ignored_watch_name(".blood-dsym-1", allowed), "apple dsym stage")?
+        check_that(ignored_watch_name(".tiny.blood-tmp-7270-1", allowed), "atomic write sibling")?
+        check_that(ignored_watch_name("out/.relative.blood-tmp-7443-2", allowed), "nested atomic write sibling")?
+        check_that(!ignored_watch_name(".foo", allowed), "root dot file stays visible")?
         check_that(ignored_watch_event("/tmp/ws", "/tmp/ws", allowed), "watch root")?
         check_that(ignored_watch_event("/tmp/ws", "/tmp/ws/tiny", allowed), "absolute planned output")?
         check_that(!ignored_watch_event("/tmp/ws", "/tmp/ws/blood-lint.json", allowed), "absolute root file")?
@@ -26,6 +29,8 @@ test "vein_runtime compile watch ignores paths under a dot-directory and still s
         let dll: Vec<str> = ["tiny.dll", "tiny.lib", "tiny.pdb", "tiny.dll.dSYM", "tiny.dll.state-abi.json"]
         check_that(ignored_watch_name("tiny.lib", dll), "windows import library")?
         check_that(ignored_watch_name("tiny.dSYM", ["tiny", "tiny.dSYM"]), "apple debug bundle")?
+        check_that(ignored_watch_name("tiny.dSYM/Contents/Info.plist", ["tiny", "tiny.dSYM"]), "apple debug bundle contents")?
+        check_that(!ignored_watch_name("other.dSYM/Contents/Info.plist", ["tiny", "tiny.dSYM"]), "unrelated debug bundle")?
         check_that(!ignored_watch_name("other.lib", dll), "unrelated library")?
         check_that(ignored_watch_event("/tmp/ws", "/elsewhere/file", allowed), "path outside the watch root")?
     }
