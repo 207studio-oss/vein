@@ -11,7 +11,6 @@ import sys
 
 HOST_DEPENDENT = {
     "vein_sys.vein_sys private directory refuses a directory owned by someone else",
-    "vein_runtime.vein_runtime directory stamps reach above the root only when it has no workspace.blood",
     "vein_runtime.vein_runtime a file that passes through the workspace root during the compile stores nothing",
 }
 

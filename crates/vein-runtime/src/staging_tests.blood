@@ -129,11 +129,18 @@ test "vein_runtime directory stamps reach above the root only when it has no wor
         let rules = WalkRules { names: [".git", ".blood", ".swarm-logs"], hidden: [], untraced: [] }
         let passing = std.path.join(above, "workspace.blood")
         let before = directory_stamps(root, rules)?
-        check_write(passing, "Workspace {}\n")?
-        std.sys.Fs.remove(passing)?
-        let after = directory_stamps(root, rules)?
-        check_that(before.above.len() > 1 && before.above[0] != after.above[0], "a transient file above went unseen")?
-        check_that(before.within == after.within, "the root itself did not change")?
+        let seen = false
+        loop (attempt: u64 = 0) {
+            if attempt >= 40 || seen { break }
+            std.sys.Clock.sleep(std.time.millis(10))
+            check_write(passing, "Workspace {}\n")?
+            std.sys.Fs.remove(passing)?
+            let after = directory_stamps(root, rules)?
+            if before.above.len() > 1 && before.above[0] != after.above[0] && before.within == after.within { seen = true }
+            continue(attempt + 1)
+        }
+        check_that(seen, "a transient file above went unseen")?
+        check_that(directory_stamps(root, rules)?.within == before.within, "the root itself did not change")?
 
         check_write(std.path.join(root, "workspace.blood"), FIXTURE_WORKSPACE)?
         std.sys.Fs.make_dir_all(std.path.join(root, ".hidden"))?
