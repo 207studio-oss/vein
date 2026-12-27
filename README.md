@@ -274,7 +274,7 @@ blood test
 python3 docs/media/render.py --check   # SVG charts still match docs/benchmarks/*.csv
 ```
 
-`blood test` runs 387 unit and integration tests, many of them against the real compiler and small fake compilers. Three of them depend on the host: one expects `/root` to be mode `0700`, and two expect a directory's timestamps to change when a file is created and removed within a few milliseconds, which coarse kernel timestamps do not guarantee. They fail on some Linux VMs for that reason; [CONTRIBUTING.md](CONTRIBUTING.md#known-host-dependent-tests) has details.
+`blood test` runs 387 unit and integration tests, many of them against the real compiler and small fake compilers. Two of them depend on the host: one expects `/root` to be mode `0700`, and one expects a directory's timestamps to change when a file is created and removed within a few milliseconds, which coarse kernel timestamps do not guarantee. They fail on some Linux VMs for that reason; [CONTRIBUTING.md](CONTRIBUTING.md#known-host-dependent-tests) has details.
 
 ---
 

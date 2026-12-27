@@ -12,6 +12,7 @@ struct CompileWatch {
     active: bool
     root: str
     before: Vec<str>
+    before_marks: Vec<str>
     rules: WalkRules
     seen: bool
     overflow: bool
@@ -42,6 +43,7 @@ priv fn idle_watch() -> CompileWatch {
         active: false,
         root: "",
         before: [],
+        before_marks: [],
         rules: idle_rules(),
         seen: false,
         overflow: false,
@@ -200,6 +202,7 @@ priv fn start_linux_watch(root: str, rules: WalkRules) -> CompileWatch needs { s
         active: true,
         root: root.clone(),
         before: [],
+        before_marks: [],
         rules: rules.clone(),
         seen: false,
         overflow: false,
@@ -230,6 +233,7 @@ priv fn start_darwin_watch(root: str, rules: WalkRules) -> CompileWatch needs { 
         active: true,
         root: watched,
         before: [],
+        before_marks: [],
         rules: rules.clone(),
         seen: false,
         overflow: false,
@@ -279,6 +283,7 @@ priv fn start_windows_watch(root: str, rules: WalkRules) -> CompileWatch needs {
         active: true,
         root: root.clone(),
         before: [],
+        before_marks: [],
         rules: rules.clone(),
         seen: false,
         overflow: false,
@@ -322,13 +327,56 @@ priv fn start_compile_watch(root: str, rules: WalkRules) -> CompileWatch needs {
             active: true,
             root: root.clone(),
             before: [],
+            before_marks: [],
             rules: rules.clone(),
             seen: false,
             overflow: false,
         }
     }
-    if watch.active { watch.before = listed_names(watch.root, watch.rules) }
+    if watch.active {
+        watch.before = listed_names(watch.root, watch.rules)
+        let marked = watch.before.clone()
+        for dir in watch_dirs(watch.root, watch.rules) {
+            marked.push(dir.clone())
+        }
+        watch.before_marks = listed_marks(marked)
+    }
     watch
+}
+
+priv fn listed_marks(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let marks: Vec<str> = []
+    for path in paths {
+        let key = watch_norm(path)
+        try {
+            match follow_mark(path)? {
+                .Some(mark) => marks.push("$key|${mark_key(mark)}"),
+                .None => {},
+            }
+        } catch {
+            std.sys.IoError { .. } => {},
+        }
+    }
+    marks
+}
+
+priv fn watch_event_path(root: str, name: str) -> str {
+    if vein_sys.is_abs_path(name) || name.starts_with("/") { return watch_norm(name) }
+    watch_norm(std.path.join(root, vein_sys.slash_path(name)))
+}
+
+priv fn watch_event_stale(root: str, before_marks: Vec<str>, name: str) -> bool needs { std.sys.Fs } {
+    if std.os.target() is .Linux || name.is_empty() { return false }
+    let path = watch_event_path(root, name)
+    let mark = try {
+        match follow_mark(path)? {
+            .Some(found) => mark_key(found),
+            .None => return false,
+        }
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    before_marks.contains("$path|$mark")
 }
 
 priv fn linux_event_name(buf: [u8], off: u64, name_len: u64) -> str {
@@ -362,7 +410,7 @@ priv fn linux_watch_drain(mut watch: CompileWatch, allowed: Vec<str>) needs { st
             let name_len = (buf[off + 12].to_u32() | (buf[off + 13].to_u32() << 8) | (buf[off + 14].to_u32() << 16) | (buf[off + 15].to_u32() << 24)).to_u64()
             if (mask & 0x0000_4000) != 0 { watch.overflow = true }
             let name = linux_event_name(buf, off, name_len)
-            if !ignored_watch_event(watch.root, name, allowed) { watch.seen = true }
+            if !ignored_watch_event(watch.root, name, allowed) && !watch_event_stale(watch.root.clone(), watch.before_marks.clone(), name) { watch.seen = true }
             let step = 16 + name_len
             if step == 0 || off + step > total { break }
             continue(off + step)
@@ -411,7 +459,7 @@ priv fn darwin_watch_drain(mut watch: CompileWatch, allowed: Vec<str>, wait: boo
         } catch {
             std.Malformed { .. } => "",
         }
-        if !ignored_watch_event(watch.root, name, allowed) { watch.seen = true }
+        if !ignored_watch_event(watch.root, name, allowed) && !watch_event_stale(watch.root.clone(), watch.before_marks.clone(), name) { watch.seen = true }
     }
 }
 
@@ -433,7 +481,7 @@ priv fn win_name_has_ads(name: str) -> bool {
     name.contains(":")
 }
 
-priv fn win_parse_disturbed(buf: [u8], basic: bool, root: str, allowed: Vec<str>) -> bool {
+priv fn win_parse_disturbed(buf: [u8], basic: bool, root: str, before_marks: Vec<str>, allowed: Vec<str>) -> bool needs { std.sys.Fs } {
     let header: u64 = if basic { 12 } else { 84 }
     let name_len_at: u64 = if basic { 8 } else { 80 }
     let disturbed = false
@@ -445,7 +493,7 @@ priv fn win_parse_disturbed(buf: [u8], basic: bool, root: str, allowed: Vec<str>
         if (name_bytes & 1) != 0 || off + header + name_bytes > buf.len() { return true }
         let directory_update = !basic && action == 3 && (win_u32(buf, off + 56) & 0x0000_0010) != 0
         let name = win_utf16_name(buf, off + header, name_bytes)
-        if !directory_update && !win_name_has_ads(name) && !ignored_watch_event(root, name, allowed) { disturbed = true }
+        if !directory_update && !win_name_has_ads(name) && !ignored_watch_event(root, name, allowed) && !watch_event_stale(root.clone(), before_marks.clone(), name) { disturbed = true }
         if next == 0 { break }
         if (next & 3) != 0 || next < header || off + next > buf.len() { return true }
         continue(off + next)
@@ -495,7 +543,7 @@ priv fn windows_watch_drain(mut watch: CompileWatch, allowed: Vec<str>) needs { 
             } else {
                 let filled = std.bytes.Bytes.new()
                 std.sys.pal_watch_win_cell_copy(cell, result.transferred.to_u64(), mut filled)
-                if win_parse_disturbed(filled.view_of(), watch.win_basic, watch.root, allowed) { watch.seen = true }
+                if win_parse_disturbed(filled.view_of(), watch.win_basic, watch.root.clone(), watch.before_marks.clone(), allowed) { watch.seen = true }
             }
             let mode: std.sys.WinWatchInfoClass = if watch.win_basic { .Basic } else { .Extended }
             let armed = std.sys.pal_watch_win_arm(dir, cell, std.sys.PAL_WATCH_WIN_BUF_CAP, mode)

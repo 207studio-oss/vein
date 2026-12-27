@@ -202,6 +202,8 @@ priv fn stamp_tree(rules: WalkRules, dir: str, prefix: str, visit: (str, FileMar
 }
 
 priv fn directory_stamp(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Windows can report a stale directory timestamp until the directory is enumerated.
+    let _: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(path)
     mark_line(path, mark_of(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?))
 }
 

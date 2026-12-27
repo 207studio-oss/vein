@@ -75,8 +75,7 @@ These tests depend on the host and fail on some Linux VMs without indicating a b
 | Test | Why it can fail |
 | :--- | :--- |
 | `vein_sys private directory refuses a directory owned by someone else` | Uses `/root` as a directory owned by another user with mode 0700; some images make `/root` 0755 |
-| `vein_runtime directory stamps reach above the root only when it has no workspace.blood` | Expects a directory's timestamps to change when a file is created and removed within milliseconds; Linux's coarse timestamps can hide that |
-| `vein_runtime a file that passes through the workspace root during the compile stores nothing` | Same timestamp granularity |
+| `vein_runtime a file that passes through the workspace root during the compile stores nothing` | Expects a directory timestamp to change when a file is created and removed within milliseconds; Linux's coarse timestamps can hide that |
 
 If one of these fails for you, mention it in the pull request; any other failure blocks the merge.
 
