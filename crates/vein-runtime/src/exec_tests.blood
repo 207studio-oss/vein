@@ -2,7 +2,7 @@ namespace vein_runtime
 
 const ENV_PROBE_COMPILER: str = "#!/bin/sh\necho \"$${BLOOD_DAEMON-unset} $${VEIN_DAEMON_SHARED-unset} $$*$${BLOOD_PROFILE_STATS_FD+ STATS}$${BLOOD_PROFILE_ALLOC_SITES+ SITES}$${BLOOD_PROFILE_STATS_PPID+ PPID}\" >> \"$$(dirname \"$$0\")/env.log\"\necho ok\n"
 
-const DAEMON_VARIABLES: str = "BLOOD_DAEMON VEIN_DAEMON VEIN_DAEMON_SHARED BLOOD_DAEMON_IDLE_MS CCC_OVERRIDE_OPTIONS AGENT COLUMNS CI GITHUB_ACTIONS VEIN_DRIVER"
+const DAEMON_VARIABLES: str = "BLOOD_DAEMON VEIN_DAEMON VEIN_DAEMON_SHARED VEIN_NO_DAEMON BLOOD_DAEMON_IDLE_MS CCC_OVERRIDE_OPTIONS AGENT COLUMNS CI GITHUB_ACTIONS VEIN_DRIVER"
 
 priv fn check_clean_patch(set: Vec<(str, str)>) -> std.sys.EnvPatch fails { std.Malformed } {
     let patch = std.sys.EnvPatch.new()
@@ -54,6 +54,8 @@ test "vein_runtime daemon mode follows the request and is shared only when asked
             ("blood", [("VEIN_DAEMON", "shared")], "off"),
             ("blood", [("VEIN_DAEMON", "on")], "off"),
             ("vein-blood-driver", [("VEIN_DAEMON", "1")], "worktree"),
+            ("vein-blood-driver", [("VEIN_NO_DAEMON", "1"), ("VEIN_DAEMON", "shared")], "off"),
+            ("blood", [("VEIN_NO_DAEMON", "1"), ("BLOOD_DAEMON", "1")], "off"),
         ]
         for (name, set, expected) in cases {
             let described: str = std.text.join(["$n=$v" for (n, v) in set], " ")

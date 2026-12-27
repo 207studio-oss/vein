@@ -14,7 +14,7 @@ VEIN is a content-addressed cache in front of the Blood compiler. It accelerates
 | :--- | :--- | :--- |
 | `vein-core` | Pure domain model: BLAKE3 digests and canonical hashing (`digest.blood`), cache identities `UnitSpec`/`ProbeSpec` and generations (`model.blood`), the binary codec (`codec.blood`), workspace-relative paths (`path.blood`), replay validation and fork selection (`validate.blood`), memory admission (`sched.blood`) and byte sizes (`size.blood`). It uses no system services; validation asks an abstract `InputOracle` that `vein-runtime` provides. | nothing |
 | `vein-sys` | OS layer: atomic writes and owner-only (0700) directories (`fs_ops.blood`), exclusive file locks with timed back-off (`lock.blood`), child processes with exit status and peak RSS (`process.blood`), host memory and pressure (`memory.blood`) and host triples (`platform.blood`). | `vein-core` |
-| `vein-runtime` | The cache: store (`store.blood`), workspace snapshots (`snapshot.blood`), toolchain identity (`toolchain.blood`), manifest parsing and checks (`manifest.blood`, `checkout.blood`), invocation classification (`invocation.blood`), the run pipeline (`driver.blood`), output staging and locks (`staging.blood`, `outputs.blood`), singleflight (`singleflight.blood`), admission (`leases.blood`), sessions (`session.blood`, `fork_policy.blood`, `snapshot_job.blood`), library bundles (`bundle.blood`), the remote client (`remote.blood`), the cache server (`server.blood`), distributed shard compilation (`shard_client.blood`, `shard_worker.blood`) and `vein watch` (`watch.blood`). | `vein-core`, `vein-sys`, Blood's `http` and `tls` packages |
+| `vein-runtime` | The cache: store (`store.blood`), workspace snapshots (`snapshot.blood`), toolchain identity (`toolchain.blood`), manifest parsing and checks (`manifest.blood`, `checkout.blood`), invocation classification (`invocation.blood`), the run pipeline (`driver.blood`), direct output writes, backups and locks (`staging.blood`, `outputs.blood`), compile disturbance watches (`compile_watch.blood`), async CAS publish (`publish_job.blood`), singleflight (`singleflight.blood`), admission (`leases.blood`), sessions (`session.blood`, `fork_policy.blood`, `snapshot_job.blood`), library bundles (`bundle.blood`), the remote client (`remote.blood`), the cache server (`server.blood`), distributed shard compilation (`shard_client.blood`, `shard_worker.blood`) and `vein watch` (`watch.blood`). | `vein-core`, `vein-sys`, Blood's `http` and `tls` packages |
 | `vein-cli` | The `vein` command (`cli.blood`) and its reports. | all of the above |
 
 ## The store
@@ -32,8 +32,8 @@ The store root is `$VEIN_HOME`, or `$HOME/.cache/vein` when it is unset (`%LOCAL
 | `leases/` | Live admission leases |
 | `locks/` | Flight locks, probe record locks, library bundle locks and the GC locks |
 | `objs/` | The compiler's object cache (`BLOOD_OBJ_CACHE`) |
-| `tmp/` | Staging for objects being ingested |
-| `staging/` | Compiler outputs before they are stored and installed |
+| `tmp/` | Staging for objects being ingested, output backups, and pending publish tickets |
+| `staging/` | Unused leftover from earlier releases; misses now write the compiler output in place |
 | `lib/` | Sealed library bundles (mode 0700) |
 | `bin/` | On-demand Unix shim (`bin/vein-clang`) created when `VEIN_WORKERS` is active |
 | `shards/` | On-demand worker shard cache index mapping shard keys to compiled object blobs |
@@ -110,12 +110,12 @@ The compiler's version is the `X.Y.Z` in the first line of `<compiler> --version
 2. **Lease the store** and discover the checkout (nearest `workspace.blood`, else `package.blood`).
 3. **Bootstrap (cold store only).** When the store has no generations, no remote is configured, `VEIN_WORKERS` is unset and the toolchain has not been hashed before, VEIN starts the compile right away and hashes the toolchain while the compiler runs, then claims the real key. This is the `overlap=` figure in `VEIN_LOG`.
 4. **Prepare.** Hash the toolchain, snapshot the workspace, run the manifest checks, gather the environment and arguments, and compute the unit and probe.
-5. **Look up locally.** Each generation recorded under the probe is loaded, checked (see [Replay validation](#replay-validation)) and, if it passes, replayed: **hit**.
+5. **Look up locally.** Pending publish tickets are finished first. Each generation recorded under the probe is loaded, checked (see [Replay validation](#replay-validation)) and, if it passes, replayed: **hit**.
 6. **Singleflight.** Take the probe's flight lock. If another process holds it, wait for it, then look up again: **coalesced**.
 7. **Remote.** If `VEIN_REMOTE_URL` is set, pull the probe, its generations and their blobs, verify them and replay: **remote-hit**.
 8. **Lock the outputs.** Take per-path output locks for every file the build will write (waiting up to `VEIN_OUTPUT_LOCK_MS`, default 30 minutes). If another build wrote them in the meantime, look up again.
-9. **Compile (miss).** Restore a stored session into the worktree if the fork policy allows it, take an admission lease, wire `VEIN_WORKERS` shard compilation if configured, run the compiler with its outputs redirected into private staging under the store, then check that nothing traced changed during the compile.
-10. **Publish.** Store the outputs, stdout and stderr as blobs, record a generation under the probe, push it if `VEIN_REMOTE_WRITE=1`, and install the staged outputs into the workspace by rename.
+9. **Compile (miss).** Restore a stored session into the worktree if the fork policy allows it, take an admission lease, wire `VEIN_WORKERS` shard compilation if configured, copy any existing output aside, and run the compiler so it writes the planned `-o` path directly. A native directory watch (inotify on Linux, FSEvents on macOS, ReadDirectoryChanges on Windows) records unexpected creates, writes and deletes during the compile. A failed compile restores the copied output.
+10. **Publish.** Capture the outputs into a ticket under `tmp/`, then start a detached `vein __publish` child with standard input, output and error closed. The child hashes the outputs, stores the blobs, records the generation and updates the probe index. `VEIN_SYNC_SNAPSHOT=1` keeps publish and the `.blood` snapshot on the calling process. A later `vein` command that needs the store finishes any unfinished ticket itself. Ticket files are written with atomic rename. If `VEIN_REMOTE_WRITE=1`, the miss waits for publish and then pushes the generation.
 
 What is never stored, even though the run is a miss:
 
@@ -157,7 +157,7 @@ The Blood compiler keeps incremental state in `.blood/store-main` inside each wo
 - A session belongs to a session unit: the package names, the digests of all manifests and `package.lock`, and the compiler role. VEIN keeps the 3 newest per unit.
 - Restoring picks the kept session that shares the most source files with the worktree, and needs at least 2 (`select_fork_base` in `validate.blood`). It never touches a worktree that already has a live `.blood/store-main`.
 - `VEIN_FORK=0` never snapshots or restores, `VEIN_FORK=1` always does, `VEIN_FORK=auto` snapshots only after compiles of 1.5 s or more, and the unset default is never (`fork_policy.blood`). `VEIN_EPHEMERAL` (set and not `0`) disables both. `lint` never restores.
-- A due snapshot runs in a detached `vein __snapshot` child so the foreground miss can return after publishing the output. `VEIN_SYNC_SNAPSHOT=1` keeps the snapshot on the calling process. The miss path and the snapshot child share a per-worktree lock. The child copies `.blood/store-main` under that lock, releases it, and then writes the session from the copy, so a follow-up build is not held for the rest of the snapshot. If the worktree sources changed before the copy, the child drops the stale ticket (`snapshot_job.blood`).
+- A due snapshot runs in a detached `vein __snapshot` child so the foreground miss can return after the compiler exits. `VEIN_SYNC_SNAPSHOT=1` keeps publish and the snapshot on the calling process. The miss path and the snapshot child share a per-worktree lock. The child copies `.blood/store-main` under that lock, releases it, and then writes the session from the copy, so a follow-up build is not held for the rest of the snapshot. If the worktree sources changed before the copy, the child drops the stale ticket (`snapshot_job.blood`).
 - A run that restored a session is logged as `miss forked`.
 
 ## Watch pre-warm
@@ -172,7 +172,7 @@ With `vein-blood-driver`, `vein toolchain prime --deps` asks the driver to seal 
 
 VEIN runs `VEIN_BLOOD_BIN` if set (a bare name is looked up on `PATH`, never in the working directory); otherwise `vein-blood-driver` beside the `vein` executable, then `~/.local/bin/vein-blood-driver` (both skipped with `VEIN_DRIVER=0`), then `blood` on `PATH` (`toolchain.blood`).
 
-The daemon mode decides whether the compiler may use a resident daemon (`exec.blood`): `off`, `worktree` (one per worktree) or `shared` (one daemon for every worktree, which needs `vein-blood-driver`). `vein-blood-driver` defaults to `worktree` and stock `blood` to `off`. `VEIN_DAEMON=shared|on|1|off|0` and `BLOOD_DAEMON` override it, and the daemon is turned off when `CCC_OVERRIDE_OPTIONS`, `AGENT` or `COLUMNS` is set, because a resident daemon would not see them. The mode is part of the key. `vein daemon start|stop|status` passes `daemon <action>` to the compiler.
+The daemon mode decides whether the compiler may use a resident daemon (`exec.blood`): `off`, `worktree` (one per worktree) or `shared` (one daemon for every worktree, which needs `vein-blood-driver`). `vein-blood-driver` defaults to `worktree` and stock `blood` to `off`. Stock Blood 0.0.22 refuses the daemon for `--release` builds, so a stock release miss always compiles in process. The driver daemon accepts `--release` builds and still refuses `--emit-ir` and `--pgo=use`. `VEIN_DAEMON=shared|on|1|off|0` and `BLOOD_DAEMON` override the mode, `BLOOD_DAEMON=0` and `VEIN_NO_DAEMON=1` force it off, and the daemon is turned off when `CCC_OVERRIDE_OPTIONS`, `AGENT` or `COLUMNS` is set, because a resident daemon would not see them. Blood itself falls back to an in-process compile when the daemon cannot serve the request. The mode is part of the key. `vein daemon start|stop|status` passes `daemon <action>` to the compiler.
 
 ## Remote cache
 

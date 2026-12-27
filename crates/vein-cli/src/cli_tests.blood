@@ -31,6 +31,7 @@ priv fn check_shape(args: [str]) -> str {
             .Bench { supervised } => if supervised { "bench supervised" } else { "bench" },
             .ShardCc { args } => "shard-cc ${std.text.join(args, " ")}",
             .Snapshot { ticket } => "snapshot $ticket",
+            .Publish { ticket } => "publish $ticket",
             .Prewarm { args } => "prewarm ${std.text.join(args, "|")}",
         }
     } catch {
@@ -152,8 +153,9 @@ test "vein_cli help describes --deps, the library bundle and the daemon rule" {
     }
 }
 
-test "vein_cli parses hidden snapshot and prewarm commands" {
+test "vein_cli parses hidden snapshot, publish and prewarm commands" {
     assert check_line("__snapshot /tmp/ticket") == "snapshot /tmp/ticket"
+    assert check_line("__publish /tmp/ticket") == "publish /tmp/ticket"
     assert check_line("__prewarm -- build") == "prewarm build"
     assert check_line("__prewarm check") == "prewarm check"
 }

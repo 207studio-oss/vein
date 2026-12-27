@@ -70,8 +70,11 @@ environment:
                            or VEIN_REMOTE_TOKEN for bearer auth
   VEIN_FORK                0 never, 1 always reuse another worktree's .blood;
                            unset: only after compiles of 1.5 s or more
-  VEIN_SYNC_SNAPSHOT=1     finish the .blood snapshot before exit; otherwise
-                           VEIN snapshots in a detached background process
+  VEIN_SYNC_SNAPSHOT=1     finish CAS publish and the .blood snapshot before
+                           exit; otherwise both run in detached background
+                           processes
+  VEIN_NO_DAEMON=1         force the compiler daemon off, even if
+                           BLOOD_DAEMON=1 or VEIN_DAEMON asks for it
   VEIN_EPHEMERAL           set and not 0: a throwaway run; no compiler state is
                            restored or saved for reuse
   VEIN_OUTPUT_LOCK_MS      how long to wait for another build of the same output
@@ -113,6 +116,7 @@ pub enum Command {
     Watch { poll_ms: u64, args: Vec<str>, supervised: bool }
     Bench { supervised: bool }
     Snapshot { ticket: str }
+    Publish { ticket: str }
     Prewarm { args: Vec<str> }
 }
 
@@ -355,6 +359,10 @@ pub fn parse(args: [str]) -> Command fails { UsageError } {
             if args.len() != 2 { fail UsageError.UnexpectedArgument { command: "__snapshot".clone() } }
             .Snapshot { ticket: args[1].clone() }
         }
+        "__publish" => {
+            if args.len() != 2 { fail UsageError.UnexpectedArgument { command: "__publish".clone() } }
+            .Publish { ticket: args[1].clone() }
+        }
         "__prewarm" => parse_prewarm(args)?,
         _ => {
             if name.starts_with("-") { fail UsageError.UnknownFlag { command: "vein", flag: flag_name(name) } }
@@ -463,6 +471,7 @@ priv fn execute(command: Command) -> u8 needs { std.os.Libc, std.sys.Process, st
         }
         .Bench { supervised } => if supervised { run_bench() } else { run_supervised(.Bench, ["bench", SUPERVISED_FLAG]) },
         .Snapshot { ticket } => vein_runtime.run_snapshot_ticket(ticket),
+        .Publish { ticket } => vein_runtime.run_publish_ticket(ticket),
         .Prewarm { args } => {
             let store = try {
                 vein_runtime.CasStore.open(required(root)?)?

@@ -34,6 +34,10 @@ TMP_BIN="$INSTALL_DIR/.vein-blood-driver.tmp.$$"
 TMP_STD="$INSTALL_DIR/.std-store.tmp.$$"
 rm -rf "$TMP_BIN" "$TMP_STD"
 
+if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && [ -z "${BLOOD_CPU:-}" ]; then
+  export BLOOD_CPU=x86-64-v3
+fi
+
 PGO_DEFAULT=0
 if [ "$(uname -s)" = Darwin ]; then PGO_DEFAULT=1; fi
 PGO="${VEIN_DRIVER_PGO:-$PGO_DEFAULT}"
@@ -42,7 +46,23 @@ if [ "$PGO" != 0 ]; then
   if [ "$(uname -s)" = Darwin ]; then
     PROFDATA_TOOL="$(xcrun --find llvm-profdata 2>/dev/null || true)"
   else
-    PROFDATA_TOOL="$(command -v "$("${BLOOD_CC:-clang}" -print-prog-name=llvm-profdata 2>/dev/null)" || true)"
+    printed="$("${BLOOD_CC:-clang}" -print-prog-name=llvm-profdata 2>/dev/null || true)"
+    if [ -n "$printed" ] && [ -x "$printed" ]; then
+      PROFDATA_TOOL="$printed"
+    elif [ -n "$printed" ]; then
+      PROFDATA_TOOL="$(command -v "$printed" 2>/dev/null || true)"
+    fi
+    if [ -z "$PROFDATA_TOOL" ]; then
+      PROFDATA_TOOL="$(command -v llvm-profdata 2>/dev/null || true)"
+    fi
+    if [ -z "$PROFDATA_TOOL" ]; then
+      for candidate in llvm-profdata-19 llvm-profdata-18 llvm-profdata-17 llvm-profdata-16; do
+        PROFDATA_TOOL="$(command -v "$candidate" 2>/dev/null || true)"
+        if [ -n "$PROFDATA_TOOL" ]; then
+          break
+        fi
+      done
+    fi
   fi
   if [ -z "$PROFDATA_TOOL" ]; then
     echo "vein driver sync: llvm-profdata not found; building without PGO, the driver will compile slower than stock blood" >&2

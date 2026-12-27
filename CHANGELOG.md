@@ -2,6 +2,15 @@
 
 All notable changes to VEIN are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Changed
+
+- A miss lets the compiler write the planned output path directly, keeps a copy of any previous output so a failed compile can restore it, and watches the workspace for unexpected file changes during the compile.
+- CAS publish (hashing outputs, writing blobs, recording the generation and updating the probe index) runs in a detached `vein __publish` child. `VEIN_SYNC_SNAPSHOT=1` keeps publish and the `.blood` snapshot on the calling process. Lookup, `status`, `du` and `verify` finish any pending publish ticket first.
+- `VEIN_NO_DAEMON=1` forces the compiler daemon off.
+- `patches/vein-driver.patch` applies to Blood 0.0.22. The driver daemon accepts `--release` builds. `scripts/sync-driver.sh` finds `llvm-profdata` when Clang prints a bare tool name, and on Linux x86_64 it builds the driver for `x86-64-v3`, matching the official Blood release.
+
 ## v0.2.1 - 2026-12-26
 
 ### Added

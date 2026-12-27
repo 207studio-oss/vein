@@ -44,7 +44,7 @@ Blood's compiler keeps its incremental state in each checkout's `.blood/` direct
 - **Sound, or it steps aside.** VEIN caches only what it can trace: Blood sources, manifests, the lock file, the compiler and its standard library, the host C toolchain and the compiler's environment. When a compile could read something else (a target for another OS, native link inputs for the target OS, untraceable `BLOOD_*` paths, unknown flags, outputs outside the workspace), VEIN *bypasses*: it runs the compiler exactly as you invoked it and stores nothing. Every replay re-checks the recorded reads and re-hashes every object it replays.
 - **One compile for N concurrent builders.** A per-key flight lock lets one process compile while the others wait and replay its result. Four worktrees building the same commit at once on an empty store shared one compile and finished in **50.8 s** of wall time instead of **233.6 s**; the compile itself was not faster. A cross-process admission gate leases memory from recorded RSS peaks and live host pressure to keep concurrent compiles from pushing the machine into swap.
 - **Warp Remote CAS.** `vein serve` is a built-in HTTP/1.1 cache server; `file://` remotes work on a shared volume. Every downloaded object is verified against its BLAKE3 digest before use. A remote cache hit on an empty local store (loopback) replayed the release build in **258 ms**, without compiling.
-- **Optional patched driver.** `scripts/sync-driver.sh` builds `vein-blood-driver`, Blood 0.0.19 with [`patches/vein-driver.patch`](patches/vein-driver.patch), which lets one resident compiler daemon serve every worktree and adds sealed library bundles. VEIN finds it automatically and also works with stock `blood`.
+- **Optional patched driver.** `scripts/sync-driver.sh` builds `vein-blood-driver`, Blood 0.0.22 with [`patches/vein-driver.patch`](patches/vein-driver.patch), which lets the resident compiler daemon serve `--release` builds, lets one shared daemon serve every worktree, and adds sealed library bundles. VEIN finds it automatically and also works with stock `blood`.
 
 ---
 
@@ -123,7 +123,7 @@ VEIN_INSTALL_DIR="$HOME/.local/bin" ./scripts/sync-driver.sh
 install -m 0755 vein "$HOME/.local/bin/vein"
 ```
 
-The script clones the Blood tag that matches your `blood --version`, applies `patches/vein-driver.patch`, builds the driver with your stock compiler and seals its standard library into `std-store/` beside it. It compiles the whole Blood compiler. On macOS it does so twice, for ThinLTO and PGO: on an Apple M4 Mac mini under other load that took 9 minutes with a peak resident size of 5.8 GiB. Elsewhere, or with `VEIN_DRIVER_PGO=0`, it builds once (5.5 minutes and more than 8 GB of RAM on a 4-vCPU Linux VM) and the driver compiles slower than stock `blood`; `VEIN_DRIVER_PGO=1` opts in on Linux, where it has not been tested. VEIN looks for `vein-blood-driver` beside the `vein` executable, then in `~/.local/bin`, then falls back to `blood` on `PATH` (set `VEIN_BLOOD_BIN` to choose explicitly).
+The script clones the Blood tag that matches your `blood --version`, applies `patches/vein-driver.patch`, builds the driver with your stock compiler and seals its standard library into `std-store/` beside it. It compiles the whole Blood compiler. On macOS it does so twice, for ThinLTO and PGO: on an Apple M4 Mac mini under other load that took 9 minutes with a peak resident size of 5.8 GiB. Elsewhere, or with `VEIN_DRIVER_PGO=0`, it builds once (5.5 minutes and more than 8 GB of RAM on a 4-vCPU Linux VM) and the driver compiles slower than stock `blood`. `VEIN_DRIVER_PGO=1` opts in on Linux; the script looks for `llvm-profdata` beside Clang and for versioned names such as `llvm-profdata-19`. On Linux x86_64 the driver is built for `x86-64-v3`, the same ISA as the official Blood release. VEIN looks for `vein-blood-driver` beside the `vein` executable, then in `~/.local/bin`, then falls back to `blood` on `PATH` (set `VEIN_BLOOD_BIN` to choose explicitly).
 
 ### 3. Check the setup
 
@@ -221,7 +221,7 @@ Each `vein blood` invocation is classified (only `build`, `check`, `test` and `l
 | [`crates/vein-sys`](crates/vein-sys) | OS layer: atomic writes, owner-only directories, file locks, processes with peak RSS, host memory and pressure. |
 | [`crates/vein-runtime`](crates/vein-runtime) | The cache: CAS store, workspace and toolchain hashing, the driver pipeline, singleflight, admission leases, sessions and forking, library bundles, the remote client and the `vein serve` server. |
 | [`crates/vein-cli`](crates/vein-cli) | The `vein` command: `blood`, `doctor`, `status`, `du`, `verify`, `gc`, `serve`, `toolchain prime`, `daemon`, `watch`, `bench`. |
-| [`patches/vein-driver.patch`](patches/vein-driver.patch) | Changes to Blood 0.0.19 that make `vein-blood-driver`: library bundles (`--lib-bundle`) and a shared resident daemon. |
+| [`patches/vein-driver.patch`](patches/vein-driver.patch) | Changes to Blood 0.0.22 that make `vein-blood-driver`: library bundles (`--lib-bundle`) and a shared resident daemon. |
 | [`scripts/sync-driver.sh`](scripts/sync-driver.sh) | Builds and installs `vein-blood-driver` and its `std-store/` for the Blood version on your `PATH`. |
 
 ---
@@ -254,7 +254,7 @@ Every flag, environment variable, bypass reason and exit code: **[docs/CLI.md](d
 - **No copy-on-write.** Replays copy verified blobs into staging and install them by atomic rename.
 - **The library bundle did not pay off on a single zero-cache build.** `vein toolchain prime --deps` took 76.4 s, and the zero-cache build after it took 48.9 s (vs 52.1 s for a plain VEIN zero-cache build) and produced a different binary hash. It is optional.
 - **One benchmark workspace, one machine.** The numbers come from one 22k-LOC workspace on one Linux x86-64 VM that was not idle (1-minute load averages are in the raw CSV), and the Warp Remote CAS numbers are remote cache hits from a loopback server, so they include no network latency.
-- **Pre-alpha upstream.** Blood is early pre-alpha and VEIN tracks it exactly: the patch and the store format target Blood 0.0.19.
+- **Pre-alpha upstream.** Blood is early pre-alpha and VEIN tracks it exactly: the patch and the store format target Blood 0.0.22.
 
 ---
 

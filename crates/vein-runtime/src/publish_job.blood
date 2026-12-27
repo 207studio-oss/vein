@@ -1,0 +1,328 @@
+namespace vein_runtime
+
+priv const PUBLISH_TICKET_MAGIC: str = "VEIN-PUBLISH-1"
+priv const PUBLISH_LOCK_WAIT_MS: u64 = 30_000
+priv const PUBLISH_PREFIX: str = "vein-publish"
+
+priv fn publish_dir(store: CasStore) -> str {
+    store.path("tmp")
+}
+
+priv fn pending_tickets(store: CasStore) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    try {
+        for entry in std.sys.Fs.list(publish_dir(store))? {
+            if entry.kind is .Dir && entry.name.starts_with(".$PUBLISH_PREFIX.") {
+                found.push(std.path.join(publish_dir(store), entry.name))
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+    found.sort()
+    found
+}
+
+priv fn encode_read(read: vein_core.Read) -> str {
+    match read {
+        .File { path, digest } => "F\t${path.root().tag()}\t${path.rel()}\t${digest.to_hex()}",
+        .Tree { path, digest } => "T\t${path.root().tag()}\t${path.rel()}\t${digest.to_hex()}",
+        .RootValue { root, digest } => "R\t${root.tag()}\t-\t${digest.to_hex()}",
+    }
+}
+
+priv fn decode_root_path(tag: str, rel: str) -> Option<vein_core.RPath> {
+    let parsed = try {
+        std.num.parse_u64(tag)?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    let .Some(root) = vein_core.Root.from_tag(parsed.to_u8()) else { return .None }
+    try {
+        .Some(vein_core.RPath.new(root, rel)?)
+    } catch {
+        vein_core.RPathError.InteriorNul | vein_core.RPathError.AbsolutePath | vein_core.RPathError.DriveLetter | vein_core.RPathError.DotSegment | vein_core.RPathError.EmptySegment => .None,
+    }
+}
+
+priv fn decode_read(line: str) -> Option<vein_core.Read> {
+    let parts = line.split("\t")
+    if parts.len() != 4 { return .None }
+    let digest = try {
+        vein_core.Digest.from_hex(parts[3])?
+    } catch {
+        vein_core.DigestError.InvalidLength(_) | vein_core.DigestError.InvalidHexByte(_) => return .None,
+    }
+    if parts[0] == "R" {
+        let tag = try {
+            std.num.parse_u64(parts[1])?
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } => return .None,
+        }
+        let .Some(root) = vein_core.Root.from_tag(tag.to_u8()) else { return .None }
+        return .Some(.RootValue { root, digest })
+    }
+    let .Some(path) = decode_root_path(parts[1], parts[2]) else { return .None }
+    if parts[0] == "F" { return .Some(.File { path, digest }) }
+    if parts[0] == "T" { return .Some(.Tree { path, digest }) }
+    .None
+}
+
+priv fn capture_output(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Preserve })?
+}
+
+struct PublishTicket {
+    store: str
+    ws: str
+    unit: vein_core.UnitId
+    probe: vein_core.ProbeId
+    reads: Vec<vein_core.Read>
+    outputs: Vec<(str, str, bool)>
+    stdout: str
+    stderr: str
+    exit_code: i32
+    dir: str
+}
+
+priv fn is_executable_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        vein_sys.is_executable_file(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn encode_publish_ticket(store: CasStore, prepared: Prepared, staging: Staging, out: vein_sys.ProcessOutput, dir: str) -> str needs { std.sys.Fs } {
+    let lines: Vec<str> = [
+        PUBLISH_TICKET_MAGIC,
+        store.root(),
+        prepared.checkout.root.clone(),
+        prepared.unit.digest.to_hex(),
+        prepared.probe.digest.to_hex(),
+        "${out.exit_code}",
+        std.path.join(dir, "stdout"),
+        std.path.join(dir, "stderr"),
+        "${prepared.evidence.snapshot.reads.len()}",
+    ]
+    for read in prepared.evidence.snapshot.reads {
+        lines.push(encode_read(read))
+    }
+    lines.push("${staging.outputs.len()}")
+    for i in 0..staging.outputs.len() {
+        let output = staging.outputs[i]
+        let captured = std.path.join(dir, "out-$i")
+        let executable: str = if is_executable_quiet(output.at) { "1" } else { "0" }
+        lines.push("${output.dest}\t$captured\t$executable")
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn decode_publish_ticket(text: str, dir: str) -> Option<PublishTicket> {
+    let lines = text.split("\n")
+    if lines.len() < 9 || lines[0] != PUBLISH_TICKET_MAGIC { return .None }
+    let unit = try {
+        vein_core.UnitId { digest: vein_core.Digest.from_hex(lines[3])? }
+    } catch {
+        vein_core.DigestError.InvalidLength(_) | vein_core.DigestError.InvalidHexByte(_) => return .None,
+    }
+    let probe = try {
+        vein_core.ProbeId { digest: vein_core.Digest.from_hex(lines[4])? }
+    } catch {
+        vein_core.DigestError.InvalidLength(_) | vein_core.DigestError.InvalidHexByte(_) => return .None,
+    }
+    let exit_code = try {
+        std.num.parse_i64(lines[5])?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    let read_count = try {
+        std.num.parse_u64(lines[8])?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    let reads: Vec<vein_core.Read> = []
+    let at: u64 = 9
+    for _i in 0..read_count {
+        if at >= lines.len() { return .None }
+        let .Some(read) = decode_read(lines[at]) else { return .None }
+        reads.push(read)
+        at += 1
+    }
+    if at >= lines.len() { return .None }
+    let output_count = try {
+        std.num.parse_u64(lines[at])?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    at += 1
+    let outputs: Vec<(str, str, bool)> = []
+    for _i in 0..output_count {
+        if at >= lines.len() { return .None }
+        let parts = lines[at].split("\t")
+        if parts.len() != 3 { return .None }
+        outputs.push((parts[0].clone(), parts[1].clone(), parts[2] == "1"))
+        at += 1
+    }
+    .Some(PublishTicket {
+        store: lines[1].clone(),
+        ws: lines[2].clone(),
+        unit,
+        probe,
+        reads,
+        outputs,
+        stdout: lines[6].clone(),
+        stderr: lines[7].clone(),
+        exit_code: exit_code.to_i32(),
+        dir: dir.clone(),
+    })
+}
+
+priv fn write_publish_ticket(store: CasStore, prepared: Prepared, staging: Staging, out: vein_sys.ProcessOutput) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    try {
+        std.sys.Fs.make_dir_all(publish_dir(store))?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let dir = vein_sys.unique_staging_path(publish_dir(store), PUBLISH_PREFIX)
+    try {
+        vein_sys.ensure_private_dir(dir)?
+        for i in 0..staging.outputs.len() {
+            capture_output(staging.outputs[i].at, std.path.join(dir, "out-$i"))?
+        }
+        vein_sys.atomic_write(std.path.join(dir, "stdout"), out.stdout.view_of())?
+        vein_sys.atomic_write(std.path.join(dir, "stderr"), out.stderr.view_of())?
+        vein_sys.atomic_write(std.path.join(dir, "ticket"), std.bytes.of_str(encode_publish_ticket(store, prepared, staging, out, dir)).view_of())?
+        .Some(dir)
+    } catch {
+        std.sys.IoError { .. } => {
+            remove_tree_quiet(dir)
+            .None
+        },
+    }
+}
+
+priv fn publish_from_ticket(ticket: PublishTicket) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let store = try {
+        CasStore.open(ticket.store)?
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => return false,
+    }
+    let needles = checkout_needles(ticket.ws)
+    try {
+        let outputs: Vec<vein_core.OutputArtifact> = []
+        let tainted = false
+        let roots = RootMap.new()
+        roots.bind(.Ws, ticket.ws)
+        for output in ticket.outputs {
+            let put = store.put_file_and_scan(output.1, needles.view_of())?
+            let .Some(at) = roots.relativize(output.0) else { return false }
+            outputs.push(vein_core.OutputArtifact { path: at.clone(), blob: put.digest, size: put.size, executable: output.2 })
+            if put.tainted { tainted = true }
+        }
+        let stdout = std.sys.Fs.read(ticket.stdout)?
+        let stderr = std.sys.Fs.read(ticket.stderr)?
+        for needle in needles {
+            let bytes = std.bytes.of_str(needle)
+            if contains_bytes(stdout.view_of(), bytes.view_of()) || contains_bytes(stderr.view_of(), bytes.view_of()) {
+                tainted = true
+            }
+        }
+        let reads: Vec<vein_core.Read> = [r.clone() for r in ticket.reads]
+        if tainted { reads.push(.RootValue { root: .Ws, digest: root_value_of(ticket.ws) }) }
+        let generation = vein_core.Generation {
+            unit: ticket.unit,
+            probe: ticket.probe,
+            reads,
+            outputs,
+            stdout: store.put_bytes(stdout.view_of())?,
+            stderr: store.put_bytes(stderr.view_of())?,
+            exit_code: ticket.exit_code,
+        }
+        let digest = store.put_generation(generation)?
+        store.record_probe(ticket.probe, digest)?
+        true
+    } catch {
+        StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } | std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn finish_publish_dir(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let ticket_path = std.path.join(dir, "ticket")
+    if !path_exists(ticket_path) {
+        remove_tree_quiet(dir)
+        return
+    }
+    let held = try {
+        Option.Some(vein_sys.FileLock.acquire(std.path.join(dir, "lock"), PUBLISH_LOCK_WAIT_MS)?)
+    } catch {
+        vein_sys.LockError.Timeout { .. } | vein_sys.LockError.Io { .. } => Option<vein_sys.FileLock>.None,
+    }
+    if held is .None {
+        release_publish_lock(move held)
+        return
+    }
+    defer release_publish_lock(move held)
+    if !path_exists(ticket_path) { return }
+    let text = try {
+        std.sys.Fs.read_text(ticket_path)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            remove_tree_quiet(dir)
+            return
+        },
+    }
+    let .Some(ticket) = decode_publish_ticket(text, dir) else {
+        remove_tree_quiet(dir)
+        return
+    }
+    if publish_from_ticket(ticket) {
+        remove_tree_quiet(dir)
+    }
+}
+
+priv fn release_publish_lock(move held: Option<vein_sys.FileLock>) needs { std.sys.Fs } {
+    match move held {
+        .Some(lock) => vein_sys.FileLock.release(move lock),
+        .None => {}
+    }
+}
+
+pub fn run_publish_ticket(dir: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    finish_publish_dir(dir)
+    0
+}
+
+pub fn await_pending_publishes(store: CasStore) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    for dir in pending_tickets(store) {
+        finish_publish_dir(dir)
+    }
+}
+
+priv fn spawn_publish(store: CasStore, dir: str, cwd: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let .Some(exe) = snapshot_exe() else { return false }
+    let spec = vein_sys.CommandSpec.new(exe)
+    spec.arg("__publish")
+    spec.arg(dir.clone())
+    spec.cwd = cwd.clone()
+    spec.env("VEIN_HOME", store.root())
+    spec.env("VEIN_SYNC_SNAPSHOT", "1")
+    try {
+        let _ = vein_sys.spawn_detached(spec)?
+        true
+    } catch {
+        vein_sys.ProcessError.ProgramNotFound { .. } | vein_sys.ProcessError.BadWorkingDirectory { .. } | vein_sys.ProcessError.BadEnvironment { .. } | vein_sys.ProcessError.Spawn { .. } | vein_sys.ProcessError.Io { .. } => false,
+    }
+}
+
+priv fn publish_after_miss(store: CasStore, prepared: Prepared, staging: Staging, out: vein_sys.ProcessOutput) -> Recorded needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc } {
+    let .Some(dir) = write_publish_ticket(store, prepared, staging, out) else {
+        return unrecorded("not stored: cannot capture the compile outputs")
+    }
+    if sync_snapshot() || !spawn_publish(store, dir, prepared.checkout.root) {
+        finish_publish_dir(dir)
+        if path_exists(dir) { return unrecorded("not stored: store object unusable") }
+        return Recorded { digest: .None, note: "" }
+    }
+    Recorded { digest: .None, note: "" }
+}

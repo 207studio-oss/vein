@@ -231,7 +231,10 @@ test "vein_runtime peak memory is recorded unless a daemon may have compiled" {
             check_peak("check", [("CI", "1")], true, ordinary)?
             check_peak("check", [("VEIN_DAEMON", "0")], true, ordinary)?
             check_peak("check", [("VEIN_DAEMON", "shared"), ("CI", "1")], false, ordinary)?
-            check_peak("build", [], true, ordinary)?
+            check_peak("build", [], false, ordinary)?
+            check_peak("build", [("CI", "1")], true, ordinary)?
+            check_peak("build", [("VEIN_DAEMON", "0")], true, ordinary)?
+            check_peak("build", [("VEIN_NO_DAEMON", "1")], true, ordinary)?
             check_peak("build --dev", [], false, ordinary)?
             check_peak("build --dev", [("GITHUB_ACTIONS", "true")], true, ordinary)?
         }

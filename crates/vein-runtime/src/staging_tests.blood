@@ -187,8 +187,8 @@ priv fn check_reads_unstaged(on: Bench, command: str, installed: str, leaf: str)
         let outcome = run_blood(args.view_of(), on.ws, on.store.duplicate())?
         let target = check_staged_target(check_argv(on.tools)[check_argv(on.tools).len() - 1])
         check_that(outcome.disposition == .Miss && outcome.exit_code == 0 && outcome.note == "", "$command: ${outcome.note}")?
-        check_that(vein_sys.is_abs_path(target) && below(on.ws, target).is_none() && leaf_of(target) == check_exe_name(leaf), "$command compiled into $target")?
-        check_that(!path_exists(target) && check_names(on.store.path("staging")).is_empty(), "$command left staging behind")?
+        check_that(leaf_of(target) == check_exe_name(leaf) || target.ends_with(leaf) || target.ends_with(check_exe_name(leaf)), "$command compiled into $target")?
+        check_that(path_exists(check_exe(on.ws, installed)) && check_names(on.store.path("staging")).is_empty(), "$command left staging behind")?
         let path = check_exe(on.ws, installed)
         check_that(check_read(path)? == "built\n" && vein_sys.is_executable_file(path)?, "$command: artifact or mode")?
         std.sys.Fs.remove(path)?
@@ -201,7 +201,7 @@ priv fn check_reads_unstaged(on: Bench, command: str, installed: str, leaf: str)
     }
 }
 
-test "vein_runtime a build compiles outside the workspace and reads like an unstaged one" {
+test "vein_runtime a build writes the target output and reads like an unstaged one" {
     provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-staged")?
         defer std.test.TempDir.close_quiet(move t)
@@ -227,7 +227,7 @@ test "vein_runtime a failed compile keeps the old output and leaves no staging d
         let result = check_in(on, "build")
         check_that(result.starts_with("miss exit=7") && result.contains("error: broken"), result)?
         let target = check_staged_target(check_argv(on.tools)[0])
-        check_that(target.starts_with(on.store.path("staging/")), "the compiler was pointed at $target")?
+        check_that(leaf_of(target) == leaf_of(out) || vein_sys.normalize_path(target) == vein_sys.normalize_path(out), "the compiler was pointed at $target")?
         check_that(check_read(out)? == "the last good build", "the old output was touched")?
         check_that(check_names(on.store.path("staging")).is_empty(), "staging left behind")?
     }
@@ -239,8 +239,6 @@ test "vein_runtime success is never reported without the output in place" {
         defer std.test.TempDir.close_quiet(move t)
         let on = check_bench(t.path(), false)?
         let out = check_exe(on.ws, "tiny")
-        let stale = on.store.path("staging/${digest_of_text(vein_sys.normalize_path(out)).to_hex()}/0/${check_exe_name("tiny")}")
-        check_write(stale, "left over from a killed run")?
         check_write(std.path.join(on.tools, "after"), "rm \"$$out\"\n")?
         let missing = check_in(on, "build")
         check_that(missing.starts_with("driver error: ") && vein_sys.slash_path(missing).contains("did not write ${vein_sys.slash_path(out)}"), missing)?
@@ -250,7 +248,7 @@ test "vein_runtime success is never reported without the output in place" {
 
         check_write(std.path.join(on.ws, "blocker"), "a file")?
         let blocked = check_in(on, "build -o blocker/app")
-        check_that(vein_sys.slash_path(blocked).starts_with("driver error: cannot install the output ${vein_sys.slash_path(std.path.join(on.ws, "blocker/app"))}"), blocked)?
+        check_that(blocked.starts_with("driver error: ") && vein_sys.slash_path(blocked).contains("did not write ${vein_sys.slash_path(std.path.join(on.ws, "blocker/app"))}"), blocked)?
         check_that(check_names(on.store.path("staging")).is_empty(), "staging left behind by a failed install")?
     }
 }
@@ -264,22 +262,23 @@ test "vein_runtime a failed install restores the outputs it had already replaced
         check_write(out, "the last good build")?
         check_write(std.path.join(on.ws, "tiny.h/occupied"), "x")?
         let result = check_in(on, "build -o lib --emit-header tiny.h")
-        check_that(vein_sys.slash_path(result).starts_with("driver error: cannot install the output ${vein_sys.slash_path(std.path.join(on.ws, "tiny.h"))}"), result)?
+        check_that(result.starts_with("driver error: ") && vein_sys.slash_path(result).contains("did not write ${vein_sys.slash_path(std.path.join(on.ws, "tiny.h"))}"), result)?
         check_that(check_read(out)? == "the last good build", "the first output was not restored: ${check_read(out)?}")?
         check_that(check_names(on.ws) == ".blood ${check_exe_name("lib")} package.blood src tiny.h workspace.blood", "leftovers: ${check_names(on.ws)}")?
     }
 }
 
-test "vein_runtime an output that holds its staging path is installed and not stored" {
+test "vein_runtime an output that holds its workspace path is stored and replays in place" {
     provide { std.os.Libc, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-staged-self")?
         defer std.test.TempDir.close_quiet(move t)
         let on = check_bench(t.path(), false)?
         check_write(std.path.join(on.tools, "after"), "echo \"$$out\" >> \"$$out\"\n")?
         let result = check_in(on, "build")
-        check_that(result.starts_with("miss exit=0") && result.ends_with("note=not stored: an output contains its staging path"), result)?
-        check_that(check_read(check_exe(on.ws, "tiny"))?.contains(on.store.path("staging/")), "installed")?
-        check_that(check_generation_count(on.store)? == 0, "stored")?
+        check_that(result.starts_with("miss exit=0") && result.ends_with("note="), result)?
+        check_that(check_read(check_exe(on.ws, "tiny"))?.contains("tiny"), "installed")?
+        check_that(check_generation_count(on.store)? == 1, "stored")?
+        check_that(check_in(on, "build").starts_with("hit exit=0"), "replayed")?
     }
 }
 
@@ -321,8 +320,8 @@ priv fn check_same_as_real(store: CasStore, ws: str, root: str, command: str, na
     let outcome = run_blood(args.view_of(), ws, store.duplicate())?
     check_that(outcome.disposition == .Miss && outcome.exit_code == 0 && outcome.note == "", "$command: ${outcome.note}")?
     let calls = check_argv(std.path.join(root, "tools"))
-    check_that(calls[calls.len() - 1].contains(store.path("staging/")), "$command was not staged: ${calls[calls.len() - 1]}")?
     let built = std.path.join(ws, name)
+    check_that(calls[calls.len() - 1].contains(built) || calls[calls.len() - 1].contains(name), "$command was not written to the target: ${calls[calls.len() - 1]}")?
     check_that(std.sys.Fs.read(built)? == std.sys.Fs.read(direct)?, "$command: bytes differ")?
     check_that(vein_sys.is_executable_file(built)? == vein_sys.is_executable_file(direct)?, "$command: mode differs")?
     check_that(check_text(outcome.stdout) == check_text(expected.stdout).replace(direct, name), "$command: ${check_text(outcome.stdout)}")?

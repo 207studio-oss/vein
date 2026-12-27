@@ -20,7 +20,7 @@ A result may be replayed only if every input the compile can observe is part of 
 - `crates/vein-core` stays pure: no file system, clock, network or process services. Anything that needs the outside world is an abstract service that `vein-runtime` provides, like `InputOracle`.
 - OS-specific behaviour lives in `crates/vein-sys` (and the host-tool discovery in `vein-runtime/src/toolchain.blood`, which mirrors Blood's own).
 - `crates/vein-cli` parses arguments and prints reports; the logic belongs in `vein-runtime`.
-- `patches/vein-driver.patch` must apply cleanly to the Blood tag in `package.lock` (`v0.0.19`). If you change it, rebuild the driver with `scripts/sync-driver.sh` and run the tests against it.
+- `patches/vein-driver.patch` must apply cleanly to the Blood tag in `package.lock` (`v0.0.22`). If you change it, rebuild the driver with `scripts/sync-driver.sh` and run the tests against it.
 
 ## Style
 
