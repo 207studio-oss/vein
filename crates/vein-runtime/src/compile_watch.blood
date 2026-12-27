@@ -83,8 +83,20 @@ priv fn watch_parts(name: str) -> Vec<str> {
     parts
 }
 
+priv fn compiler_watch_leaf(leaf: str) -> bool {
+    leaf == ".blood" || leaf.starts_with(".vein-") || leaf.starts_with(".b2-") || leaf.starts_with(".blood-link-") || leaf.starts_with(".blood-stage-") || leaf.starts_with(".blood-dsym-")
+}
+
 priv fn ignored_watch_leaf(leaf: str, allowed: Vec<str>) -> bool {
-    allowed.contains(leaf) || leaf == ".blood" || leaf.starts_with(".vein-") || leaf.starts_with(".b2-")
+    allowed.contains(leaf) || compiler_watch_leaf(leaf)
+}
+
+priv fn watch_relative(root: str, name: str) -> str {
+    let path = vein_sys.slash_path(name)
+    let base = vein_sys.slash_path(root)
+    if path == base || path == "$base/" { return "" }
+    if path.starts_with("$base/") { return path[base.len() + 1..].clone() }
+    path
 }
 
 priv fn ignored_watch_name(name: str, allowed: Vec<str>) -> bool {
@@ -95,6 +107,10 @@ priv fn ignored_watch_name(name: str, allowed: Vec<str>) -> bool {
         if parts[i].starts_with(".") { return true }
     }
     ignored_watch_leaf(parts[parts.len() - 1], allowed)
+}
+
+priv fn ignored_watch_event(root: str, name: str, allowed: Vec<str>) -> bool {
+    ignored_watch_name(watch_relative(root, name), allowed)
 }
 
 priv fn start_linux_watch(root: str, rules: WalkRules) -> CompileWatch needs { std.sys.Fs } {
@@ -133,6 +149,7 @@ priv fn start_darwin_watch(root: str) -> CompileWatch needs { std.sys.Fs } {
         std.sys.IoError { .. } => return idle_watch(),
     }
     let canonical: str = std.sys.pal_watch_darwin_canonical(root) ?? root.clone()
+    let watched = canonical.clone()
     let .Some(ctx) = std.sys.pal_watch_darwin_stream_open(handles, canonical) else {
         std.sys.pal_watch_darwin_close(move handles)
         return idle_watch()
@@ -147,7 +164,7 @@ priv fn start_darwin_watch(root: str) -> CompileWatch needs { std.sys.Fs } {
         win_cell: .None,
         win_basic: false,
         active: true,
-        root: root.clone(),
+        root: watched,
         before: [],
     }
 }
@@ -207,7 +224,7 @@ priv fn listed_names(root: str, rules: WalkRules) -> Vec<str> needs { std.sys.Fs
             std.sys.IoError { .. } => continue,
         }
         for entry in listing {
-            if entry.name.starts_with(".b2-") || entry.name.starts_with(".vein-") || entry.name == ".blood" { continue }
+            if compiler_watch_leaf(entry.name) { continue }
             found.push("${dir}/${entry.name}")
         }
     }
@@ -263,7 +280,7 @@ priv fn linux_watch_disturbed(watch: CompileWatch, allowed: Vec<str>) -> bool ne
             let name_len = (buf[off + 12].to_u32() | (buf[off + 13].to_u32() << 8) | (buf[off + 14].to_u32() << 16) | (buf[off + 15].to_u32() << 24)).to_u64()
             if (mask & 0x0000_4000) != 0 { disturbed = true }
             let name = linux_event_name(buf, off, name_len)
-            if !ignored_watch_name(name, allowed) { disturbed = true }
+            if !ignored_watch_event(watch.root, name, allowed) { disturbed = true }
             let step = 16 + name_len
             if step == 0 || off + step > total { break }
             continue(off + step)
@@ -272,7 +289,7 @@ priv fn linux_watch_disturbed(watch: CompileWatch, allowed: Vec<str>) -> bool ne
     disturbed
 }
 
-priv fn darwin_watch_disturbed(watch: CompileWatch, allowed: Vec<str>) -> bool needs { std.sys.Fs } {
+priv fn darwin_watch_disturbed(watch: CompileWatch, allowed: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if watch.darwin_ctx is .None || watch.darwin_handles is .None { return true }
     let ctx = match watch.darwin_ctx {
         .Some(found) => std.Box.view(found),
@@ -283,8 +300,9 @@ priv fn darwin_watch_disturbed(watch: CompileWatch, allowed: Vec<str>) -> bool n
         .None => return true,
     }
     if std.sys.pal_watch_darwin_take_overrun(ctx) > 0 { return true }
+    std.sys.Clock.sleep(std.time.millis(40))
     let _ = try {
-        std.sys.pal_watch_darwin_wait(handles, 0)?
+        std.sys.pal_watch_darwin_wait(handles, 20)?
     } catch {
         std.sys.IoError { .. } => false,
     }
@@ -299,7 +317,7 @@ priv fn darwin_watch_disturbed(watch: CompileWatch, allowed: Vec<str>) -> bool n
         } catch {
             std.Malformed { .. } => "",
         }
-        if !ignored_watch_name(name, allowed) { disturbed = true }
+        if !ignored_watch_event(watch.root, name, allowed) { disturbed = true }
     }
     disturbed
 }
@@ -318,7 +336,7 @@ priv fn win_utf16_name(buf: [u8], off: u64, bytes: u64) -> str {
     std.utf16.utf16_to_utf8_lossy(units.view_of())
 }
 
-priv fn win_parse_disturbed(buf: [u8], basic: bool, allowed: Vec<str>) -> bool {
+priv fn win_parse_disturbed(buf: [u8], basic: bool, root: str, allowed: Vec<str>) -> bool {
     let header: u64 = if basic { 12 } else { 84 }
     let name_len_at: u64 = if basic { 8 } else { 80 }
     let disturbed = false
@@ -328,7 +346,7 @@ priv fn win_parse_disturbed(buf: [u8], basic: bool, allowed: Vec<str>) -> bool {
         let name_bytes = win_u32(buf, off + name_len_at).to_u64()
         if (name_bytes & 1) != 0 || off + header + name_bytes > buf.len() { return true }
         let name = win_utf16_name(buf, off + header, name_bytes)
-        if !ignored_watch_name(name, allowed) { disturbed = true }
+        if !ignored_watch_event(root, name, allowed) { disturbed = true }
         if next == 0 { break }
         if (next & 3) != 0 || next < header || off + next > buf.len() { return true }
         continue(off + next)
@@ -364,7 +382,7 @@ priv fn windows_watch_disturbed(watch: CompileWatch, allowed: Vec<str>) -> bool 
             } else {
                 let filled = std.bytes.Bytes.new()
                 std.sys.pal_watch_win_cell_copy(cell, result.transferred.to_u64(), mut filled)
-                if win_parse_disturbed(filled.view_of(), watch.win_basic, allowed) { disturbed = true }
+                if win_parse_disturbed(filled.view_of(), watch.win_basic, watch.root, allowed) { disturbed = true }
             }
             let mode: std.sys.WinWatchInfoClass = if watch.win_basic { .Basic } else { .Extended }
             let armed = std.sys.pal_watch_win_arm(dir, cell, std.sys.PAL_WATCH_WIN_BUF_CAP, mode)
@@ -374,7 +392,7 @@ priv fn windows_watch_disturbed(watch: CompileWatch, allowed: Vec<str>) -> bool 
     disturbed
 }
 
-priv fn compile_watch_disturbed(watch: CompileWatch, staging: Staging) -> Option<bool> needs { std.sys.Fs } {
+priv fn compile_watch_disturbed(watch: CompileWatch, staging: Staging) -> Option<bool> needs { std.sys.Fs, std.sys.Clock } {
     if !watch.active { return .None }
     if std.os.target() is .Linux {
         return .Some(linux_watch_disturbed(watch, output_names(staging)))
@@ -390,7 +408,7 @@ priv fn compile_watch_disturbed(watch: CompileWatch, staging: Staging) -> Option
     for name in after {
         if watch.before.contains(name) { continue }
         let leaf = leaf_of(name)
-        if allowed.contains(leaf) || leaf.starts_with(".b2-") || leaf.starts_with(".vein-") { continue }
+        if allowed.contains(leaf) || compiler_watch_leaf(leaf) { continue }
         return .Some(true)
     }
     .Some(false)

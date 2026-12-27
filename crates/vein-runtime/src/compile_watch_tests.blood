@@ -10,6 +10,13 @@ test "vein_runtime compile watch ignores paths under a dot-directory and still s
         check_that(ignored_watch_name("nested/.vein/store/blob", allowed), "nested dot-directory")?
         check_that(ignored_watch_name(".vein-tmp", allowed), "vein temp leaf")?
         check_that(ignored_watch_name(".b2-link-1", allowed), "blood temp leaf")?
+        check_that(ignored_watch_name(".blood-link-abc", allowed), "blood link scratch")?
+        check_that(ignored_watch_name(".blood-stage-1-2", allowed), "windows pe stage")?
+        check_that(ignored_watch_name("out\\.blood-stage-1-2\\tiny.exe", allowed), "windows pe stage path")?
+        check_that(ignored_watch_name(".blood-dsym-1", allowed), "apple dsym stage")?
+        check_that(ignored_watch_event("/tmp/ws", "/tmp/ws", allowed), "watch root")?
+        check_that(ignored_watch_event("/tmp/ws", "/tmp/ws/tiny", allowed), "absolute planned output")?
+        check_that(!ignored_watch_event("/tmp/ws", "/tmp/ws/blood-lint.json", allowed), "absolute root file")?
         check_that(ignored_watch_name("tiny", allowed), "planned output")?
         check_that(ignored_watch_name("out\\app", allowed), "planned output path")?
         check_that(!ignored_watch_name(".foo", allowed), "root dot file")?
