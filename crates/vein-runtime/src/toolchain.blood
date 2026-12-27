@@ -501,13 +501,17 @@ priv fn note_child_exit(mut watch: ChildWatch) needs { std.os.Libc, std.sys.Cloc
     if exited { watch.ended_ns = std.sys.Clock.now() }
 }
 
-priv fn hash_tool_watching(mut index: DigestIndex, path: str, mut watch: ChildWatch) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn hash_tool_watching(mut index: DigestIndex, path: str, mut watch: ChildWatch, mut inputs: CompileWatch, allowed: Vec<str>) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     note_child_exit(mut watch)
+    drain_compile_watch(mut inputs, allowed)
     if !path_exists(path) { return }
     let .Some(before) = follow_mark(path)? else { return }
     if stamp_known(index, path, before) { return }
     let started_ns = std.sys.Clock.wall().ns
-    let digest = hash_chunks(path) { => note_child_exit(mut watch) }?
+    let digest = hash_chunks(path) { => {
+        note_child_exit(mut watch)
+        drain_compile_watch(mut inputs, allowed)
+    } }?
     let .Some(after) = follow_mark(path)? else { return }
     let key = mark_key(before)
     if mark_key(after) != key || !stamps_are_settled(before.modified_ns, before.changed_ns, started_ns, index.window_ns) { return }
@@ -515,18 +519,19 @@ priv fn hash_tool_watching(mut index: DigestIndex, path: str, mut watch: ChildWa
     record_entry(mut index, path, key, digest)
 }
 
-priv fn measure_toolchain_while(cache: DigestCache, c: Compiler, mut watch: ChildWatch) -> ToolchainState needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, PathError } {
+priv fn measure_toolchain_while(cache: DigestCache, c: Compiler, mut watch: ChildWatch, mut inputs: CompileWatch, allowed: Vec<str>) -> ToolchainState needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, PathError } {
     let candidates = toolchain_candidates(c)
     let index = toolchain_index(cache, candidates)
-    hash_tool_watching(mut index, candidates.compiler, mut watch)?
-    hash_tool_watching(mut index, candidates.dev_tool, mut watch)?
+    hash_tool_watching(mut index, candidates.compiler, mut watch, mut inputs, allowed)?
+    hash_tool_watching(mut index, candidates.dev_tool, mut watch, mut inputs, allowed)?
     for input in candidates.std_inputs {
-        if input.pointer { hash_tool_watching(mut index, input.path, mut watch)? }
+        if input.pointer { hash_tool_watching(mut index, input.path, mut watch, mut inputs, allowed)? }
     }
     for tool in candidates.host {
-        hash_tool_watching(mut index, resolved_tool(tool.path)?, mut watch)?
+        hash_tool_watching(mut index, resolved_tool(tool.path)?, mut watch, mut inputs, allowed)?
     }
     let state = measure_candidates(candidates, move index)?
     note_child_exit(mut watch)
+    drain_compile_watch(mut inputs, allowed)
     state
 }
