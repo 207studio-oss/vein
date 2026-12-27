@@ -175,7 +175,42 @@ diff -ruN compiler/drive/daemon/daemon_tests.blood compiler/drive/daemon/daemon_
          assert daemon_eligible(CliInvocation { cmd: .Build { entry: "a.main", out: "/tmp/o", dev: true, emit_ir: true }, ..check_inv.clone() }, base_env.view_of()) is .None
          assert daemon_eligible(CliInvocation { cmd: .Build { entry: "a.main", out: "/tmp/o", dev: true, pgo: .Some(.Off) }, ..check_inv.clone() }, base_env.view_of()) == .Some(h1.clone())
          assert daemon_eligible(CliInvocation { cmd: .Show { names: ["a"] }, ..move check_inv }, base_env.view_of()) is .None
-@@ -832,3 +832,44 @@
+@@ -253,9 +253,12 @@
+     // Daemon emit retention policy derived from RSS pressure stage and max RSS.
+     assert daemon_emit_retention(1024u64, 1u8) is .Release
+     assert daemon_emit_retention(0u64, 0u8) is .Keep
+-    assert daemon_emit_retention(1u64, 0u8) is .Release
++    match daemon_emit_retention(1u64, 0u8) {
++        .KeepUnderRss(limit) => assert limit == 1u64
++        _ => assert false
++    }
+     match daemon_emit_retention(1024u64, 0u8) {
+-        .KeepUnderRss(limit) => assert limit == 512u64
++        .KeepUnderRss(limit) => assert limit == 1024u64
+         _ => assert false
+     }
+     // Session release decision: Release always drops; Keep never drops; KeepUnderRss fails closed on unknown RSS.
+@@ -528,7 +531,18 @@
+         let keep_stats = daemon_state_stats(keep_srv.state)
+         assert keep_stats.session_hits >= 1u64 && keep_stats.session_misses == 0u64
+ 
+-        // `max_rss_bytes == 1` halves to `0` so `daemon_emit_retention` selects `.Release`:
++        // Default RSS budget keeps the `--release` session when the tiny app stays under the cap.
++        let def_srv = daemon_server_new(id.clone(), DAEMON_DEFAULT_MAX_RSS_BYTES)
++        defer daemon_server_close(mut def_srv)
++        let def_db = "$dir/def-db"
++        let (d1, de1) = daemon_handle_request(mut def_srv, DaemonRequest { kind: .Run { cwd: project.clone(), root: project.clone(), default_db: def_db.clone(), db_explicit: true, format: 0u8, args: ["build", "--release", "app.main", "-o", "$dir/def-app"] } })
++        assert d1 is .Ran { code: 0u8, .. } && !de1
++        let (d2, de2) = daemon_handle_request(mut def_srv, DaemonRequest { kind: .Run { cwd: project.clone(), root: project.clone(), default_db: def_db.clone(), db_explicit: true, format: 0u8, args: ["build", "--release", "app.main", "-o", "$dir/def-app2"] } })
++        assert d2 is .Ran { code: 0u8, .. } && !de2
++        let def_stats = daemon_state_stats(def_srv.state)
++        assert def_stats.session_hits >= 1u64 && def_stats.session_misses == 0u64
++
++        // `max_rss_bytes == 1` selects `.KeepUnderRss(1)`: RSS is above one byte, so
+         // `qv2_artifacts` drops the session and the second build cannot reuse it.
+         let rel_srv = daemon_server_new(id, 1u64)
+         defer daemon_server_close(mut rel_srv)
+@@ -832,3 +846,44 @@
          assert !daemon_is_alive(idle_ep) && (try std.os.lstat(idle_ep)).is_err()
      }
  }
@@ -223,7 +258,17 @@ diff -ruN compiler/drive/daemon/daemon_tests.blood compiler/drive/daemon/daemon_
 diff -ruN compiler/drive/daemon/server.blood compiler/drive/daemon/server.blood
 --- a/compiler/drive/daemon/server.blood	2026-12-27 01:38:05.792558512 +0000
 +++ b/compiler/drive/daemon/server.blood	2026-12-27 08:05:44.294143736 +0000
-@@ -145,8 +145,16 @@
+@@ -64,8 +64,7 @@
+ priv fn daemon_emit_retention(max_rss_bytes: u64, pressure_stage: u8) -> EmitSessionRetention {
+     if pressure_stage != 0u8 { return .Release }
+     if max_rss_bytes == 0u64 { return .Keep }
+-    let half = max_rss_bytes / 2u64
+-    if half == 0u64 { .Release } else { .KeepUnderRss(half) }
++    .KeepUnderRss(max_rss_bytes)
+ }
+ 
+ priv fn daemon_opt_str_eq(a: Option<str>, b: Option<str>) -> bool {
+@@ -145,8 +144,16 @@
      if srv.std_loaded && daemon_opt_str_eq(srv.std_dir, dir_opt) && srv.std_stamp == stamp {
          return
      }
@@ -241,7 +286,7 @@ diff -ruN compiler/drive/daemon/server.blood compiler/drive/daemon/server.blood
          .None => QueryStd {}
      }
      srv.std_dir = dir_opt
-@@ -184,7 +192,8 @@
+@@ -184,7 +191,8 @@
      if inv.frozen {
          return .Error { message: "--frozen bypasses the resident daemon" }
      }
@@ -251,7 +296,7 @@ diff -ruN compiler/drive/daemon/server.blood compiler/drive/daemon/server.blood
          return .Error { message: "profiling flags bypass the resident daemon" }
      }
      if !(inv.cmd is .Check { .. } || inv.cmd is .Build { .. }) {
-@@ -233,7 +242,8 @@
+@@ -233,7 +241,8 @@
              }
          }
      }
@@ -261,7 +306,7 @@ diff -ruN compiler/drive/daemon/server.blood compiler/drive/daemon/server.blood
      let warnings: Vec<str> = []
      let rendered = try {
          daemon_ensure_std(mut srv, mut disk, inv.db)?
-@@ -258,6 +268,11 @@
+@@ -258,6 +267,11 @@
              blood.diag.render_store_error(.Io { path, code }, inv.format)
          }
      }
@@ -273,7 +318,7 @@ diff -ruN compiler/drive/daemon/server.blood compiler/drive/daemon/server.blood
      .Ran {
          code: rendered.code,
          warnings,
-@@ -573,6 +588,10 @@
+@@ -573,6 +587,10 @@
          std.sys.close_raw(rfd)
          rfd = -1i32
      }
@@ -287,7 +332,23 @@ diff -ruN compiler/drive/daemon/server.blood compiler/drive/daemon/server.blood
 diff -ruN compiler/drive/daemon/state.blood compiler/drive/daemon/state.blood
 --- a/compiler/drive/daemon/state.blood	2026-12-27 01:38:05.792558512 +0000
 +++ b/compiler/drive/daemon/state.blood	2026-12-27 08:05:44.294143736 +0000
-@@ -41,9 +41,14 @@
+@@ -14,10 +14,11 @@
+ /// `qv2/artifacts.blood`, not the direct `--dev` backend or `--emit-ir`) follows
+ /// `daemon_emit_retention(max_rss_bytes, pressure_stage)` in `daemon/server.blood`: `.Release`
+ /// whenever `pressure_stage != 0`, `.Keep` when `pressure_stage == 0` and `max_rss_bytes == 0`,
+-/// `.KeepUnderRss(max_rss_bytes / 2)` when `pressure_stage == 0`, `max_rss_bytes != 0`, and that
+-/// half is non-zero, else `.Release`. Only `.Release` (or `.KeepUnderRss` above its limit) calls
+-/// `QuerySession.release_for_emit()` so those builds drop and re-open rather than growing
+-/// unbounded; `.Keep` retains the session heap across emission.
++/// `.KeepUnderRss(max_rss_bytes)` when `pressure_stage == 0` and `max_rss_bytes != 0`. Only
++/// `.Release` (or `.KeepUnderRss` above its limit) calls `QuerySession.release_for_emit()` so
++/// those builds drop and re-open rather than growing unbounded; `.Keep` retains the session
++/// heap across emission. `--release` builds reuse that heap on the next edit when RSS stays
++/// inside the daemon budget.
+ ///
+ /// Helpers stay free `priv fn`s inside `namespace blood.drive` (visible to `session/execute.blood`,
+ /// `session/resident.blood`, `daemon/server.blood`, and tests) so no unwired cross-package export
+@@ -41,9 +42,14 @@
  /// Stats counters remain monotonic across slot/store LRU evictions and `daemon_state_close` via
  /// `retired_stats`. Callers must invoke `daemon_state_close` before dropping (no automatic drop
  /// hook closes retained `ResidentState` entries).
@@ -302,7 +363,7 @@ diff -ruN compiler/drive/daemon/state.blood compiler/drive/daemon/state.blood
      priv retired_stats: blood.query.ResidentStats = blood.query.ResidentStats {}
  }
  
-@@ -98,12 +103,14 @@
+@@ -98,12 +104,14 @@
          slots[i].stores.clear()
      }
      state.slots.clear()
@@ -317,7 +378,7 @@ diff -ruN compiler/drive/daemon/state.blood compiler/drive/daemon/state.blood
      let slot_keys: Vec<(str, str)> = [k.clone() for k in state.slots.keys_view()]
      for sk in slot_keys {
          let .Some(slot) = state.slots.shift_remove(sk.clone()) else { continue }
-@@ -259,3 +266,34 @@
+@@ -259,3 +267,34 @@
          }
      }
  }
@@ -355,7 +416,20 @@ diff -ruN compiler/drive/daemon/state.blood compiler/drive/daemon/state.blood
 diff -ruN compiler/drive/daemon/wire.blood compiler/drive/daemon/wire.blood
 --- a/compiler/drive/daemon/wire.blood	2026-12-27 01:38:05.792558512 +0000
 +++ b/compiler/drive/daemon/wire.blood	2026-12-27 08:05:44.390143434 +0000
-@@ -381,7 +381,12 @@
+@@ -56,8 +56,10 @@
+ /// Floor for RSS-pressure cache-cap halving (16 MiB).
+ priv const DAEMON_MIN_CACHE_CAP_BYTES: u64 = 16u64 * 1024u64 * 1024u64
+ 
+-/// Default daemon RSS ceiling when `BLOOD_DAEMON_MAX_MB` is unset (1024 MiB).
+-priv const DAEMON_DEFAULT_MAX_RSS_BYTES: u64 = 1024u64 * 1024u64 * 1024u64
++/// Default daemon RSS ceiling when `BLOOD_DAEMON_MAX_MB` is unset (2048 MiB).
++/// `--release` emission of a multi-module executable peaks above 1 GiB, so a
++/// 1024 MiB ceiling drops the query session before the next 1-line edit.
++priv const DAEMON_DEFAULT_MAX_RSS_BYTES: u64 = 2048u64 * 1024u64 * 1024u64
+ 
+ /// Fixed child descriptor numbers passed to `blood.dev.spawn_isolated_worker`.
+ priv const DAEMON_LISTENER_FD: i32 = 3i32
+@@ -381,7 +383,12 @@
                  }
                  kept.insert(k, v)
              }
@@ -369,7 +443,7 @@ diff -ruN compiler/drive/daemon/wire.blood compiler/drive/daemon/wire.blood
              if !kept.contains(k) {
                  kept.insert(k, v)
              }
-@@ -407,18 +412,34 @@
+@@ -407,18 +414,34 @@
  priv fn daemon_eligible(inv: CliInvocation, env_entries: [str]) -> Option<str> {
      if std.os.target_os() > 1u8 { return .None }
      if (daemon_env_lookup(env_entries, "BLOOD_DAEMON") ?? "") != "1" { return .None }
@@ -410,7 +484,16 @@ diff -ruN compiler/drive/daemon/wire.blood compiler/drive/daemon/wire.blood
  /// Parses `BLOOD_DAEMON_IDLE_MS`: empty returns `DAEMON_DEFAULT_IDLE_MS` (5 min), `"0"` returns
  /// `0` (one-shot), and other values clamp to `[1, i32.MAX]` (invalid text falls back to default).
  priv fn daemon_parse_idle_ms(raw: str) -> i32 {
-@@ -555,10 +576,13 @@
+@@ -434,7 +457,7 @@
+ }
+ 
+ /// Parses `BLOOD_DAEMON_MAX_MB` (in MiB) into bytes. Empty or invalid returns
+-/// `DAEMON_DEFAULT_MAX_RSS_BYTES` (1024 MiB); `"0"` disables RSS-triggered eviction.
++/// `DAEMON_DEFAULT_MAX_RSS_BYTES` (2048 MiB); `"0"` disables RSS-triggered eviction.
+ priv fn daemon_parse_max_rss_bytes(raw: str) -> u64 {
+     let t = std.text.trim(raw)
+     if t == "" { return DAEMON_DEFAULT_MAX_RSS_BYTES }
+@@ -555,10 +578,13 @@
      }
      let uid = blood.dev.worker_uid()
      let vintage = blood.drive_core.store_vintage()
@@ -425,7 +508,7 @@ diff -ruN compiler/drive/daemon/wire.blood compiler/drive/daemon/wire.blood
              if (try blood.dev.ensure_private_dir(cand_dir)).is_ok() {
                  return .Ok(ep)
              }
-@@ -568,7 +592,7 @@
+@@ -568,7 +594,7 @@
          .Ok(d) => d
          .Err(blood.dev.Fallback { reason }) => return .Err(reason)
      }
