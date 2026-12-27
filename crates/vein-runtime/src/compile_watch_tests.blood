@@ -23,5 +23,10 @@ test "vein_runtime compile watch ignores paths under a dot-directory and still s
         check_that(!ignored_watch_name("blood-lint.json", allowed), "root transient file")?
         check_that(!ignored_watch_name("src/main.blood", allowed), "source path")?
         check_that(!ignored_watch_name("src\\main.blood", allowed), "windows source path")?
+        let dll: Vec<str> = ["tiny.dll", "tiny.lib", "tiny.pdb", "tiny.dll.dSYM", "tiny.dll.state-abi.json"]
+        check_that(ignored_watch_name("tiny.lib", dll), "windows import library")?
+        check_that(ignored_watch_name("tiny.dSYM", ["tiny", "tiny.dSYM"]), "apple debug bundle")?
+        check_that(!ignored_watch_name("other.lib", dll), "unrelated library")?
+        check_that(ignored_watch_event("/tmp/ws", "/elsewhere/file", allowed), "path outside the watch root")?
     }
 }

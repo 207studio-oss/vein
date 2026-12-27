@@ -76,11 +76,34 @@ priv fn push_path_names(mut names: Vec<str>, path: str) {
     }
 }
 
+priv fn push_sidecar_name(mut names: Vec<str>, name: str) {
+    if !name.is_empty() && !names.contains(name) { names.push(name.clone()) }
+}
+
+priv fn push_sidecar_names(mut names: Vec<str>, leaf: str) {
+    if leaf.is_empty() || leaf == "." || leaf == ".." { return }
+    push_sidecar_name(mut names, "$leaf.dSYM")
+    push_sidecar_name(mut names, "$leaf.pdb")
+    push_sidecar_name(mut names, "$leaf.state-abi.json")
+    let stem = if (leaf.ends_with(".dll") || leaf.ends_with(".exe") || leaf.ends_with(".dylib")) && leaf.len() > 4 {
+        leaf[0..leaf.len() - 4].clone()
+    } else {
+        leaf.clone()
+    }
+    push_sidecar_name(mut names, "$stem.lib")
+    push_sidecar_name(mut names, "$stem.pdb")
+    push_sidecar_name(mut names, "$stem.exp")
+    push_sidecar_name(mut names, "$stem.dSYM")
+}
+
 priv fn output_names(staging: Staging) -> Vec<str> {
     let names: Vec<str> = []
     for output in staging.outputs {
         push_path_names(mut names, output.dest)
         push_path_names(mut names, output.shown)
+        let leaf = vein_sys.leaf_segment(output.dest)
+        push_sidecar_names(mut names, leaf)
+        push_sidecar_names(mut names, vein_sys.leaf_segment(output.shown))
     }
     names
 }
@@ -101,12 +124,37 @@ priv fn ignored_watch_leaf(leaf: str, allowed: Vec<str>) -> bool {
     allowed.contains(leaf) || compiler_watch_leaf(leaf)
 }
 
+priv fn watch_trim(path: str) -> str {
+    let slashed = vein_sys.slash_path(path)
+    let end = slashed.len()
+    while end > 1 && slashed.byte(end - 1) == '/' {
+        end -= 1
+    }
+    if end == slashed.len() { slashed } else { slashed[0..end].clone() }
+}
+
+priv fn watch_norm(path: str) -> str {
+    let trimmed = watch_trim(path)
+    if !(std.os.target() is .MacOs) { return trimmed }
+    if trimmed == "/var" || trimmed.starts_with("/var/") || trimmed == "/tmp" || trimmed.starts_with("/tmp/") {
+        return "/private$trimmed"
+    }
+    trimmed
+}
+
 priv fn watch_relative(root: str, name: str) -> str {
-    let path = vein_sys.slash_path(name)
-    let base = vein_sys.slash_path(root)
-    if path == base || path == "$base/" { return "" }
+    let path = watch_norm(name)
+    let base = watch_norm(root)
+    if path == base { return "" }
     if path.starts_with("$base/") { return path[base.len() + 1..].clone() }
     path
+}
+
+priv fn watch_outside(root: str, name: str) -> bool {
+    let path = watch_norm(name)
+    if !path.starts_with("/") { return false }
+    let base = watch_norm(root)
+    path != base && !path.starts_with("$base/")
 }
 
 priv fn ignored_watch_name(name: str, allowed: Vec<str>) -> bool {
@@ -120,6 +168,7 @@ priv fn ignored_watch_name(name: str, allowed: Vec<str>) -> bool {
 }
 
 priv fn ignored_watch_event(root: str, name: str, allowed: Vec<str>) -> bool {
+    if watch_outside(root, name) { return true }
     ignored_watch_name(watch_relative(root, name), allowed)
 }
 
@@ -351,7 +400,10 @@ priv fn darwin_watch_drain(mut watch: CompileWatch, allowed: Vec<str>, wait: boo
     let path = std.bytes.Bytes.new()
     loop {
         let .Some(record) = std.sys.pal_watch_darwin_next(ctx, mut path) else { break }
-        if (record.flags & std.sys.PAL_WATCH_DARWIN_LOST) != 0 { watch.overflow = true }
+        if (record.flags & std.sys.PAL_WATCH_DARWIN_LOST) != 0 {
+            watch.overflow = true
+            continue
+        }
         let name = try {
             path.to_str()?
         } catch {
