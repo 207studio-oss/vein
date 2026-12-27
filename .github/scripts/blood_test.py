@@ -30,6 +30,7 @@ def main():
             "--timeout=vein_cli.vein_cli watch pre-warm hits and supersedes a stale edit=90",
             "--timeout=vein_cli.vein_cli linux VEIN_WORKERS keeps stock blood objects and binary byte-identical=90",
             *sys.argv[1:],
+            "--timeout=vein_runtime.vein_runtime peak memory is recorded unless a daemon may have compiled=120",
         ],
         capture_output=True,
         text=True,

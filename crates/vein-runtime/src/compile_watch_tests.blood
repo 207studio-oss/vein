@@ -1,0 +1,20 @@
+namespace vein_runtime
+
+test "vein_runtime compile watch ignores paths under a dot-directory and still sees a root file" {
+    provide { std.sys.Host } {
+        let allowed: Vec<str> = ["tiny", "out", "app"]
+        check_that(ignored_watch_name(".blood/store-main/k2/HEAD", allowed), "unix .blood path")?
+        check_that(ignored_watch_name(".blood\\store-main\\k2\\HEAD", allowed), "windows .blood path")?
+        check_that(ignored_watch_name(".cache\\vein\\blob", allowed), "windows .cache path")?
+        check_that(ignored_watch_name(".git/HEAD", allowed), "git path")?
+        check_that(ignored_watch_name("nested/.vein/store/blob", allowed), "nested dot-directory")?
+        check_that(ignored_watch_name(".vein-tmp", allowed), "vein temp leaf")?
+        check_that(ignored_watch_name(".b2-link-1", allowed), "blood temp leaf")?
+        check_that(ignored_watch_name("tiny", allowed), "planned output")?
+        check_that(ignored_watch_name("out\\app", allowed), "planned output path")?
+        check_that(!ignored_watch_name(".foo", allowed), "root dot file")?
+        check_that(!ignored_watch_name("blood-lint.json", allowed), "root transient file")?
+        check_that(!ignored_watch_name("src/main.blood", allowed), "source path")?
+        check_that(!ignored_watch_name("src\\main.blood", allowed), "windows source path")?
+    }
+}

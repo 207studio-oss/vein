@@ -75,11 +75,26 @@ priv fn output_names(staging: Staging) -> Vec<str> {
     names
 }
 
-priv fn ignored_watch_name(name: str, allowed: Vec<str>) -> bool {
-    if name.is_empty() || name == ".blood" || name.starts_with(".vein-") || name.starts_with(".b2-") { return true }
-    if allowed.contains(name) { return true }
-    let leaf = leaf_of(name)
+priv fn watch_parts(name: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for part in vein_sys.slash_path(name).split("/") {
+        if !part.is_empty() && part != "." { parts.push(part.clone()) }
+    }
+    parts
+}
+
+priv fn ignored_watch_leaf(leaf: str, allowed: Vec<str>) -> bool {
     allowed.contains(leaf) || leaf == ".blood" || leaf.starts_with(".vein-") || leaf.starts_with(".b2-")
+}
+
+priv fn ignored_watch_name(name: str, allowed: Vec<str>) -> bool {
+    if name.is_empty() || allowed.contains(name) { return true }
+    let parts = watch_parts(name)
+    if parts.is_empty() { return true }
+    for i in 0..parts.len() - 1 {
+        if parts[i].starts_with(".") { return true }
+    }
+    ignored_watch_leaf(parts[parts.len() - 1], allowed)
 }
 
 priv fn start_linux_watch(root: str, rules: WalkRules) -> CompileWatch needs { std.sys.Fs } {
