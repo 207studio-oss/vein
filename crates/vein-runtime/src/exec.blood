@@ -81,6 +81,7 @@ priv fn refuse_daemon(spec: ExecutionSpec) needs { std.sys.Env } fails { DriverE
 }
 
 priv fn choose_mode(vein_driver: bool) -> Chosen needs { std.sys.Env } {
+    if truthy_env("VEIN_NO_DAEMON") { return chosen(.Off, "VEIN_NO_DAEMON") }
     let requested = std.sys.Env.var("BLOOD_DAEMON") ?? ""
     if !requested.is_empty() && requested != "1" { return chosen(.Off, "BLOOD_DAEMON=$requested") }
     let asked = DaemonRequest.from_env()
@@ -149,6 +150,7 @@ priv fn daemon_may_compile(spec: ExecutionSpec, kind: vein_core.UnitKind, args: 
     if (std.sys.Env.var("BLOOD_DAEMON_IDLE_MS") ?? "").trim() == "0" { return false }
     if spec.mode == .Shared { return true }
     if truthy_env("CI") || truthy_env("GITHUB_ACTIONS") { return false }
+    if spec.vein_driver { return true }
     kind == .Check || has_argument(args, "--dev")
 }
 

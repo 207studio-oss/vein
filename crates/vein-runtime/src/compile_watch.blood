@@ -1,0 +1,664 @@
+namespace vein_runtime
+
+struct CompileWatch {
+    linux_ifd: i32
+    linux_ep: i32
+    darwin_handles: Option<std.Box<std.sys.DarwinWatchHandles>>
+    darwin_ctx: Option<std.Box<std.sys.DarwinWatchCtx>>
+    win_port: Option<std.Box<std.sys.WinWatchPort>>
+    win_dir: Option<std.Box<std.sys.WinWatchDir>>
+    win_cell: Option<std.Box<std.sys.WinWatchCell>>
+    win_basic: bool
+    active: bool
+    root: str
+    before: Vec<str>
+    before_marks: Vec<str>
+    rules: WalkRules
+    seen: bool
+    overflow: bool
+}
+
+priv fn watch_box_take<T: std.Storable>(mut slot: Option<std.Box<T>>) -> Option<T> {
+    let old: Option<std.Box<T>> = std.mem.replace<Option<std.Box<T>>>(mut slot, .None)
+    match move old {
+        .Some(inner) => .Some(std.Box.take(mut inner)),
+        .None => .None,
+    }
+}
+
+priv fn idle_rules() -> WalkRules {
+    WalkRules { names: [], hidden: [], untraced: [] }
+}
+
+priv fn idle_watch() -> CompileWatch {
+    CompileWatch {
+        linux_ifd: -1,
+        linux_ep: -1,
+        darwin_handles: .None,
+        darwin_ctx: .None,
+        win_port: .None,
+        win_dir: .None,
+        win_cell: .None,
+        win_basic: false,
+        active: false,
+        root: "",
+        before: [],
+        before_marks: [],
+        rules: idle_rules(),
+        seen: false,
+        overflow: false,
+    }
+}
+
+priv fn watch_dirs(root: str, rules: WalkRules) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = [root.clone()]
+    let listing = try {
+        std.sys.Fs.list(root)?
+    } catch {
+        std.sys.IoError { .. } => return found,
+    }
+    for entry in listing {
+        if !(entry.kind is .Dir) { continue }
+        if entry.name.starts_with(".") || rules.names.contains(entry.name) { continue }
+        let path = std.path.join(root, entry.name)
+        if rules.hidden.contains(path) { continue }
+        for child in watch_dirs(path, rules) {
+            found.push(child.clone())
+        }
+    }
+    found
+}
+
+priv fn push_path_names(mut names: Vec<str>, path: str) {
+    for part in path.split("/") {
+        if !part.is_empty() && part != "." && !names.contains(part) { names.push(part.clone()) }
+    }
+    for part in path.split("\\") {
+        if !part.is_empty() && part != "." && !names.contains(part) { names.push(part.clone()) }
+    }
+}
+
+priv fn push_sidecar_name(mut names: Vec<str>, name: str) {
+    if !name.is_empty() && !names.contains(name) { names.push(name.clone()) }
+}
+
+priv fn push_sidecar_names(mut names: Vec<str>, leaf: str) {
+    if leaf.is_empty() || leaf == "." || leaf == ".." { return }
+    push_sidecar_name(mut names, "$leaf.dSYM")
+    push_sidecar_name(mut names, "$leaf.pdb")
+    push_sidecar_name(mut names, "$leaf.state-abi.json")
+    let stem = if (leaf.ends_with(".dll") || leaf.ends_with(".exe") || leaf.ends_with(".dylib")) && leaf.len() > 4 {
+        leaf[0..leaf.len() - 4].clone()
+    } else {
+        leaf.clone()
+    }
+    push_sidecar_name(mut names, "$stem.lib")
+    push_sidecar_name(mut names, "$stem.pdb")
+    push_sidecar_name(mut names, "$stem.exp")
+    push_sidecar_name(mut names, "$stem.dSYM")
+}
+
+priv fn output_names(staging: Staging) -> Vec<str> {
+    let names: Vec<str> = []
+    for output in staging.outputs {
+        push_path_names(mut names, output.dest)
+        push_path_names(mut names, output.shown)
+        let leaf = vein_sys.leaf_segment(output.dest)
+        push_sidecar_names(mut names, leaf)
+        push_sidecar_names(mut names, vein_sys.leaf_segment(output.shown))
+    }
+    names
+}
+
+priv fn watch_parts(name: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for part in vein_sys.slash_path(name).split("/") {
+        if !part.is_empty() && part != "." { parts.push(part.clone()) }
+    }
+    parts
+}
+
+priv fn compiler_watch_leaf(leaf: str) -> bool {
+    leaf == ".blood" || leaf.contains(".blood-tmp") || leaf.starts_with(".vein-") || leaf.starts_with(".b2-") || leaf.starts_with(".blood-link-") || leaf.starts_with(".blood-stage-") || leaf.starts_with(".blood-dsym-")
+}
+
+priv fn ignored_watch_leaf(leaf: str, allowed: Vec<str>) -> bool {
+    allowed.contains(leaf) || compiler_watch_leaf(leaf)
+}
+
+priv fn watch_trim(path: str) -> str {
+    let slashed = vein_sys.slash_path(path)
+    let end = slashed.len()
+    while end > 1 && slashed.byte(end - 1) == '/' {
+        end -= 1
+    }
+    if end == slashed.len() { slashed } else { slashed[0..end].clone() }
+}
+
+priv fn watch_norm(path: str) -> str {
+    let trimmed = watch_trim(path)
+    if !(std.os.target() is .MacOs) { return trimmed }
+    if trimmed == "/var" || trimmed.starts_with("/var/") || trimmed == "/tmp" || trimmed.starts_with("/tmp/") {
+        return "/private$trimmed"
+    }
+    trimmed
+}
+
+priv fn watch_relative(root: str, name: str) -> str {
+    let path = watch_norm(name)
+    let base = watch_norm(root)
+    if path == base { return "" }
+    if path.starts_with("$base/") { return path[base.len() + 1..].clone() }
+    path
+}
+
+priv fn watch_outside(root: str, name: str) -> bool {
+    let path = watch_norm(name)
+    if !path.starts_with("/") { return false }
+    let base = watch_norm(root)
+    path != base && !path.starts_with("$base/")
+}
+
+priv fn ignored_watch_name(name: str, allowed: Vec<str>) -> bool {
+    if name.is_empty() || allowed.contains(name) { return true }
+    let parts = watch_parts(name)
+    if parts.is_empty() { return true }
+    for i in 0..parts.len() {
+        if i + 1 < parts.len() && parts[i].starts_with(".") { return true }
+        if parts[i].contains(".blood-tmp") { return true }
+        if parts[i].ends_with(".dSYM") && allowed.contains(parts[i]) { return true }
+    }
+    ignored_watch_leaf(parts[parts.len() - 1], allowed)
+}
+
+priv fn ignored_watch_event(root: str, name: str, allowed: Vec<str>) -> bool {
+    if watch_outside(root, name) { return true }
+    ignored_watch_name(watch_relative(root, name), allowed)
+}
+
+priv fn start_linux_watch(root: str, rules: WalkRules) -> CompileWatch needs { std.sys.Fs } {
+    let handles = try {
+        std.sys.pal_watch_linux_open()?
+    } catch {
+        std.sys.IoError { .. } => return idle_watch(),
+    }
+    let mask: u32 = 0x0000_03CEu32
+    for dir in watch_dirs(root, rules) {
+        let bytes = std.bytes.of_str(dir)
+        if std.sys.pal_watch_linux_add_watch(handles.ifd, bytes.view_of(), mask) < 0 {
+            std.sys.pal_watch_linux_close(handles.ifd, handles.ep)
+            return idle_watch()
+        }
+    }
+    CompileWatch {
+        linux_ifd: handles.ifd,
+        linux_ep: handles.ep,
+        darwin_handles: .None,
+        darwin_ctx: .None,
+        win_port: .None,
+        win_dir: .None,
+        win_cell: .None,
+        win_basic: false,
+        active: true,
+        root: root.clone(),
+        before: [],
+        before_marks: [],
+        rules: rules.clone(),
+        seen: false,
+        overflow: false,
+    }
+}
+
+priv fn start_darwin_watch(root: str, rules: WalkRules) -> CompileWatch needs { std.sys.Fs } {
+    let handles = try {
+        std.sys.pal_watch_darwin_open()?
+    } catch {
+        std.sys.IoError { .. } => return idle_watch(),
+    }
+    let canonical: str = std.sys.pal_watch_darwin_canonical(root) ?? root.clone()
+    let watched = canonical.clone()
+    let .Some(ctx) = std.sys.pal_watch_darwin_stream_open(handles, canonical) else {
+        std.sys.pal_watch_darwin_close(move handles)
+        return idle_watch()
+    }
+    CompileWatch {
+        linux_ifd: -1,
+        linux_ep: -1,
+        darwin_handles: .Some(std.Box.new(move handles)),
+        darwin_ctx: .Some(std.Box.new(move ctx)),
+        win_port: .None,
+        win_dir: .None,
+        win_cell: .None,
+        win_basic: false,
+        active: true,
+        root: watched,
+        before: [],
+        before_marks: [],
+        rules: rules.clone(),
+        seen: false,
+        overflow: false,
+    }
+}
+
+priv fn start_windows_watch(root: str, rules: WalkRules) -> CompileWatch needs { std.sys.Fs } {
+    let port = try {
+        std.sys.pal_watch_win_iocp_create()?
+    } catch {
+        std.sys.IoError { .. } => return idle_watch(),
+    }
+    let .Some(dir) = std.sys.pal_watch_win_open_dir(root) else {
+        std.sys.pal_watch_win_close_port(move port)
+        return idle_watch()
+    }
+    if !std.sys.pal_watch_win_iocp_associate(dir, port, 1) {
+        std.sys.pal_watch_win_close_dir(move dir)
+        std.sys.pal_watch_win_close_port(move port)
+        return idle_watch()
+    }
+    let .Some(cell) = std.sys.pal_watch_win_cell_alloc() else {
+        std.sys.pal_watch_win_close_dir(move dir)
+        std.sys.pal_watch_win_close_port(move port)
+        return idle_watch()
+    }
+    let armed = std.sys.pal_watch_win_arm(dir, cell, std.sys.PAL_WATCH_WIN_BUF_CAP, .Extended)
+    let basic = !armed.armed
+    if basic {
+        let retry = std.sys.pal_watch_win_arm(dir, cell, std.sys.PAL_WATCH_WIN_BUF_CAP, .Basic)
+        if !retry.armed {
+            std.sys.pal_watch_win_cell_free(move cell)
+            std.sys.pal_watch_win_close_dir(move dir)
+            std.sys.pal_watch_win_close_port(move port)
+            return idle_watch()
+        }
+    }
+    CompileWatch {
+        linux_ifd: -1,
+        linux_ep: -1,
+        darwin_handles: .None,
+        darwin_ctx: .None,
+        win_port: .Some(std.Box.new(move port)),
+        win_dir: .Some(std.Box.new(move dir)),
+        win_cell: .Some(std.Box.new(move cell)),
+        win_basic: basic,
+        active: true,
+        root: root.clone(),
+        before: [],
+        before_marks: [],
+        rules: rules.clone(),
+        seen: false,
+        overflow: false,
+    }
+}
+
+priv fn listed_names(root: str, rules: WalkRules) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    for dir in watch_dirs(root, rules) {
+        let listing = try {
+            std.sys.Fs.list(dir)?
+        } catch {
+            std.sys.IoError { .. } => continue,
+        }
+        for entry in listing {
+            if compiler_watch_leaf(entry.name) { continue }
+            found.push("${dir}/${entry.name}")
+        }
+    }
+    found.sort()
+    found
+}
+
+priv fn start_compile_watch(root: str, rules: WalkRules) -> CompileWatch needs { std.sys.Fs } {
+    let watch = if std.os.target() is .Linux {
+        start_linux_watch(root, rules)
+    } else if std.os.target() is .MacOs {
+        start_darwin_watch(root, rules)
+    } else if std.os.target() is .Windows {
+        start_windows_watch(root, rules)
+    } else {
+        CompileWatch {
+            linux_ifd: -1,
+            linux_ep: -1,
+            darwin_handles: .None,
+            darwin_ctx: .None,
+            win_port: .None,
+            win_dir: .None,
+            win_cell: .None,
+            win_basic: false,
+            active: true,
+            root: root.clone(),
+            before: [],
+            before_marks: [],
+            rules: rules.clone(),
+            seen: false,
+            overflow: false,
+        }
+    }
+    if watch.active {
+        watch.before = listed_names(watch.root, watch.rules)
+        let marked = watch.before.clone()
+        for dir in watch_dirs(watch.root, watch.rules) {
+            marked.push(dir.clone())
+        }
+        watch.before_marks = listed_marks(marked)
+    }
+    watch
+}
+
+priv fn listed_marks(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let marks: Vec<str> = []
+    for path in paths {
+        let key = watch_norm(path)
+        try {
+            match follow_mark(path)? {
+                .Some(mark) => marks.push("$key|${mark_key(mark)}"),
+                .None => {},
+            }
+        } catch {
+            std.sys.IoError { .. } => {},
+        }
+    }
+    marks
+}
+
+priv fn watch_event_path(root: str, name: str) -> str {
+    if vein_sys.is_abs_path(name) || name.starts_with("/") { return watch_norm(name) }
+    watch_norm(std.path.join(root, vein_sys.slash_path(name)))
+}
+
+priv fn watch_event_stale(root: str, before_marks: Vec<str>, name: str) -> bool needs { std.sys.Fs } {
+    if std.os.target() is .Linux || name.is_empty() { return false }
+    let path = watch_event_path(root, name)
+    let mark = try {
+        match follow_mark(path)? {
+            .Some(found) => mark_key(found),
+            .None => return false,
+        }
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    before_marks.contains("$path|$mark")
+}
+
+priv fn linux_event_name(buf: [u8], off: u64, name_len: u64) -> str {
+    if name_len == 0 || off + 16 >= buf.len() { return "" }
+    let chars: Vec<u8> = []
+    loop (at: u64 = off + 16) {
+        if at >= buf.len() || at >= off + 16 + name_len || buf[at] == 0 { break }
+        chars.push(buf[at])
+        continue(at + 1)
+    }
+    try {
+        std.text.from_utf8_slice(chars.view_of())?
+    } catch {
+        std.Malformed { .. } => "",
+    }
+}
+
+priv fn linux_watch_drain(mut watch: CompileWatch, allowed: Vec<str>) needs { std.sys.Fs } {
+    if watch.linux_ifd < 0 {
+        watch.seen = true
+        return
+    }
+    let buf: [u8; 4096] = [0; 4096]
+    loop {
+        let n = std.sys.pal_watch_linux_read(watch.linux_ifd, mut buf)
+        if n <= 0 { break }
+        let total = n.to_u64()
+        loop (off: u64 = 0) {
+            if off + 16 > total { break }
+            let mask = buf[off + 4].to_u32() | (buf[off + 5].to_u32() << 8) | (buf[off + 6].to_u32() << 16) | (buf[off + 7].to_u32() << 24)
+            let name_len = (buf[off + 12].to_u32() | (buf[off + 13].to_u32() << 8) | (buf[off + 14].to_u32() << 16) | (buf[off + 15].to_u32() << 24)).to_u64()
+            if (mask & 0x0000_4000) != 0 { watch.overflow = true }
+            let name = linux_event_name(buf, off, name_len)
+            if !ignored_watch_event(watch.root, name, allowed) && !watch_event_stale(watch.root.clone(), watch.before_marks.clone(), name) { watch.seen = true }
+            let step = 16 + name_len
+            if step == 0 || off + step > total { break }
+            continue(off + step)
+        }
+    }
+}
+
+priv fn darwin_watch_drain(mut watch: CompileWatch, allowed: Vec<str>, wait: bool) needs { std.sys.Fs, std.sys.Clock } {
+    if watch.darwin_ctx is .None || watch.darwin_handles is .None {
+        watch.seen = true
+        return
+    }
+    let ctx = match watch.darwin_ctx {
+        .Some(found) => std.Box.view(found),
+        .None => {
+            watch.seen = true
+            return
+        }
+    }
+    let handles = match watch.darwin_handles {
+        .Some(found) => std.Box.view(found),
+        .None => {
+            watch.seen = true
+            return
+        }
+    }
+    if std.sys.pal_watch_darwin_take_overrun(ctx) > 0 { watch.overflow = true }
+    if wait {
+        std.sys.Clock.sleep(std.time.millis(40))
+        let _ = try {
+            std.sys.pal_watch_darwin_wait(handles, 20)?
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if std.sys.pal_watch_darwin_take_overrun(ctx) > 0 { watch.overflow = true }
+    }
+    let path = std.bytes.Bytes.new()
+    loop {
+        let .Some(record) = std.sys.pal_watch_darwin_next(ctx, mut path) else { break }
+        if (record.flags & std.sys.PAL_WATCH_DARWIN_LOST) != 0 {
+            watch.overflow = true
+            continue
+        }
+        let name = try {
+            path.to_str()?
+        } catch {
+            std.Malformed { .. } => "",
+        }
+        if !ignored_watch_event(watch.root, name, allowed) && !watch_event_stale(watch.root.clone(), watch.before_marks.clone(), name) { watch.seen = true }
+    }
+}
+
+priv fn win_u32(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32() | (buf[off + 1].to_u32() << 8) | (buf[off + 2].to_u32() << 16) | (buf[off + 3].to_u32() << 24)
+}
+
+priv fn win_utf16_name(buf: [u8], off: u64, bytes: u64) -> str {
+    let units: Vec<u16> = []
+    loop (at: u64 = 0) {
+        if at + 1 >= bytes || off + at + 1 >= buf.len() { break }
+        units.push(buf[off + at].to_u16() | (buf[off + at + 1].to_u16() << 8))
+        continue(at + 2)
+    }
+    std.utf16.utf16_to_utf8_lossy(units.view_of())
+}
+
+priv fn win_name_has_ads(name: str) -> bool {
+    name.contains(":")
+}
+
+priv fn win_parse_disturbed(buf: [u8], basic: bool, root: str, before_marks: Vec<str>, allowed: Vec<str>) -> bool needs { std.sys.Fs } {
+    let header: u64 = if basic { 12 } else { 84 }
+    let name_len_at: u64 = if basic { 8 } else { 80 }
+    let disturbed = false
+    loop (off: u64 = 0) {
+        if off + header > buf.len() { break }
+        let next = win_u32(buf, off).to_u64()
+        let action = win_u32(buf, off + 4)
+        let name_bytes = win_u32(buf, off + name_len_at).to_u64()
+        if (name_bytes & 1) != 0 || off + header + name_bytes > buf.len() { return true }
+        let directory_update = !basic && action == 3 && (win_u32(buf, off + 56) & 0x0000_0010) != 0
+        let name = win_utf16_name(buf, off + header, name_bytes)
+        if !directory_update && !win_name_has_ads(name) && !ignored_watch_event(root, name, allowed) && !watch_event_stale(root.clone(), before_marks.clone(), name) { disturbed = true }
+        if next == 0 { break }
+        if (next & 3) != 0 || next < header || off + next > buf.len() { return true }
+        continue(off + next)
+    }
+    disturbed
+}
+
+priv fn windows_watch_drain(mut watch: CompileWatch, allowed: Vec<str>) needs { std.sys.Fs } {
+    if watch.win_port is .None || watch.win_dir is .None || watch.win_cell is .None {
+        watch.seen = true
+        return
+    }
+    let port = match watch.win_port {
+        .Some(found) => std.Box.view(found),
+        .None => {
+            watch.seen = true
+            return
+        }
+    }
+    let dir = match watch.win_dir {
+        .Some(found) => std.Box.view(found),
+        .None => {
+            watch.seen = true
+            return
+        }
+    }
+    let cell = match watch.win_cell {
+        .Some(found) => std.Box.view(found),
+        .None => {
+            watch.seen = true
+            return
+        }
+    }
+    loop {
+        let completions: Vec<std.sys.WinWatchCompletion> = []
+        let polled = std.sys.pal_watch_win_poll(port, 0, mut completions)
+        if !polled.ok {
+            watch.seen = true
+            return
+        }
+        if polled.timed_out || polled.count == 0 { break }
+        for completion in completions {
+            if !std.sys.WinWatchCell.owns(cell, completion.ov_ptr) { continue }
+            let result = std.sys.pal_watch_win_overlapped_result(dir, cell)
+            if !result.ok || result.transferred == 0 {
+                watch.overflow = true
+            } else {
+                let filled = std.bytes.Bytes.new()
+                std.sys.pal_watch_win_cell_copy(cell, result.transferred.to_u64(), mut filled)
+                if win_parse_disturbed(filled.view_of(), watch.win_basic, watch.root.clone(), watch.before_marks.clone(), allowed) { watch.seen = true }
+            }
+            let mode: std.sys.WinWatchInfoClass = if watch.win_basic { .Basic } else { .Extended }
+            let armed = std.sys.pal_watch_win_arm(dir, cell, std.sys.PAL_WATCH_WIN_BUF_CAP, mode)
+            if !armed.armed {
+                watch.seen = true
+                return
+            }
+        }
+    }
+}
+
+priv fn listing_disturbed(watch: CompileWatch, allowed: Vec<str>) -> bool needs { std.sys.Fs } {
+    let after = listed_names(watch.root, watch.rules)
+    for name in after {
+        if watch.before.contains(name) { continue }
+        if ignored_watch_event(watch.root, name, allowed) { continue }
+        return true
+    }
+    for name in watch.before {
+        if after.contains(name) { continue }
+        if ignored_watch_event(watch.root, name, allowed) { continue }
+        return true
+    }
+    false
+}
+
+priv fn drain_compile_watch(mut watch: CompileWatch, allowed: Vec<str>) needs { std.sys.Fs, std.sys.Clock } {
+    if !watch.active { return }
+    if std.os.target() is .Linux {
+        linux_watch_drain(mut watch, allowed)
+        return
+    }
+    if std.os.target() is .MacOs {
+        darwin_watch_drain(mut watch, allowed, false)
+        return
+    }
+    if std.os.target() is .Windows {
+        windows_watch_drain(mut watch, allowed)
+    }
+}
+
+priv fn compile_watch_disturbed(mut watch: CompileWatch, staging: Staging) -> Option<bool> needs { std.sys.Fs, std.sys.Clock } {
+    if !watch.active { return .None }
+    let allowed = output_names(staging)
+    if std.os.target() is .MacOs {
+        darwin_watch_drain(mut watch, allowed, true)
+    } else {
+        drain_compile_watch(mut watch, allowed)
+    }
+    if watch.seen { return .Some(true) }
+    if watch.overflow || !(std.os.target() is .Linux || std.os.target() is .MacOs || std.os.target() is .Windows) {
+        return .Some(listing_disturbed(watch, allowed))
+    }
+    .Some(false)
+}
+
+priv fn stop_compile_watch(move watch: CompileWatch) needs { std.sys.Fs } {
+    if watch.linux_ifd >= 0 || watch.linux_ep >= 0 {
+        std.sys.pal_watch_linux_close(watch.linux_ifd, watch.linux_ep)
+    }
+    let ctx = watch_box_take(mut watch.darwin_ctx)
+    let handles = watch_box_take(mut watch.darwin_handles)
+    match move ctx {
+        .Some(found) => {
+            match move handles {
+                .Some(held) => {
+                    std.sys.pal_watch_darwin_stream_stop(held, found)
+                    std.sys.pal_watch_darwin_queue_barrier(held)
+                    std.sys.pal_watch_darwin_ctx_free(move found)
+                    std.sys.pal_watch_darwin_close(move held)
+                }
+                .None => std.sys.pal_watch_darwin_ctx_free(move found),
+            }
+        }
+        .None => {
+            match move handles {
+                .Some(held) => std.sys.pal_watch_darwin_close(move held),
+                .None => {}
+            }
+        }
+    }
+    let cell = watch_box_take(mut watch.win_cell)
+    let dir = watch_box_take(mut watch.win_dir)
+    let port = watch_box_take(mut watch.win_port)
+    match move cell {
+        .Some(held_cell) => {
+            match move dir {
+                .Some(held_dir) => {
+                    let _ = std.sys.pal_watch_win_cancel(held_dir, held_cell)
+                    match move port {
+                        .Some(held_port) => {
+                            let completions: Vec<std.sys.WinWatchCompletion> = []
+                            let _ = std.sys.pal_watch_win_poll(held_port, 1000, mut completions)
+                            std.sys.pal_watch_win_cell_free(move held_cell)
+                            std.sys.pal_watch_win_close_dir(move held_dir)
+                            std.sys.pal_watch_win_close_port(move held_port)
+                        }
+                        .None => {
+                            std.sys.pal_watch_win_cell_free(move held_cell)
+                            std.sys.pal_watch_win_close_dir(move held_dir)
+                        }
+                    }
+                }
+                .None => std.sys.pal_watch_win_cell_free(move held_cell),
+            }
+        }
+        .None => {
+            match move dir {
+                .Some(held_dir) => std.sys.pal_watch_win_close_dir(move held_dir),
+                .None => {}
+            }
+            match move port {
+                .Some(held_port) => std.sys.pal_watch_win_close_port(move held_port),
+                .None => {}
+            }
+        }
+    }
+}

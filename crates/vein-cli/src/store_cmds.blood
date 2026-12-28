@@ -8,8 +8,9 @@ priv fn live_leases(store: vein_runtime.CasStore) -> Vec<vein_core.Lease> needs 
     vein_runtime.LeaseTable.open(store).live()?
 }
 
-priv fn status_into(root: str, mut report: Report) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { vein_runtime.StoreError } {
+priv fn status_into(root: str, mut report: Report) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { vein_runtime.StoreError } {
     let store = vein_runtime.CasStore.open(root)?
+    vein_runtime.await_pending_publishes(store)
     report.line("store: ${store.root()}")
     for row in store.listing()? {
         report.line("${pad(row.category.name(), 14)}${pad("${row.usage.count}", 8)}${vein_core.format_bytes(row.usage.bytes)}")
@@ -31,7 +32,7 @@ priv fn status_into(root: str, mut report: Report) needs { std.sys.Fs, std.sys.P
     }
 }
 
-pub fn status_report(root: str) -> Report needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn status_report(root: str) -> Report needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
     let report = Report.new()
     try {
         status_into(root, mut report)?
@@ -41,8 +42,9 @@ pub fn status_report(root: str) -> Report needs { std.sys.Fs, std.sys.Process, s
     report
 }
 
-priv fn du_into(root: str, mut report: Report) needs { std.sys.Fs } fails { vein_runtime.StoreError } {
+priv fn du_into(root: str, mut report: Report) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } fails { vein_runtime.StoreError } {
     let store = vein_runtime.CasStore.open(root)?
+    vein_runtime.await_pending_publishes(store)
     let total: u64 = 0
     for row in store.listing()? {
         total += row.usage.bytes
@@ -51,7 +53,7 @@ priv fn du_into(root: str, mut report: Report) needs { std.sys.Fs } fails { vein
     report.line("${pad("total", 14)}${pad("$total", 14)}${vein_core.format_bytes(total)}")
 }
 
-pub fn du_report(root: str) -> Report needs { std.sys.Fs } {
+pub fn du_report(root: str) -> Report needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let report = Report.new()
     try {
         du_into(root, mut report)?
@@ -61,8 +63,9 @@ pub fn du_report(root: str) -> Report needs { std.sys.Fs } {
     report
 }
 
-priv fn verify_into(root: str, mut report: Report) needs { std.sys.Fs } fails { vein_runtime.StoreError } {
+priv fn verify_into(root: str, mut report: Report) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } fails { vein_runtime.StoreError } {
     let store = vein_runtime.CasStore.open(root)?
+    vein_runtime.await_pending_publishes(store)
     let found = store.verify_all()?
     for path in found.corrupt {
         report.fail("corrupt: $path")
@@ -74,7 +77,7 @@ priv fn verify_into(root: str, mut report: Report) needs { std.sys.Fs } fails { 
     report.line("checked ${found.blobs_checked} blobs and ${found.generations_checked} generations: ${found.corrupt.len()} corrupt, ${seen.len()} missing")
 }
 
-pub fn verify_report(root: str) -> Report needs { std.sys.Fs } {
+pub fn verify_report(root: str) -> Report needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let report = Report.new()
     try {
         verify_into(root, mut report)?

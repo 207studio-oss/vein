@@ -1,8 +1,7 @@
-diff --git a/compiler/diag/perf_alarms.blood b/compiler/diag/perf_alarms.blood
-index 959c877..2e57df5 100644
---- a/compiler/diag/perf_alarms.blood
-+++ b/compiler/diag/perf_alarms.blood
-@@ -53,7 +53,7 @@ priv fn perf_stage_unexplained(rec: CallRecord) -> bool {
+diff -ruN compiler/diag/perf_alarms.blood compiler/diag/perf_alarms.blood
+--- a/compiler/diag/perf_alarms.blood	2026-12-27 01:38:05.780558291 +0000
++++ b/compiler/diag/perf_alarms.blood	2026-12-27 08:05:44.286143762 +0000
+@@ -53,7 +53,7 @@
  pub fn perf_flag_takes_value(verb: str, tok: str) -> bool {
      match tok {
          "--db" | "--store-branch" | "--color" | "--format" | "--self-profile-trace" => true
@@ -11,11 +10,10 @@ index 959c877..2e57df5 100644
          "--timeout" | "--skip-tag" | "--seed" | "--seeds" | "--fuzz" | "--engine" | "--replay" | "--slowest" | "--trials" | "--shrink-probes" => verb == "test"
          "--tag" => verb == "test" || verb == "pkg"
          "--name" => verb == "pkg" || verb == "new"
-diff --git a/compiler/drive/build/product/closure.blood b/compiler/drive/build/product/closure.blood
-index 53ba671..f272627 100644
---- a/compiler/drive/build/product/closure.blood
-+++ b/compiler/drive/build/product/closure.blood
-@@ -457,7 +457,7 @@ fn build_product_closure(mut cs: blood.query.QuerySession, link: blood.query.Lin
+diff -ruN compiler/drive/build/product/closure.blood compiler/drive/build/product/closure.blood
+--- a/compiler/drive/build/product/closure.blood	2026-12-27 01:38:05.784558365 +0000
++++ b/compiler/drive/build/product/closure.blood	2026-12-27 08:05:44.286143762 +0000
+@@ -466,7 +466,7 @@
          file_seen.push(0u8)
      }
      let mounted = Set.with_capacity<str>(lib.packages.len())
@@ -24,11 +22,10 @@ index 53ba671..f272627 100644
      let files_list = Vec.with_capacity<BuildClosureFile>(file_count)
      if files_ok {
          let bindings = match move pre_bindings {
-diff --git a/compiler/drive/build/targets_tests.blood b/compiler/drive/build/targets_tests.blood
-index d39722b..02e7b6d 100644
---- a/compiler/drive/build/targets_tests.blood
-+++ b/compiler/drive/build/targets_tests.blood
-@@ -98,6 +98,7 @@ priv fn tgt_std_rows_match(entries: Vec<(str, str)>, texts: Vec<str>, want_rows:
+diff -ruN compiler/drive/build/targets_tests.blood compiler/drive/build/targets_tests.blood
+--- a/compiler/drive/build/targets_tests.blood	2026-12-27 01:38:05.784558365 +0000
++++ b/compiler/drive/build/targets_tests.blood	2026-12-27 08:05:44.286143762 +0000
+@@ -98,6 +98,7 @@
          blood.PkgMeta { id: blood.PackageId.of_root("std"), trust: blood.PackageTrust.Std, allow_ffi: false, root: "std", entry: "" },
          blood.PkgMeta { id: blood.PackageId.of_root(""), trust: blood.PackageTrust.User, allow_ffi: false, root: "", entry: "" },
      ]
@@ -36,7 +33,7 @@ index d39722b..02e7b6d 100644
      let ops: Vec<blood.ingest.DeltaOp> = []
      let shipped = Set.new<str>()
      for i in 0..entries.len() {
-@@ -111,7 +112,7 @@ priv fn tgt_std_rows_match(entries: Vec<(str, str)>, texts: Vec<str>, want_rows:
+@@ -111,7 +112,7 @@
          blood.drive_core.Corrupt { .. } => return false
          blood.Unsupported { .. } => return false
      }
@@ -45,7 +42,7 @@ index d39722b..02e7b6d 100644
      query_std_rows(files) == want_rows && query_std_rows_digest(files) == want_digest
  }
  
-@@ -264,7 +265,7 @@ priv fn tgt_std_store_at(dir: str, repo: str, base_id: blood.Hash) -> Option<(Qu
+@@ -264,7 +265,7 @@
          blood.drive_core.BackingRefused { .. } => return Option<(QueryStd, blood.emit.BinaryIdentity)>.None
      }
      // `query_std` stores `m.row_key` in `QueryStd.key`, not the outer manifest seal `m.key`.
@@ -54,11 +51,10 @@ index d39722b..02e7b6d 100644
          return Option<(QueryStd, blood.emit.BinaryIdentity)>.None
      }
      let bundle = std_bundle(lib.dir, lib.key)
-diff --git a/compiler/drive/cli.blood b/compiler/drive/cli.blood
-index a49fb78..919c9f9 100644
---- a/compiler/drive/cli.blood
-+++ b/compiler/drive/cli.blood
-@@ -108,7 +108,7 @@ pub fn render_emit_ir(rep: blood.emit.EmitIrReport, fmt: blood.diag.RenderFormat
+diff -ruN compiler/drive/cli.blood compiler/drive/cli.blood
+--- a/compiler/drive/cli.blood	2026-12-27 01:38:05.788558439 +0000
++++ b/compiler/drive/cli.blood	2026-12-27 08:05:44.286143762 +0000
+@@ -108,7 +108,7 @@
  /// `pkg` and `cache`, and every other command keeps its verb's policy.
  priv fn command_store_policy(inv: CliInvocation) -> StorePolicy {
      match inv.cmd {
@@ -67,7 +63,7 @@ index a49fb78..919c9f9 100644
          _ => verb_store_policy(inv.verb),
      }
  }
-@@ -158,6 +158,22 @@ priv fn exec_self_opening(mut disk: blood.drive_core.Disk, inv: CliInvocation, i
+@@ -158,6 +158,22 @@
                  std.os.Errno { code } => blood.diag.CallTelemetry.fail_store(mut tel, blood.diag.StoreError.Io { path: dir.clone(), code }, fmt)
              }
          }
@@ -90,7 +86,7 @@ index a49fb78..919c9f9 100644
          _ => blood.diag.Rendered { text: "", code: 2u8 }
      }
  }
-@@ -753,7 +769,7 @@ enum IdentityRoute { Image, Binary, StoreOnly }
+@@ -753,7 +769,7 @@
  /// the sysroot every K2 query reads, so both resolve the image identity; otherwise a release
  /// compiler refuses the sysroot it just built.
  fn identity_route(inv: CliInvocation, use_query: bool) -> IdentityRoute {
@@ -99,11 +95,10 @@ index a49fb78..919c9f9 100644
      if verb_identity(inv.verb) { .Binary } else { .StoreOnly }
  }
  
-diff --git a/compiler/drive/cli_parse.blood b/compiler/drive/cli_parse.blood
-index 6f78fe4..a02f9df 100644
---- a/compiler/drive/cli_parse.blood
-+++ b/compiler/drive/cli_parse.blood
-@@ -78,7 +78,7 @@ pub const VERB_SPECS: [VerbSpec; 18] = [
+diff -ruN compiler/drive/cli_parse.blood compiler/drive/cli_parse.blood
+--- a/compiler/drive/cli_parse.blood	2026-12-27 01:38:05.792558512 +0000
++++ b/compiler/drive/cli_parse.blood	2026-12-27 08:05:44.286143762 +0000
+@@ -78,7 +78,7 @@
      VerbSpec { kind: CommandVerb.Test, verb: "test", args_help: "[TARGET...] [-k TEXT]... [--exact] [--tag TAG]... [--skip-tag TAG]... [-x | --fail-fast] [--all-reaching] [--list] [--last] [--failed] [--dev | --release] [--guard[=underflow]] [--asan | --tsan | --ubsan] [--seed N | --seeds N|START:COUNT | --fuzz N|Ns | --replay TOKEN] [--trials N] [--shrink-probes N] [--engine vm|native] [--trace] [--timeout SEC|TEST=SEC]... [--show-output] [--update] [--slowest N]", flags: "--all-reaching --timeout=+ -k=+ --exact --tag=+ --skip-tag=+ -x --fail-fast --show-output --update --list --last --failed --dev --release --guard? --asan --tsan --ubsan --trace --seed= --seeds= --fuzz= --engine= --replay= --slowest= --trials= --shrink-probes=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.TestRun, identity: true },
      VerbSpec { kind: CommandVerb.Bench, verb: "bench", args_help: "[-k SUBSTR] [--samples N] [--warmup-ms MS] [--min-ms MS] [--hw] [--compare REF] [--save PATH|NAME] [--sums TSV] [--twin NAME] [FILE|DIR|NAME...]", flags: "-k= --samples= --warmup-ms= --min-ms= --hw --save= --compare= --sums= --twin=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.TestRun, identity: true },
      VerbSpec { kind: CommandVerb.Show, verb: "show", args_help: "[--sig [--docs] | --docs | --callers [--kind calls|types|traits|impls|all] | --expanded] [--all] SYM...", flags: "--sig --docs --callers --expanded --all --kind=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.StoreCommit, identity: false },
@@ -112,7 +107,7 @@ index 6f78fe4..a02f9df 100644
      VerbSpec { kind: CommandVerb.Run, verb: "run", args_help: "[--dev | --release] [--symbols] [--target TRIPLE] [ENTRY | FILE.blood] [-- ARGS...]", flags: "--dev --release --symbols --target=", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.Emit, identity: true, supports_json: false },
      VerbSpec { kind: CommandVerb.Profile, verb: "profile", args_help: "[ENTRY|TARGET...] [--bin PATH] [--profdata PATH] [--cdylib] [--static] [--release] [--sample] [--lines] [--callers SUBSTR] [--sampler MODE] [--folded PATH] [--samply] [--prove] [--alloc] [--heap-live] [--against CMD] [--threads LIST] [--fn SUBSTR] [--asm] [--diff-asm PATH[:SYM]] [--mca] [--limit N] [--runs N] [--warmup N] [--allow-exit CODES] [--no-checksum] [--bytes N] [--sums TSV] [--save TAG|PATH] [--compare TAG|PATH] [--target TRIPLE] [-- ARGS...]", flags: "--bin= --cdylib --static --release --sample --lines --callers= --sampler= --folded= --samply --prove --against= --asm --diff-asm= --mca --alloc --heap-live --threads= --fn= --limit= --runs= --warmup= --allow-exit= --no-checksum --bytes= --sums= --save= --compare= --target= --profdata=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.Emit, identity: true },
      VerbSpec { kind: CommandVerb.Map, verb: "map", args_help: "[PATH|GLOB...] [--in DIR]... [--file PATH]... [--sig] [--docs] [--deps] [--hotspots] [--smells] [--outline] [--kind fn|type|trait|impl|test] [--names] [--all] [--limit N]", flags: "--sig --docs --deps --hotspots --smells --outline --kind= --names --all --in=+ --file=+ --limit=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.StoreCommit, identity: false },
-@@ -108,6 +108,7 @@ pub enum NewKind { Bin, Lib, Workspace }
+@@ -108,6 +108,7 @@
  pub enum Command {
      New { path: str, name: Option<str> = Option.None, kind: NewKind = NewKind.Bin }
      BuildStdStore { dir: str }
@@ -120,7 +115,7 @@ index 6f78fe4..a02f9df 100644
      Load { dir: str, mode: blood.drive_core.LoadMode }
      Check { names: Vec<str> }
      /// `fix`: apply the machine-applicable findings as one checked rewrite (`blood lint --fix`).
-@@ -485,6 +486,14 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) ->
+@@ -485,6 +486,14 @@
              Command.Update { check: split.switches.contains("--check"), offline: split.switches.contains("--offline") }
          }
          CommandVerb.Build => {
@@ -135,11 +130,10 @@ index 6f78fe4..a02f9df 100644
              match split.values.lookup("--std-store") {
                  Option.Some(dir) => {
                      // `Command.BuildStdStore` carries only `dir`; reject every other build-local
-diff --git a/compiler/drive/cli_parse_tests.blood b/compiler/drive/cli_parse_tests.blood
-index 481ebe6..8584ec1 100644
---- a/compiler/drive/cli_parse_tests.blood
-+++ b/compiler/drive/cli_parse_tests.blood
-@@ -2519,7 +2519,7 @@ test "cli_parse: build --emit selects output kind, conflicts with legacy flags,
+diff -ruN compiler/drive/cli_parse_tests.blood compiler/drive/cli_parse_tests.blood
+--- a/compiler/drive/cli_parse_tests.blood	2026-12-27 01:38:05.792558512 +0000
++++ b/compiler/drive/cli_parse_tests.blood	2026-12-27 08:05:44.294143736 +0000
+@@ -2544,7 +2544,7 @@
      let build_line = help_line_for_verb(all, "  blood build")
      assert has_flag_token(bh, "--emit") && has_flag_token(all, "--emit")
      assert bh.contains("--emit exe|dylib|cdylib|staticlib|ir") && all.contains("--emit exe|dylib|cdylib|staticlib|ir")
@@ -148,7 +142,7 @@ index 481ebe6..8584ec1 100644
      for flag in hidden {
          assert !has_flag_token(bh, flag)
          assert !has_flag_token(build_line, flag)
-@@ -2530,6 +2530,8 @@ test "cli_parse: build --emit selects output kind, conflicts with legacy flags,
+@@ -2555,6 +2555,8 @@
      assert pa(["build", "--staticlib", "app.main", "-o", "out"])?.cmd is Command.Build { kind: blood.drive_core.LinkKind.StaticLib, .. }
      assert pa(["build", "--export-rt", "app.main", "-o", "out"])?.cmd is Command.Build { kind: blood.drive_core.LinkKind.HostExport, .. }
      assert pa(["build", "--std-store", "ss"])?.cmd is Command.BuildStdStore { dir: "ss" }
@@ -157,11 +151,10 @@ index 481ebe6..8584ec1 100644
      assert pa(["build", "--strip-blame", "app.main", "-o", "out"])?.cmd is Command.Build { strip_blame: true, .. }
      assert pa(["build", "--dev", "--no-fallback", "app.main", "-o", "out"])?.cmd is Command.Build { no_fallback: true, .. }
      match pa(["build", "--emit-ir", "app.main", "-o", "ir-out"])?.cmd {
-diff --git a/compiler/drive/daemon/client.blood b/compiler/drive/daemon/client.blood
-index 0e64479..3cb752e 100644
---- a/compiler/drive/daemon/client.blood
-+++ b/compiler/drive/daemon/client.blood
-@@ -552,7 +552,7 @@ priv fn daemon_try_route_cli(
+diff -ruN compiler/drive/daemon/client.blood compiler/drive/daemon/client.blood
+--- a/compiler/drive/daemon/client.blood	2026-12-27 01:38:05.792558512 +0000
++++ b/compiler/drive/daemon/client.blood	2026-12-27 08:05:44.294143736 +0000
+@@ -552,7 +552,7 @@
              default_db: default_db.clone(),
              db_explicit: inv.db_explicit,
              format: daemon_format_to_u8(default_format),
@@ -170,11 +163,54 @@ index 0e64479..3cb752e 100644
          },
      }
      provide { std.sys.SystemFs, std.sys.ProcSys } {
-diff --git a/compiler/drive/daemon/daemon_tests.blood b/compiler/drive/daemon/daemon_tests.blood
-index bc510a0..72a406f 100644
---- a/compiler/drive/daemon/daemon_tests.blood
-+++ b/compiler/drive/daemon/daemon_tests.blood
-@@ -811,3 +811,44 @@ test "daemon: stdio serve, per-request cwd switching, UDS backlog, and idle-exit
+diff -ruN compiler/drive/daemon/daemon_tests.blood compiler/drive/daemon/daemon_tests.blood
+--- a/compiler/drive/daemon/daemon_tests.blood	2026-12-27 01:38:05.792558512 +0000
++++ b/compiler/drive/daemon/daemon_tests.blood	2026-12-27 08:05:44.390143434 +0000
+@@ -134,7 +134,7 @@
+         assert daemon_eligible(CliInvocation { frozen: true, ..check_inv.clone() }, base_env.view_of()) is .None
+         assert daemon_eligible(CliInvocation { profile: .Text, ..check_inv.clone() }, base_env.view_of()) is .None
+         assert daemon_eligible(CliInvocation { cmd: .Build { entry: "a.main", out: "/tmp/o", dev: true, pgo: .Some(.Use { profdata: "/tmp/p.profdata" }) }, ..check_inv.clone() }, base_env.view_of()) is .None
+-        assert daemon_eligible(CliInvocation { cmd: .Build { entry: "a.main", out: "/tmp/o", dev: false, pgo: .Some(.Off) }, ..check_inv.clone() }, base_env.view_of()) is .None
++        assert daemon_eligible(CliInvocation { cmd: .Build { entry: "a.main", out: "/tmp/o", dev: false, pgo: .Some(.Off) }, ..check_inv.clone() }, base_env.view_of()) == .Some(h1.clone())
+         assert daemon_eligible(CliInvocation { cmd: .Build { entry: "a.main", out: "/tmp/o", dev: true, emit_ir: true }, ..check_inv.clone() }, base_env.view_of()) is .None
+         assert daemon_eligible(CliInvocation { cmd: .Build { entry: "a.main", out: "/tmp/o", dev: true, pgo: .Some(.Off) }, ..check_inv.clone() }, base_env.view_of()) == .Some(h1.clone())
+         assert daemon_eligible(CliInvocation { cmd: .Show { names: ["a"] }, ..move check_inv }, base_env.view_of()) is .None
+@@ -253,9 +253,12 @@
+     // Daemon emit retention policy derived from RSS pressure stage and max RSS.
+     assert daemon_emit_retention(1024u64, 1u8) is .Release
+     assert daemon_emit_retention(0u64, 0u8) is .Keep
+-    assert daemon_emit_retention(1u64, 0u8) is .Release
++    match daemon_emit_retention(1u64, 0u8) {
++        .KeepUnderRss(limit) => assert limit == 1u64
++        _ => assert false
++    }
+     match daemon_emit_retention(1024u64, 0u8) {
+-        .KeepUnderRss(limit) => assert limit == 512u64
++        .KeepUnderRss(limit) => assert limit == 1024u64
+         _ => assert false
+     }
+     // Session release decision: Release always drops; Keep never drops; KeepUnderRss fails closed on unknown RSS.
+@@ -528,7 +531,18 @@
+         let keep_stats = daemon_state_stats(keep_srv.state)
+         assert keep_stats.session_hits >= 1u64 && keep_stats.session_misses == 0u64
+ 
+-        // `max_rss_bytes == 1` halves to `0` so `daemon_emit_retention` selects `.Release`:
++        // Default RSS budget keeps the `--release` session when the tiny app stays under the cap.
++        let def_srv = daemon_server_new(id.clone(), DAEMON_DEFAULT_MAX_RSS_BYTES)
++        defer daemon_server_close(mut def_srv)
++        let def_db = "$dir/def-db"
++        let (d1, de1) = daemon_handle_request(mut def_srv, DaemonRequest { kind: .Run { cwd: project.clone(), root: project.clone(), default_db: def_db.clone(), db_explicit: true, format: 0u8, args: ["build", "--release", "app.main", "-o", "$dir/def-app"] } })
++        assert d1 is .Ran { code: 0u8, .. } && !de1
++        let (d2, de2) = daemon_handle_request(mut def_srv, DaemonRequest { kind: .Run { cwd: project.clone(), root: project.clone(), default_db: def_db.clone(), db_explicit: true, format: 0u8, args: ["build", "--release", "app.main", "-o", "$dir/def-app2"] } })
++        assert d2 is .Ran { code: 0u8, .. } && !de2
++        let def_stats = daemon_state_stats(def_srv.state)
++        assert def_stats.session_hits >= 1u64 && def_stats.session_misses == 0u64
++
++        // `max_rss_bytes == 1` selects `.KeepUnderRss(1)`: RSS is above one byte, so
+         // `qv2_artifacts` drops the session and the second build cannot reuse it.
+         let rel_srv = daemon_server_new(id, 1u64)
+         defer daemon_server_close(mut rel_srv)
+@@ -832,3 +846,44 @@
          assert !daemon_is_alive(idle_ep) && (try std.os.lstat(idle_ep)).is_err()
      }
  }
@@ -219,11 +255,20 @@ index bc510a0..72a406f 100644
 +    daemon_library_put(mut state, "/lib/8", "", QueryStd { dir: "/lib/8" })
 +    assert state.libraries.len() == 1u64
 +}
-diff --git a/compiler/drive/daemon/server.blood b/compiler/drive/daemon/server.blood
-index b998f2d..5ad6040 100644
---- a/compiler/drive/daemon/server.blood
-+++ b/compiler/drive/daemon/server.blood
-@@ -145,8 +145,16 @@ priv fn daemon_ensure_std(mut srv: DaemonServer, mut disk: blood.drive_core.Disk
+diff -ruN compiler/drive/daemon/server.blood compiler/drive/daemon/server.blood
+--- a/compiler/drive/daemon/server.blood	2026-12-27 01:38:05.792558512 +0000
++++ b/compiler/drive/daemon/server.blood	2026-12-27 08:05:44.294143736 +0000
+@@ -64,8 +64,7 @@
+ priv fn daemon_emit_retention(max_rss_bytes: u64, pressure_stage: u8) -> EmitSessionRetention {
+     if pressure_stage != 0u8 { return .Release }
+     if max_rss_bytes == 0u64 { return .Keep }
+-    let half = max_rss_bytes / 2u64
+-    if half == 0u64 { .Release } else { .KeepUnderRss(half) }
++    .KeepUnderRss(max_rss_bytes)
+ }
+ 
+ priv fn daemon_opt_str_eq(a: Option<str>, b: Option<str>) -> bool {
+@@ -145,8 +144,16 @@
      if srv.std_loaded && daemon_opt_str_eq(srv.std_dir, dir_opt) && srv.std_stamp == stamp {
          return
      }
@@ -241,7 +286,7 @@ index b998f2d..5ad6040 100644
          .None => QueryStd {}
      }
      srv.std_dir = dir_opt
-@@ -184,7 +192,8 @@ priv fn daemon_run_invocation(
+@@ -184,7 +191,8 @@
      if inv.frozen {
          return .Error { message: "--frozen bypasses the resident daemon" }
      }
@@ -251,17 +296,17 @@ index b998f2d..5ad6040 100644
          return .Error { message: "profiling flags bypass the resident daemon" }
      }
      if !(inv.cmd is .Check { .. } || inv.cmd is .Build { .. }) {
-@@ -233,7 +242,8 @@ priv fn daemon_run_invocation(
+@@ -233,7 +241,8 @@
              }
          }
      }
 -    let prof = blood.drive_core.RunProfile.off()
 +    let prof = if inv.profile is .Off { blood.drive_core.RunProfile.off() } else { blood.drive_core.RunProfile.with_sink(.Summary { top_k: 10u64, json: inv.profile is .Json }) }
 +    let run_started = blood.drive_core.clock_now_ns()
+     let warnings: Vec<str> = []
      let rendered = try {
          daemon_ensure_std(mut srv, mut disk, inv.db)?
-         provide { std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
-@@ -257,6 +267,11 @@ priv fn daemon_run_invocation(
+@@ -258,6 +267,11 @@
              blood.diag.render_store_error(.Io { path, code }, inv.format)
          }
      }
@@ -272,8 +317,8 @@ index b998f2d..5ad6040 100644
 +    }
      .Ran {
          code: rendered.code,
-         text: rendered.text,
-@@ -571,6 +586,10 @@ priv fn daemon_serve_socket(
+         warnings,
+@@ -573,6 +587,10 @@
          std.sys.close_raw(rfd)
          rfd = -1i32
      }
@@ -284,11 +329,26 @@ index b998f2d..5ad6040 100644
      let listener: std.os.Fd = std.os.from_raw(listener_fd)
      defer { let _ = std.os.into_raw(move listener) }
      let wait_ms = if idle_ms == 0i32 { DAEMON_READY_TIMEOUT_MS.to_i32() } else { idle_ms }
-diff --git a/compiler/drive/daemon/state.blood b/compiler/drive/daemon/state.blood
-index cf9a0c3..26c067c 100644
---- a/compiler/drive/daemon/state.blood
-+++ b/compiler/drive/daemon/state.blood
-@@ -41,9 +41,14 @@ priv struct WorktreeSlot {
+diff -ruN compiler/drive/daemon/state.blood compiler/drive/daemon/state.blood
+--- a/compiler/drive/daemon/state.blood	2026-12-27 01:38:05.792558512 +0000
++++ b/compiler/drive/daemon/state.blood	2026-12-27 08:05:44.294143736 +0000
+@@ -14,10 +14,11 @@
+ /// `qv2/artifacts.blood`, not the direct `--dev` backend or `--emit-ir`) follows
+ /// `daemon_emit_retention(max_rss_bytes, pressure_stage)` in `daemon/server.blood`: `.Release`
+ /// whenever `pressure_stage != 0`, `.Keep` when `pressure_stage == 0` and `max_rss_bytes == 0`,
+-/// `.KeepUnderRss(max_rss_bytes / 2)` when `pressure_stage == 0`, `max_rss_bytes != 0`, and that
+-/// half is non-zero, else `.Release`. Only `.Release` (or `.KeepUnderRss` above its limit) calls
+-/// `QuerySession.release_for_emit()` so those builds drop and re-open rather than growing
+-/// unbounded; `.Keep` retains the session heap across emission.
++/// `.KeepUnderRss(max_rss_bytes)` when `pressure_stage == 0` and `max_rss_bytes != 0`. Only
++/// `.Release` (or `.KeepUnderRss` above its limit) calls `QuerySession.release_for_emit()` so
++/// those builds drop and re-open rather than growing unbounded; `.Keep` retains the session
++/// heap across emission. `--release` builds reuse that heap on the next edit when RSS stays
++/// inside the daemon budget.
+ ///
+ /// Helpers stay free `priv fn`s inside `namespace blood.drive` (visible to `session/execute.blood`,
+ /// `session/resident.blood`, `daemon/server.blood`, and tests) so no unwired cross-package export
+@@ -41,9 +42,14 @@
  /// Stats counters remain monotonic across slot/store LRU evictions and `daemon_state_close` via
  /// `retired_stats`. Callers must invoke `daemon_state_close` before dropping (no automatic drop
  /// hook closes retained `ResidentState` entries).
@@ -303,7 +363,7 @@ index cf9a0c3..26c067c 100644
      priv retired_stats: blood.query.ResidentStats = blood.query.ResidentStats {}
  }
  
-@@ -98,12 +103,14 @@ priv fn daemon_state_close(mut state: DaemonState) {
+@@ -98,12 +104,14 @@
          slots[i].stores.clear()
      }
      state.slots.clear()
@@ -318,7 +378,7 @@ index cf9a0c3..26c067c 100644
      let slot_keys: Vec<(str, str)> = [k.clone() for k in state.slots.keys_view()]
      for sk in slot_keys {
          let .Some(slot) = state.slots.shift_remove(sk.clone()) else { continue }
-@@ -259,3 +266,34 @@ priv fn daemon_opt_put_store(mut daemon: Option<DaemonState>, db: str, branch: s
+@@ -259,3 +267,34 @@
          }
      }
  }
@@ -353,11 +413,23 @@ index cf9a0c3..26c067c 100644
 +    kept.push(DaemonLibrary { dir: dir.clone(), stamp: stamp.clone(), lib: move lib })
 +    state.libraries = move kept
 +}
-diff --git a/compiler/drive/daemon/wire.blood b/compiler/drive/daemon/wire.blood
-index d7a9e79..9392d2d 100644
---- a/compiler/drive/daemon/wire.blood
-+++ b/compiler/drive/daemon/wire.blood
-@@ -379,7 +379,12 @@ priv fn daemon_env_digest(entries: [str]) -> Result<str, DaemonEnvReject> {
+diff -ruN compiler/drive/daemon/wire.blood compiler/drive/daemon/wire.blood
+--- a/compiler/drive/daemon/wire.blood	2026-12-27 01:38:05.792558512 +0000
++++ b/compiler/drive/daemon/wire.blood	2026-12-27 08:05:44.390143434 +0000
+@@ -56,8 +56,10 @@
+ /// Floor for RSS-pressure cache-cap halving (16 MiB).
+ priv const DAEMON_MIN_CACHE_CAP_BYTES: u64 = 16u64 * 1024u64 * 1024u64
+ 
+-/// Default daemon RSS ceiling when `BLOOD_DAEMON_MAX_MB` is unset (1024 MiB).
+-priv const DAEMON_DEFAULT_MAX_RSS_BYTES: u64 = 1024u64 * 1024u64 * 1024u64
++/// Default daemon RSS ceiling when `BLOOD_DAEMON_MAX_MB` is unset (2048 MiB).
++/// `--release` emission of a multi-module executable peaks above 1 GiB, so a
++/// 1024 MiB ceiling drops the query session before the next 1-line edit.
++priv const DAEMON_DEFAULT_MAX_RSS_BYTES: u64 = 2048u64 * 1024u64 * 1024u64
+ 
+ /// Fixed child descriptor numbers passed to `blood.dev.spawn_isolated_worker`.
+ priv const DAEMON_LISTENER_FD: i32 = 3i32
+@@ -381,7 +383,12 @@
                  }
                  kept.insert(k, v)
              }
@@ -371,7 +443,7 @@ index d7a9e79..9392d2d 100644
              if !kept.contains(k) {
                  kept.insert(k, v)
              }
-@@ -405,19 +410,34 @@ priv fn daemon_env_digest(entries: [str]) -> Result<str, DaemonEnvReject> {
+@@ -407,18 +414,34 @@
  priv fn daemon_eligible(inv: CliInvocation, env_entries: [str]) -> Option<str> {
      if std.os.target_os() > 1u8 { return .None }
      if (daemon_env_lookup(env_entries, "BLOOD_DAEMON") ?? "") != "1" { return .None }
@@ -385,11 +457,10 @@ index d7a9e79..9392d2d 100644
 -    if !(inv.profile is ProfileOutput.Off) { return .None }
 +    if !daemon_profile_ok(inv.profile, shared) { return .None }
      if !(inv.cmd is .Check { .. } || inv.cmd is .Build { .. }) { return .None }
--    // The daemon redirects stderr to `/dev/null` and returns only rendered text, so run
--    // release, `--emit-ir`, and `--pgo=use` builds in-process to preserve stderr warnings
--    // (`warning[dbg_in_release]` and the aggregated PGO staleness summary).
+-    // Dev builds forward their warnings in the reply. Keep release, IR and
+-    // PGO builds in-process for other stderr output such as PGO staleness.
 -    if inv.cmd is .Build { dev: false, .. } || inv.cmd is .Build { emit_ir: true, .. } || inv.cmd is .Build { pgo: .Some(.Use { .. }), .. } { return .None }
-+    if (!shared && inv.cmd is .Build { dev: false, .. }) || inv.cmd is .Build { emit_ir: true, .. } || inv.cmd is .Build { pgo: .Some(.Use { .. }), .. } { return .None }
++    if inv.cmd is .Build { emit_ir: true, .. } || inv.cmd is .Build { pgo: .Some(.Use { .. }), .. } { return .None }
      daemon_env_digest(env_entries).ok()
  }
  
@@ -413,7 +484,16 @@ index d7a9e79..9392d2d 100644
  /// Parses `BLOOD_DAEMON_IDLE_MS`: empty returns `DAEMON_DEFAULT_IDLE_MS` (5 min), `"0"` returns
  /// `0` (one-shot), and other values clamp to `[1, i32.MAX]` (invalid text falls back to default).
  priv fn daemon_parse_idle_ms(raw: str) -> i32 {
-@@ -554,10 +574,13 @@ priv fn daemon_endpoint_resolve(
+@@ -434,7 +457,7 @@
+ }
+ 
+ /// Parses `BLOOD_DAEMON_MAX_MB` (in MiB) into bytes. Empty or invalid returns
+-/// `DAEMON_DEFAULT_MAX_RSS_BYTES` (1024 MiB); `"0"` disables RSS-triggered eviction.
++/// `DAEMON_DEFAULT_MAX_RSS_BYTES` (2048 MiB); `"0"` disables RSS-triggered eviction.
+ priv fn daemon_parse_max_rss_bytes(raw: str) -> u64 {
+     let t = std.text.trim(raw)
+     if t == "" { return DAEMON_DEFAULT_MAX_RSS_BYTES }
+@@ -555,10 +578,13 @@
      }
      let uid = blood.dev.worker_uid()
      let vintage = blood.drive_core.store_vintage()
@@ -428,7 +508,7 @@ index d7a9e79..9392d2d 100644
              if (try blood.dev.ensure_private_dir(cand_dir)).is_ok() {
                  return .Ok(ep)
              }
-@@ -567,7 +590,7 @@ priv fn daemon_endpoint_resolve(
+@@ -568,7 +594,7 @@
          .Ok(d) => d
          .Err(blood.dev.Fallback { reason }) => return .Err(reason)
      }
@@ -437,11 +517,10 @@ index d7a9e79..9392d2d 100644
          .Some(ep) => .Ok(ep)
          .None => .Err("daemon socket path exceeds UNIX_PATH_MAX")
      }
-diff --git a/compiler/drive/query_v2.blood b/compiler/drive/query_v2.blood
-index a0aebf3..4475990 100644
---- a/compiler/drive/query_v2.blood
-+++ b/compiler/drive/query_v2.blood
-@@ -35,7 +35,7 @@ pub fn query_v2_validate(inv: CliInvocation) -> QueryAdmission {
+diff -ruN compiler/drive/query_v2.blood compiler/drive/query_v2.blood
+--- a/compiler/drive/query_v2.blood	2026-12-27 01:38:05.816558954 +0000
++++ b/compiler/drive/query_v2.blood	2026-12-27 08:05:44.294143736 +0000
+@@ -35,7 +35,7 @@
          Command.Profile { req: _ } => QueryAdmission.Admitted
          // `test` is routed to `dispatch_test_plan_k2`; `NoStore` verbs are handled before
          // `query_v2_validate` is called.
@@ -450,11 +529,10 @@ index a0aebf3..4475990 100644
              Command.Run { .. } | Command.Pkg { .. } | Command.Guide { .. } |
              Command.Cache { .. } | Command.Toolchain { .. } | Command.Update { .. } | Command.Daemon { .. } | Command.Lsp => QueryAdmission.Unsupported
      }
-diff --git a/compiler/drive/query_v2_tests.blood b/compiler/drive/query_v2_tests.blood
-index 17d94ff..83508fe 100644
---- a/compiler/drive/query_v2_tests.blood
-+++ b/compiler/drive/query_v2_tests.blood
-@@ -939,7 +939,7 @@ fn qv2_std_seal(mut disk: blood.drive_core.Disk, dir: str, image: blood.Hash) ne
+diff -ruN compiler/drive/query_v2_tests.blood compiler/drive/query_v2_tests.blood
+--- a/compiler/drive/query_v2_tests.blood	2026-12-27 01:38:05.816558954 +0000
++++ b/compiler/drive/query_v2_tests.blood	2026-12-27 08:05:44.294143736 +0000
+@@ -989,7 +989,7 @@
          }
          let shipped = Set.new<str>()
          let _ = shipped.insert("std/lib.blood")
@@ -463,7 +541,7 @@ index 17d94ff..83508fe 100644
          let paths: Vec<str> = ["std/lib.blood"]
          let rows = query_std_rows(files)
          let rows_digest = query_std_rows_digest(files)
-@@ -967,7 +967,7 @@ fn qv2_std_seal(mut disk: blood.drive_core.Disk, dir: str, image: blood.Hash) ne
+@@ -1017,7 +1017,7 @@
              ?? fail blood.drive_core.IoFailed { path: "$bundle/std.sources", code: std.os.EIO }
          let catalog = blood_core.digest(STD_NAMES_DOMAIN, names.view_of())
          let sources_digest = blood_core.digest(STD_SOURCES_DOMAIN, sources.view_of())
@@ -472,12 +550,11 @@ index 17d94ff..83508fe 100644
          let manifest = K2StdManifest {
              key: seal, row_key: key, image, packages: std_pkgs, paths, files: 1u64, rows, rows_digest,
              pack_digest, catalog, sources: sources_digest,
-diff --git a/compiler/drive/qv2/artifacts.blood b/compiler/drive/qv2/artifacts.blood
-index b4db3fe..f5491a4 100644
---- a/compiler/drive/qv2/artifacts.blood
-+++ b/compiler/drive/qv2/artifacts.blood
-@@ -190,7 +190,7 @@ fn qv2_scope(cmd: Command, program: blood.drive_core.PkgProgram, mounted: Vec<bl
-     if !qv2_bare_accept(cmd) || upstream is .None || mounted.len() == 0 { return .Workspace([]) }
+diff -ruN compiler/drive/qv2/artifacts.blood compiler/drive/qv2/artifacts.blood
+--- a/compiler/drive/qv2/artifacts.blood	2026-12-27 01:38:05.816558954 +0000
++++ b/compiler/drive/qv2/artifacts.blood	2026-12-27 08:05:44.294143736 +0000
+@@ -200,7 +200,7 @@
+     }
      let skipped: Vec<str> = []
      for pkg in program.pkgs {
 -        if pkg.trust is .Std && mounted.contains(pkg) && program.names.get_cloned(pkg.id) is .Some(name) { skipped.push(name) }
@@ -485,7 +562,7 @@ index b4db3fe..f5491a4 100644
      }
      .Default(skipped)
  }
-@@ -508,7 +508,7 @@ priv struct Qv2LazySites {
+@@ -663,7 +663,7 @@
  
  priv fn qv2_lazy_sites_for(move dir: str, slot: CatalogSlot, policy: blood_core.ContentDigest, catalog: blood_core.ContentDigest, move changed: Set<str>, lib: QueryStd) -> Qv2LazySites {
      let mounted = Set.with_capacity<str>(lib.packages.len())
@@ -494,11 +571,10 @@ index b4db3fe..f5491a4 100644
      Qv2LazySites { active: true, dir, slot, policy, catalog, changed, mounted }
  }
  
-diff --git a/compiler/drive/qv2/capture.blood b/compiler/drive/qv2/capture.blood
-index 161d520..23caf60 100644
---- a/compiler/drive/qv2/capture.blood
-+++ b/compiler/drive/qv2/capture.blood
-@@ -797,7 +797,7 @@ priv fn qv2_pkg_parameters(names: Map<blood.PackageId, str>, pkgs: Vec<blood.Pkg
+diff -ruN compiler/drive/qv2/capture.blood compiler/drive/qv2/capture.blood
+--- a/compiler/drive/qv2/capture.blood	2026-12-27 01:38:05.816558954 +0000
++++ b/compiler/drive/qv2/capture.blood	2026-12-27 08:05:44.294143736 +0000
+@@ -802,7 +802,7 @@
      for meta in pkgs {
          match names.get_view(meta.id) {
              Option.Some(pkg_name) => {
@@ -507,27 +583,25 @@ index 161d520..23caf60 100644
                  request.parameters.insert(blood.query.pkg_meta_key(pkg_name), blood_core.packed(meta))
              }
              Option.None => ()
-diff --git a/compiler/drive/session/checkout/text.blood b/compiler/drive/session/checkout/text.blood
-index 447acb3..6d4d8a3 100644
---- a/compiler/drive/session/checkout/text.blood
-+++ b/compiler/drive/session/checkout/text.blood
-@@ -654,7 +654,7 @@ priv fn checkout_text_save_with(dir: str, policy: blood_core.ContentDigest, cata
-     let skip_std = Set.new<str>()
+diff -ruN compiler/drive/session/checkout/text.blood compiler/drive/session/checkout/text.blood
+--- a/compiler/drive/session/checkout/text.blood	2026-12-27 01:38:05.828559175 +0000
++++ b/compiler/drive/session/checkout/text.blood	2026-12-27 08:05:44.294143736 +0000
+@@ -718,7 +718,7 @@
      let has_std_sources = checkout_text_mounted(sites, lib)
+     let skip_std = if has_std_sources { Set.with_capacity<str>(lib.packages.len()) } else { Set.new<str>() }
      if has_std_sources {
 -        for pkg in lib.packages { let _ = skip_std.insert_str_view(pkg.root) }
 +        for pkg in lib.packages { let _ = skip_std.insert(query_std_pkg_name(pkg)) }
      }
      let write_all = sites.reuse is .None
      let keys = sites.names.keys_view()
-diff --git a/compiler/drive/session/execute.blood b/compiler/drive/session/execute.blood
-index b4b4b4f..96457d0 100644
---- a/compiler/drive/session/execute.blood
-+++ b/compiler/drive/session/execute.blood
-@@ -350,10 +350,34 @@ priv fn qv2_run_in_with(raw_inv: CliInvocation, root: str, mut lib: QueryStd, id
+diff -ruN compiler/drive/session/execute.blood compiler/drive/session/execute.blood
+--- a/compiler/drive/session/execute.blood	2026-12-27 01:38:05.828559175 +0000
++++ b/compiler/drive/session/execute.blood	2026-12-27 08:05:44.294143736 +0000
+@@ -484,10 +484,34 @@
  }
  
- priv fn qv2_run_in_resident(mut daemon: Option<DaemonState>, raw_inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile, opts: Qv2RunOpts) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
+ priv fn qv2_run_with_warnings(mut daemon: Option<DaemonState>, raw_inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile, opts: Qv2RunOpts, mut warnings: Vec<str>) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
 +    let bundle_disk = blood.drive_core.system_disk()
 +    if lib_bundle_choose(mut daemon, mut bundle_disk, raw_inv, root, lib, opts) is .Some(choice) {
 +        let tests = qv2_wants_tests(raw_inv.cmd, raw_inv.frozen)
@@ -535,7 +609,7 @@ index b4b4b4f..96457d0 100644
 +        let run = LibBundleRun { active: true, discovered: move choice.discovered, stats: move choice.stats }
 +        let mounted = move choice.lib
 +        let inv = CliInvocation { db: lib_bundle_db(raw_inv.db, key), ..raw_inv.clone() }
-+        let tried = try { qv2_run_with_library(mut daemon, inv, root, mut mounted, identity, mut prof, opts, mut run)? } catch {
++        let tried = try { qv2_run_with_library(mut daemon, inv, root, mut mounted, identity, mut prof, opts, mut warnings, mut run)? } catch {
 +            blood.drive_core.IoFailed { path, .. } => run.decline("cannot read $path", false)
 +            blood.drive_core.BackingRefused { dir, .. } => run.decline("$dir was refused", false)
 +        }
@@ -548,28 +622,28 @@ index b4b4b4f..96457d0 100644
 +        if run.sticky { lib_bundle_remember(raw_inv.db, tests, LibBundleMemo { root: bundles, manifest, base: lib.key, image: lib.image, key: .Some(key), declined: .Some(lib_bundle_stamp(bundles, key)) }) }
 +    }
 +    let run = LibBundleRun {}
-+    qv2_run_with_library(mut daemon, raw_inv, root, mut lib, identity, mut prof, opts, mut run)?
++    qv2_run_with_library(mut daemon, raw_inv, root, mut lib, identity, mut prof, opts, mut warnings, mut run)?
 +}
 +
-+priv fn qv2_run_with_library(mut daemon: Option<DaemonState>, raw_inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile, opts: Qv2RunOpts, mut bundle: LibBundleRun) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
++priv fn qv2_run_with_library(mut daemon: Option<DaemonState>, raw_inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile, opts: Qv2RunOpts, mut warnings: Vec<str>, mut bundle: LibBundleRun) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
      let db = raw_inv.db.clone()
      let fmt = raw_inv.format
      let active_store_dir = k2_store_dir(db)
--    let result = qv2_run_in_resident_body(mut daemon, raw_inv, root, mut lib, identity, mut prof, opts, mut active_store_dir)?
-+    let result = qv2_run_in_resident_body(mut daemon, raw_inv, root, mut lib, identity, mut prof, opts, mut active_store_dir, mut bundle)?
+-    let result = qv2_run_in_resident_body(mut daemon, raw_inv, root, mut lib, identity, mut prof, opts, mut active_store_dir, mut warnings)?
++    let result = qv2_run_in_resident_body(mut daemon, raw_inv, root, mut lib, identity, mut prof, opts, mut active_store_dir, mut warnings, mut bundle)?
      if result.code != 0u8 && result.text.contains(SUPERSEDED_MSG) {
          return cli_annotate_superseded(move result, fmt, blood.drive_core.system_disk(), db, active_store_dir)
      }
-@@ -397,7 +421,7 @@ priv fn qv2_wants_std_proofs(sites: ImportSites, upstream_mounted: bool, staged_
+@@ -555,7 +579,7 @@
      sites.library.catalog is .Some(_) || (upstream_mounted && staged_edit)
  }
  
--priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile, opts: Qv2RunOpts, mut active_store_dir: str) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
-+priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile, opts: Qv2RunOpts, mut active_store_dir: str, mut bundle: LibBundleRun) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
+-priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile, opts: Qv2RunOpts, mut active_store_dir: str, mut warnings: Vec<str>) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
++priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile, opts: Qv2RunOpts, mut active_store_dir: str, mut warnings: Vec<str>, mut bundle: LibBundleRun) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
      let inv = raw_inv.clone()
      if inv.frozen { lib.frozen = true }
      let phase = blood.drive_core.start_span(mut prof, .Discover)
-@@ -494,8 +518,8 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
+@@ -657,8 +681,8 @@
      let has_workspace_seal = has_store_head &&
          (ws_seal is .Some(_) || qv2_usable_seal("$cache_root/selected-build", .BranchGreen, request))
      let seal_matches_build: bool = true
@@ -580,17 +654,17 @@ index b4b4b4f..96457d0 100644
      let pre_discovery: Option<Vec<u8>> = .None
      let probed_key_set = false
      let probed_key: Option<blood.Hash> = Option<blood.Hash>.None
-@@ -547,7 +571,9 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
+@@ -710,7 +734,9 @@
      } else { (blood.query.K2_WRITER, branch.clone()) }
      let oracle = blood.drive.admit.OracleMode.from_cache(request.mode)
-     let accept_head = qv2_accepts_checkout(cmd)
+     let accept_head = !script_default_ns && qv2_accepts_checkout(cmd)
 +    let vein_ephemeral = blood.drive_core.env_is_one("VEIN_EPHEMERAL")
      let policy = if inv.frozen { blood.drive.admit.AdmitPolicy.frozen_with(oracle) }
 +        else if vein_ephemeral { blood.drive.admit.AdmitPolicy.ephemeral(oracle) }
          else if accept_head { blood.drive.admit.AdmitPolicy.certify_policy(oracle) }
          else { blood.drive.admit.AdmitPolicy.stage(oracle) }
      let (res_db, res_branch, res_store) = if daemon is .Some(_) {
-@@ -601,6 +627,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
+@@ -764,6 +790,7 @@
  
      if lib.mount(mut program) is .Some(reason) {
          qv2_put_resident_opt_session(mut resident, move frozen_owner)
@@ -598,7 +672,7 @@ index b4b4b4f..96457d0 100644
          return qv2_host_refused(HostRefusal { text: reason, reason: .Workspace }, fmt, 1u8)
      }
      // Warm discovery hits drop `program.root` to avoid parsing `package.blood`, so reload only
-@@ -731,6 +758,10 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
+@@ -899,6 +926,10 @@
      if patch is .None {
          patch = lib.overlay(mut disk, root, std_cache, cmd, mut owner, capture.delta, workers, program.names, mut decls, mut sites)
          if patch is .Some { admit_path = "overlay" }
@@ -607,23 +681,20 @@ index b4b4b4f..96457d0 100644
 +            return bundle.decline("the library names were not adopted", false)
 +        }
      }
-     let imported = if patch is .Some(edits) { edits } else {
+     let (imported, projection) = if patch is .Some(edits) { (edits, CheckoutProjection.Complete) } else {
          lib.load(mut disk, std_cache)?
-@@ -998,13 +1029,20 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
-         if checkout is .Some && !can_stage_catalog { request.catalog = .Some(table.key) }
-         catalog = .Some(move table)
-     }
--    if qv2_wants_std_proofs(sites, request.upstream is .Some(_), staged_edit) { lib.proofs(disk, std_cache, sites.library.prefetch.clone(), mut request) }
-+    if qv2_wants_std_proofs(sites, request.upstream is .Some(_), staged_edit) {
-+        lib.proofs(disk, std_cache, sites.library.prefetch.clone(), mut request)
+@@ -1228,6 +1259,10 @@
+     if qv2_wants_std_proofs(sites, request.upstream is .Some(_), staged_edit) {
+         if staged_edit && sites.library.catalog is .None && request.cache_dir == cache_root { request.staged_from = .Some(pre_edit_pin) }
+         lib.proofs(disk, std_cache, sites.library.prefetch.clone(), mut request)
 +        if bundle.active && request.proofs is .None {
 +            qv2_put_resident_session(mut resident, move owner)
 +            return bundle.decline("the library proof did not verify", true)
 +        }
-+    }
+     }
  
      // K2 owns the forms. Rendering uses the original presentations; a
-     // partial edit may still need other files from the same observation.
+@@ -1235,6 +1270,7 @@
      decls = []
      capture.delta.ops = []
      let select_ns = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
@@ -631,15 +702,15 @@ index b4b4b4f..96457d0 100644
      let evaluated = match std.mem.replace<Option<blood.query.ResidentState>>(mut resident, .None) {
          .Some(st) => {
              let r = move st
-@@ -1037,6 +1075,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
+@@ -1267,6 +1303,7 @@
          Result.Err { error } => {
              if error is .Cache(_) { blood.drive_core.RunProfile.add_receipt_stats(mut prof, 0, 1, 1) }
              blood.drive_core.advance_span(mut prof, mut phase, .Render)
 +            if bundle.active && !(error is .Source(.Superseded)) { return bundle.decline("the library proof was not adopted", error is .MissingSeal) }
-             return blood.diag.Rendered { text: "error: ${qv2_query_fault_text(error)}\n", code: 2u8 }
+             return k2_render_query_fault(error, fmt)
          }
      }
-@@ -1265,7 +1304,7 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
+@@ -1501,7 +1538,7 @@
  /// already-decoded reused catalog, releasing `BindKey` / `ImplTypeKey` storage before check runs.
  priv fn qv2_lazy_paths_from_decls(move decls: Vec<V2Decl>, changed: Set<str>, lib: QueryStd) -> Map<blood_core.DefName, str> {
      let mounted = Set.new<str>()
@@ -648,11 +719,10 @@ index b4b4b4f..96457d0 100644
      let keep: u64 = 0u64
      for d in decls.view_of() {
          if d.path != "" && !changed.contains(d.path) && !mounted.contains(d.name.pkg) { keep += 1u64 }
-diff --git a/compiler/drive/std_sysroot/archive.blood b/compiler/drive/std_sysroot/archive.blood
-index 4f7db36..4f06811 100644
---- a/compiler/drive/std_sysroot/archive.blood
-+++ b/compiler/drive/std_sysroot/archive.blood
-@@ -56,12 +56,14 @@ priv fn k2_std_archive_at_fd(
+diff -ruN compiler/drive/std_sysroot/archive.blood compiler/drive/std_sysroot/archive.blood
+--- a/compiler/drive/std_sysroot/archive.blood	2026-12-27 01:38:05.832559249 +0000
++++ b/compiler/drive/std_sysroot/archive.blood	2026-12-27 08:05:44.294143736 +0000
+@@ -56,12 +56,14 @@
      let .Some(llvm_target) = compiler.target_from_triple(triple) else { return .Ok(.Unclosed) }
      if !blood.emit.std_archive_supported_target(llvm_target) { return .Ok(.Unclosed) }
      let .Some(os_bit) = k2_target_os_bit(llvm_target) else { return .Ok(.Unclosed) }
@@ -669,11 +739,9 @@ index 4f7db36..4f06811 100644
          K2StdCloseReuse.Closed { bundle: closed.bundle.clone() }
      } else {
          K2StdCloseReuse.Unclosed
-diff --git a/compiler/drive/std_sysroot/bundle.blood b/compiler/drive/std_sysroot/bundle.blood
-new file mode 100644
-index 0000000..30f0738
---- /dev/null
-+++ b/compiler/drive/std_sysroot/bundle.blood
+diff -ruN compiler/drive/std_sysroot/bundle.blood compiler/drive/std_sysroot/bundle.blood
+--- a/compiler/drive/std_sysroot/bundle.blood	1970-01-01 00:00:00.000000000 +0000
++++ b/compiler/drive/std_sysroot/bundle.blood	2026-12-27 08:05:44.294143736 +0000
 @@ -0,0 +1,404 @@
 +namespace blood.drive;
 +
@@ -1079,11 +1147,9 @@ index 0000000..30f0738
 +    if sealed.len() == 0 { text.push("lib-bundle: no eligible locked package in this workspace\n") }
 +    blood.diag.Rendered { text, code: 0u8 }
 +}
-diff --git a/compiler/drive/std_sysroot/bundle_tests.blood b/compiler/drive/std_sysroot/bundle_tests.blood
-new file mode 100644
-index 0000000..ef98bff
---- /dev/null
-+++ b/compiler/drive/std_sysroot/bundle_tests.blood
+diff -ruN compiler/drive/std_sysroot/bundle_tests.blood compiler/drive/std_sysroot/bundle_tests.blood
+--- a/compiler/drive/std_sysroot/bundle_tests.blood	1970-01-01 00:00:00.000000000 +0000
++++ b/compiler/drive/std_sysroot/bundle_tests.blood	2026-12-27 08:05:44.294143736 +0000
 @@ -0,0 +1,229 @@
 +namespace blood.drive;
 +
@@ -1314,30 +1380,18 @@ index 0000000..ef98bff
 +        assert gone_code == 0u32 && gone_note == ""
 +    }
 +}
-diff --git a/compiler/drive/std_sysroot/model.blood b/compiler/drive/std_sysroot/model.blood
-index 0850b28..412bbd5 100644
---- a/compiler/drive/std_sysroot/model.blood
-+++ b/compiler/drive/std_sysroot/model.blood
-@@ -20,6 +20,7 @@ struct QueryStd {
+diff -ruN compiler/drive/std_sysroot/model.blood compiler/drive/std_sysroot/model.blood
+--- a/compiler/drive/std_sysroot/model.blood	2026-12-27 01:38:05.832559249 +0000
++++ b/compiler/drive/std_sysroot/model.blood	2026-12-27 08:05:44.302143711 +0000
+@@ -20,6 +20,7 @@
      frozen: bool = false
      /// Optional bundled Layer 1 development runtime sealed alongside this K2 sysroot.
      dev_runtime: Option<K2DevRuntime> = .None
 +    base: Option<blood_core.ContentDigest> = .None
  }
  
- priv const STD_ROWS_DOMAIN: str = "b2.drive.std-file.v6"
-@@ -47,8 +48,8 @@ struct StdFrame { key: blood_core.ContentDigest, index: u64, count: u64, file: S
- /// table, ordered paths and independently hashed row payloads; the form and WAL
- /// versions keep a newer reader from mounting an older binder's rows.
- pub const K2_MANIFEST_NAME: str = "sysroot.k2"
--pub const K2_MANIFEST_VERSION: u8 = 4
--priv const K2_MANIFEST_DOMAIN: str = "b2.drive.k2-sysroot.v4"
-+pub const K2_MANIFEST_VERSION: u8 = 5
-+priv const K2_MANIFEST_DOMAIN: str = "b2.drive.k2-sysroot.v5"
- priv const K2_ROWS_DOMAIN: str = "b2.drive.k2-std-rows.v2"
- priv const K2_PACK_DOMAIN: str = "b2.drive.k2-std-pack.v1"
- priv const K2_KEY_DOMAIN: str = "b2.drive.k2-std-key.v1"
-@@ -79,6 +80,7 @@ pub struct K2StdManifest {
+ priv const STD_ROWS_DOMAIN: str = "b2.drive.std-file.v8"
+@@ -80,6 +81,7 @@
      form_version: u8 = 0
      wal_format: u64 = 0
      dev_runtime: Option<K2DevRuntime> = .None
@@ -1345,7 +1399,7 @@ index 0850b28..412bbd5 100644
  }
  
  priv const K2_ROW_KEY_DOMAIN: str = "b2.drive.k2-std-row-key.v1"
-@@ -97,7 +99,7 @@ fn k2_row_key(image: blood.Hash, packages: view Vec<blood.PkgMeta>, paths: view
+@@ -98,7 +100,7 @@
      blood_core.digest(K2_ROW_KEY_DOMAIN, raw.view_of())
  }
  
@@ -1354,7 +1408,7 @@ index 0850b28..412bbd5 100644
      let raw: Vec<u8> = []
      bind.Pack.pack(1u8, mut raw.items)
      bind.Pack.pack(image, mut raw.items)
-@@ -110,6 +112,7 @@ fn k2_std_key(image: blood.Hash, packages: view Vec<blood.PkgMeta>, paths: view
+@@ -111,6 +113,7 @@
      bind.Pack.pack(catalog, mut raw.items)
      bind.Pack.pack(sources, mut raw.items)
      bind.Pack.pack(row_key, mut raw.items)
@@ -1362,7 +1416,7 @@ index 0850b28..412bbd5 100644
      bind.Pack.pack(blood.query.FORM_VERSION, mut raw.items)
      bind.Pack.pack(blood.store_v2.WAL_FORMAT, mut raw.items)
      blood_core.digest(K2_KEY_DOMAIN, raw.view_of())
-@@ -142,24 +145,45 @@ fn k2_manifest_ok(m: view K2StdManifest, image: blood.Hash) -> bool {
+@@ -143,24 +146,45 @@
      if roots.len() != m.packages.len() { return false }
      for i in 0..m.packages.len() {
          let pkg = m.packages[i]
@@ -1411,7 +1465,7 @@ index 0850b28..412bbd5 100644
  fn query_std_rows_digest(files: view Vec<StdFile>) -> blood_core.ContentDigest {
      let raw: Vec<u8> = []
      for i in 0..files.len() {
-@@ -175,12 +199,13 @@ fn query_std_rows(files: view Vec<StdFile>) -> u64 {
+@@ -177,12 +201,13 @@
      n
  }
  
@@ -1427,7 +1481,7 @@ index 0850b28..412bbd5 100644
              if row.trait_outputs is .Some(tout) && tout.file != files[i].path { return false }
          }
      }
-@@ -200,7 +225,7 @@ fn query_std_k2_frames(mut disk: blood.drive_core.Disk, path: str, lib: QueryStd
+@@ -202,7 +227,7 @@
      let .Some(.Ok { bytes }) = read else { return .None }
      if blood_core.digest(K2_PACK_DOMAIN, bytes.view_of()) != lib.pack_digest { return .None }
      let files = query_std_frames(bytes.view_of(), lib.key, lib.paths.len()) ?? return .None
@@ -1436,7 +1490,7 @@ index 0850b28..412bbd5 100644
      .Some(files)
  }
  
-@@ -208,6 +233,10 @@ fn query_std_k2_frames(mut disk: blood.drive_core.Disk, path: str, lib: QueryStd
+@@ -210,6 +235,10 @@
  /// answer when a manifest exists; even a damaged manifest refuses instead of
  /// consulting a V1 head that happens to sit beside it.
  fn query_std_k2(mut disk: blood.drive_core.Disk, dir: str, image: blood.Hash) -> Option<QueryStd> needs { std.os.Libc } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
@@ -1447,7 +1501,7 @@ index 0850b28..412bbd5 100644
      let m = try { k2_std_manifest(mut disk, dir)? } catch {
          blood.drive_core.IoFailed { path, code } => fail blood.drive_core.IoFailed { path, code }
          blood.drive_core.Corrupt { what, at } => fail blood.drive_core.BackingRefused { dir: dir.clone(), fault: .Unreadable { what, at } }
-@@ -215,18 +244,13 @@ fn query_std_k2(mut disk: blood.drive_core.Disk, dir: str, image: blood.Hash) ->
+@@ -217,18 +246,13 @@
      if !k2_manifest_ok(m, image) {
          fail blood.drive_core.BackingRefused { dir: dir.clone(), fault: .Unreadable { what: "the K2 sysroot manifest does not match this compiler", at: 0 } }
      }
@@ -1470,7 +1524,7 @@ index 0850b28..412bbd5 100644
      } }
  }
  
-@@ -240,7 +264,7 @@ fn query_std(mut disk: blood.drive_core.Disk, dir: str, image: blood.Hash) -> Qu
+@@ -242,7 +266,7 @@
  /// the entire library to Pack, even on a miss. The outer file is replaced
  /// atomically; its separate cap bounds I/O before decoding any lengths.
  priv const STD_FRAME_LIMIT: u64 = 4 * 1024 * 1024
@@ -1479,7 +1533,7 @@ index 0850b28..412bbd5 100644
  
  fn query_std_cache_bytes(key: blood_core.ContentDigest, files: Vec<StdFile>) -> Option<Vec<u8>> {
      let out = std.bytes.Bytes.new()
-@@ -301,20 +325,7 @@ fn QueryStd.stage(lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.in
+@@ -303,23 +327,7 @@
      // vanish from the batch. Only an absent library may project from the delta.
      if lib.paths.len() != 0 && lib.files is .None { fail blood.drive_core.Corrupt { what: "the standard-library rows are not mounted", at: 0 } }
      let .Some(files) = lib.files else { return blood.ingest.stage_projected(delta, rule, workers)? }
@@ -1494,14 +1548,17 @@ index 0850b28..412bbd5 100644
 -            if row.service_ops is .Some(ops) {
 -                names.service_ops.insert(row.binding.lineage, ops.clone())
 -            }
+-            if row.reserved_members is .Some(res) {
+-                names.reserved_members.insert(row.binding.lineage, res.clone())
+-            }
 -        }
 -    }
 -    let cand = blood.ingest.stage_mounted(delta, rule, workers, move names)?
 +    let cand = lib.stage_local(delta, rule, workers)?
      if cand.faults.len() != 0 { return cand }
      for f in files {
-         for row in f.rows {
-@@ -332,8 +343,27 @@ fn QueryStd.stage(lib: QueryStd, delta: blood.ingest.IngestDelta, rule: blood.in
+         if f.checkout is .Some(checkout) { cand.checkout_files.push(checkout.clone()) }
+@@ -338,6 +346,27 @@
      cand
  }
  
@@ -1518,18 +1575,26 @@ index 0850b28..412bbd5 100644
 +            if row.service_ops is .Some(ops) {
 +                names.service_ops.insert(row.binding.lineage, ops.clone())
 +            }
++            if row.reserved_members is .Some(res) {
++                names.reserved_members.insert(row.binding.lineage, res.clone())
++            }
 +        }
 +    }
 +    blood.ingest.stage_mounted(delta, rule, workers, move names)?
 +}
 +
+ /// Whether `(pkg, path)` came from this mounted `QueryStd` rather than the local workspace.
+ pub fn QueryStd.owns_site(lib: QueryStd, pkg: str, path: str) -> bool {
+     if lib.packages.len() != 0 {
+@@ -356,6 +385,7 @@
+ 
  fn QueryStd.mount(lib: QueryStd, mut program: blood.drive_core.PkgProgram) -> Option<str> {
      if lib.packages.len() == 0 { return .None }
 +    if lib.base is .Some(_) && lib_bundle_unmount(lib, mut program) is .Some(why) { return .Some(why) }
      let roots = ing_norm_pkg_roots(lib.packages)
      for f in program.files {
          if ing_pkg_holding_norm(roots, f.path) is .Some(root) {
-@@ -341,10 +371,11 @@ fn QueryStd.mount(lib: QueryStd, mut program: blood.drive_core.PkgProgram) -> Op
+@@ -363,10 +393,11 @@
          }
      }
      for pkg in lib.packages {
@@ -1544,7 +1609,7 @@ index 0850b28..412bbd5 100644
      }
      let all = lib.packages.clone()
      all.append_move(move program.pkgs)
-@@ -528,6 +559,10 @@ fn std_names(mut owner: blood.store_v2.Session, dir: str, decls: Vec<V2Decl>, in
+@@ -550,6 +581,10 @@
      .Some(move names_raw)
  }
  
@@ -1555,7 +1620,7 @@ index 0850b28..412bbd5 100644
  /// The cache writer owns a disposable store. Not even its initial fence is
  /// serialized. Import exactly the same trusted declarations, in isolation,
  /// and refuse to seal if ingest did not find a closed library layer.
-@@ -538,12 +573,12 @@ fn QueryStd.build_genesis(mut lib: QueryStd, mut disk: blood.drive_core.Disk, di
+@@ -560,12 +595,12 @@
      let .Ok(owner) = qv2_open_writer("$work/k2", blood.query.K2_WRITER, "library") else { return false }
      let delta = blood.ingest.IngestDelta { pkgs: lib.packages.clone() }
      let pkgs = Map.new<blood.PackageId, str>()
@@ -1570,7 +1635,7 @@ index 0850b28..412bbd5 100644
      let raw = std_names(mut owner, dir, decls, index, sites) ?? return false
      if raw.len() > STD_PACK_LIMIT { return false }
      std.sys.Fs.write("$dir/std.names", raw) ?? return false
-@@ -1137,7 +1172,7 @@ priv fn QueryStd.genesis_at(mut lib: QueryStd, mut disk: blood.drive_core.Disk,
+@@ -1159,7 +1194,7 @@
          preloaded = .None
          if open_genesis_with(dir, lib.key, emit, disk, move dir_tables) is .Some(hit) { return .Some(move hit) }
      }
@@ -1579,7 +1644,7 @@ index 0850b28..412bbd5 100644
      std.sys.Fs.make_dir_all(dir) ?? return .None
      let lock = std.sys.Fs.open("$dir/genesis.lock", .ReadWriteCreateNoFollow) ?? return .None
      defer std.sys.close_quiet(move lock)
-@@ -1283,7 +1318,7 @@ priv fn QueryStd.proofs_at(lib: QueryStd, location: Option<str>, move prefetch:
+@@ -1334,7 +1369,7 @@
      let source = blood.query.StdSource.for_request(request, dir) ?? return false
      let verified = true
      if !read_cache || !source.ready() {
@@ -1588,11 +1653,10 @@ index 0850b28..412bbd5 100644
          std.sys.Fs.make_dir_all(source.dir) ?? return false
          let lock = std.sys.Fs.open("${source.dir}/proof.lock", .ReadWriteCreateNoFollow) ?? return false
          defer std.sys.close_quiet(move lock)
-diff --git a/compiler/drive/std_sysroot/runtime.blood b/compiler/drive/std_sysroot/runtime.blood
-index 3d1462a..03551d6 100644
---- a/compiler/drive/std_sysroot/runtime.blood
-+++ b/compiler/drive/std_sysroot/runtime.blood
-@@ -195,6 +195,7 @@ priv fn k2_layer1_select_roots_for_os(
+diff -ruN compiler/drive/std_sysroot/runtime.blood compiler/drive/std_sysroot/runtime.blood
+--- a/compiler/drive/std_sysroot/runtime.blood	2026-12-27 01:38:05.832559249 +0000
++++ b/compiler/drive/std_sysroot/runtime.blood	2026-12-27 08:05:44.302143711 +0000
+@@ -195,6 +195,7 @@
      mut owner: blood.store_v2.Session,
      catalog: Vec<blood_core.DefEntry>,
      os_bit: u8,
@@ -1600,7 +1664,7 @@ index 3d1462a..03551d6 100644
  ) -> Result<Option<Vec<blood_core.DefId>>, str> needs { std.sys.Fs } {
      let rt_names = Set.with_capacity<str>(blood.link.RT_HELPERS.len())
      for r in blood.link.RT_HELPERS { let _ = rt_names.insert(r.name.clone()) }
-@@ -214,7 +215,8 @@ priv fn k2_layer1_select_roots_for_os(
+@@ -214,7 +215,8 @@
      for row in catalog {
          let full = blood.declared_join(row.name.ns, row.name.label)
          let is_rt = rt_names.contains(full)
@@ -1610,7 +1674,7 @@ index 3d1462a..03551d6 100644
          let (member, def) = match k2_layer1_load_member(mut owner, row.name, row.id) {
              .Ok(loaded) => loaded
              .Err(why) => return .Err(why)
-@@ -232,7 +234,7 @@ priv fn k2_layer1_select_roots_for_os(
+@@ -232,7 +234,7 @@
              if takes { continue }
          }
          if is_rt { let _ = found_rt.insert(full.clone()) }
@@ -1619,7 +1683,7 @@ index 3d1462a..03551d6 100644
      }
      if !found_rt.contains("std.rt.arena_release") || found_rt.len() < rt_names.len() || by_name.len() == 0u64 {
          let missing: Vec<str> = [r.name.clone() for r in blood.link.RT_HELPERS if !found_rt.contains(r.name)]
-@@ -255,6 +257,7 @@ priv fn k2_std_close_layer1_from_genesis(
+@@ -255,6 +257,7 @@
      triple: str,
      os_bit: u8,
      want_nominal_labels: bool,
@@ -1627,7 +1691,7 @@ index 3d1462a..03551d6 100644
  ) -> Result<Option<K2ClosedStd>, str> needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
      let owner = match qv2_open_writer("$work_rt/k2", blood.query.K2_WRITER, "library") {
          .Ok(s) => s
-@@ -267,7 +270,7 @@ priv fn k2_std_close_layer1_from_genesis(
+@@ -267,7 +270,7 @@
          std.sys.IoError { kind, .. } => return .Err("read catalog: ${kind.message()}")
          f => return .Err("read catalog: ${k2_disk_fault_label(f)}")
      }
@@ -1636,7 +1700,7 @@ index 3d1462a..03551d6 100644
          .Ok(.Some(r)) => r
          .Ok(.None) => return .Ok(.None)
          .Err(why) => return .Err(why.clone())
-@@ -343,6 +346,7 @@ priv fn k2_std_close_at_fd(
+@@ -343,6 +346,7 @@
      triple: str,
      os_bit: u8,
      want_nominal_labels: bool,
@@ -1644,7 +1708,7 @@ index 3d1462a..03551d6 100644
  ) -> Result<Option<K2ClosedStd>, str> needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
      let work_close = try { std.os.temp_dir(work_root, "std-close")? } catch {
          std.os.Errno { code } => return .Err("create scratch dir (errno $code)")
-@@ -358,7 +362,7 @@ priv fn k2_std_close_at_fd(
+@@ -358,7 +362,7 @@
              base_req.proofs = .Some(move src)
          }
      }
@@ -1653,7 +1717,7 @@ index 3d1462a..03551d6 100644
  }
  
  /// Resolve the bundled read-only Layer 1 runtime directory from a mounted K2 `std-store`.
-@@ -425,12 +429,11 @@ fn k2_std_resolve_layer1_ref(
+@@ -425,12 +429,11 @@
      q.copy_answers = false
      q.upstream = Option<blood_core.ContentDigest>.Some(lib.key)
      q.proofs = request.proofs.clone()
@@ -1668,7 +1732,7 @@ index 3d1462a..03551d6 100644
      }
      let .Ok(.Some(closed_std)) = move closed else { return .None }
      let prog = move closed_std.bundle
-@@ -467,7 +470,7 @@ priv fn k2_std_dev_runtime_at_fd(
+@@ -467,7 +470,7 @@
      let prog = match move preclosed {
          .Closed { bundle } => bundle
          .Minimal => return .Ok(.None)
@@ -1677,11 +1741,10 @@ index 3d1462a..03551d6 100644
              .Ok(.Some(c)) => c.bundle
              .Ok(.None) => return .Ok(.None)
              .Err(why) => return .Err(why.clone())
-diff --git a/compiler/drive/std_sysroot/seal.blood b/compiler/drive/std_sysroot/seal.blood
-index 1919693..4fc33da 100644
---- a/compiler/drive/std_sysroot/seal.blood
-+++ b/compiler/drive/std_sysroot/seal.blood
-@@ -8,7 +8,7 @@ pub fn build_query_std(mut disk: blood.drive_core.Disk, dir: str, env: CliEnv) -
+diff -ruN compiler/drive/std_sysroot/seal.blood compiler/drive/std_sysroot/seal.blood
+--- a/compiler/drive/std_sysroot/seal.blood	2026-12-27 01:38:05.832559249 +0000
++++ b/compiler/drive/std_sysroot/seal.blood	2026-12-27 08:05:44.302143711 +0000
+@@ -8,7 +8,7 @@
      build_query_std_in(mut disk, ".", dir, env)?
  }
  
@@ -1690,7 +1753,7 @@ index 1919693..4fc33da 100644
      if cand.faults.len() != 0 { return Option<Vec<StdFile>>.None }
      let key_by_lineage: Map<blood.ingest.Lineage, blood.ingest.BindKey> = Map.with_capacity(cand.index.entries.keys.len())
      for i in 0..cand.index.entries.keys.len() {
-@@ -23,7 +23,7 @@ fn k2_std_files(mut cand: blood.ingest.Candidate, shipped: Set<str>) -> Option<V
+@@ -23,7 +23,7 @@
      let rows_by_path: Map<str, Vec<StdRow>> = Map.new()
      for op in cand.moves {
          let .Set { binding: b } = op else { continue }
@@ -1699,7 +1762,7 @@ index 1919693..4fc33da 100644
          let key = key_by_lineage.get_cloned(b.lineage) ?? return Option<Vec<StdFile>>.None
          let projection = cand.projections.remove(b.name.clone()) ?? return Option<Vec<StdFile>>.None
          let at = record_at.get_cloned(b.form) ?? return Option<Vec<StdFile>>.None
-@@ -426,14 +426,12 @@ priv fn k2_std_build_genesis_at_fd(
+@@ -430,14 +430,12 @@
      let (names_raw, sources_raw, backing_raw, meta_env): (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) = {
          let .Ok(owner) = qv2_open_writer("$work/k2", blood.query.K2_WRITER, "library") else { return .None }
          let delta = blood.ingest.IngestDelta { pkgs: lib.packages.clone() }
@@ -1716,7 +1779,7 @@ index 1919693..4fc33da 100644
          let (n_raw, s_raw) = std_names_bytes(mut owner, decls, index, sites) ?? return .None
          if n_raw.len() > STD_PACK_LIMIT { return .None }
          let (b_raw, m_env) = owner.genesis_bytes(lib.key, blood.query.LIBRARY_WRITER, blood_core.digest(STD_NAMES_DOMAIN, n_raw)) ?? return .None
-@@ -658,10 +656,14 @@ fn build_query_std_in(mut disk: blood.drive_core.Disk, src: str, dir: str, env:
+@@ -662,10 +660,14 @@
      if cand.faults.len() != 0 {
          return blood.diag.Rendered { text: "blood build --std-store: refusing to seal '$dir': ${cand.faults.len()} rejection(s) in std/ (first: ${cand.faults[0].path}); run `blood check std/`\n", code: 1u8 }
      }
@@ -1732,7 +1795,7 @@ index 1919693..4fc33da 100644
      let paths: Vec<str> = []
      for i in 0..files.len() { paths.push(files[i].path.clone()) }
      let rows = query_std_rows(files)
-@@ -687,7 +689,7 @@ fn build_query_std_in(mut disk: blood.drive_core.Disk, src: str, dir: str, env:
+@@ -691,7 +693,7 @@
      let bundle = "${staging}/k2-std/$key_hex"
      let path_raw = blood.store_v2.envelope(PATH_DOMAIN, blood_core.packed((key, paths.clone())))
      let pack_digest = blood_core.digest(K2_PACK_DOMAIN, bytes.view_of())
@@ -1741,7 +1804,7 @@ index 1919693..4fc33da 100644
      let path_count = paths.len()
      let manifest = {
          let work_base = k2_std_work_base_for(orig_id) ?? return blood.diag.Rendered { text: "blood build --std-store: refusing to write or seal '$dir' (temporary scratch directory unavailable or matches std-store destination)\n", code: 1u8 }
-@@ -705,15 +707,14 @@ fn build_query_std_in(mut disk: blood.drive_core.Disk, src: str, dir: str, env:
+@@ -709,15 +711,14 @@
          let sources_digest = blood_core.digest(STD_SOURCES_DOMAIN, sources.view_of())
          lib.catalog = catalog
          lib.sources = sources_digest
@@ -1759,7 +1822,7 @@ index 1919693..4fc33da 100644
          qv2_pkg_parameters(names_map, std_pkgs, std_pkgs, mut q)
          q.scope = .Default(q.durable.clone())
          let target = blood.query.CloseTarget { triple: blood.drive_core.host_target_triple(), runtime: table.summary.runtime.clone() }
-@@ -733,7 +734,7 @@ fn build_query_std_in(mut disk: blood.drive_core.Disk, src: str, dir: str, env:
+@@ -737,7 +738,7 @@
              key: seal, row_key: key, image: env.identity.image, packages: move std_pkgs, paths: move paths, files: path_count, rows, rows_digest,
              pack_digest, catalog, sources: sources_digest,
              form_version: blood.query.FORM_VERSION, wal_format: blood.store_v2.WAL_FORMAT,
@@ -1768,11 +1831,10 @@ index 1919693..4fc33da 100644
          }
      }
      {
-diff --git a/compiler/drive/std_sysroot/std_sysroot_tests.blood b/compiler/drive/std_sysroot/std_sysroot_tests.blood
-index a316686..92f690b 100644
---- a/compiler/drive/std_sysroot/std_sysroot_tests.blood
-+++ b/compiler/drive/std_sysroot/std_sysroot_tests.blood
-@@ -16,7 +16,7 @@ priv fn k2_layer1_select_roots(
+diff -ruN compiler/drive/std_sysroot/std_sysroot_tests.blood compiler/drive/std_sysroot/std_sysroot_tests.blood
+--- a/compiler/drive/std_sysroot/std_sysroot_tests.blood	2026-12-27 01:38:05.836559323 +0000
++++ b/compiler/drive/std_sysroot/std_sysroot_tests.blood	2026-12-27 08:05:44.302143711 +0000
+@@ -16,7 +16,7 @@
      mut owner: blood.store_v2.Session,
      catalog: Vec<blood_core.DefEntry>,
  ) -> Result<Option<Vec<blood_core.DefId>>, str> needs { std.sys.Fs } {
@@ -1781,7 +1843,7 @@ index a316686..92f690b 100644
  }
  
  test "a sealed genesis hit does not open std.pack; damaged capsules rebuild from verified rows" {
-@@ -203,7 +203,7 @@ priv fn k2_tamper_manifest(mut disk: blood.drive_core.Disk, dir: str, mode: str)
+@@ -203,7 +203,7 @@
      } else if mode == "sources" {
          m.sources = blood_core.digest("test.k2.sources", b"changed")
      } else { return false }
@@ -1790,7 +1852,7 @@ index a316686..92f690b 100644
      std.sys.Fs.write("$dir/$K2_MANIFEST_NAME", k2_manifest_bytes(m)) ?? return false
      true
  }
-@@ -2606,7 +2606,7 @@ priv fn qst_seal_std_files(mut disk: blood.drive_core.Disk, dir: str, sources: V
+@@ -2645,7 +2645,7 @@
          let cand = try { blood.ingest.stage_projected(blood.ingest.IngestDelta { pkgs, ops }, .WhenClean, 1)? } catch {
              _ => fail blood.drive_core.IoFailed { path: sysroot, code: std.os.EINVAL }
          }
@@ -1799,7 +1861,7 @@ index a316686..92f690b 100644
          let rows = query_std_rows(files)
          let rows_digest = query_std_rows_digest(files)
          let key = k2_row_key(image, std_pkgs, paths, paths.len(), rows, rows_digest)
-@@ -2633,7 +2633,7 @@ priv fn qst_seal_std_files(mut disk: blood.drive_core.Disk, dir: str, sources: V
+@@ -2672,7 +2672,7 @@
              ?? fail blood.drive_core.IoFailed { path: "$bundle/std.sources", code: std.os.EIO }
          let catalog = blood_core.digest(STD_NAMES_DOMAIN, names.view_of())
          let sources_digest = blood_core.digest(STD_SOURCES_DOMAIN, srcs.view_of())
@@ -1808,50 +1870,10 @@ index a316686..92f690b 100644
          let manifest = K2StdManifest {
              key: seal, row_key: key, image, packages: std_pkgs, paths: paths.clone(), files: paths.len(), rows, rows_digest,
              pack_digest, catalog, sources: sources_digest,
-@@ -2972,7 +2972,7 @@ test "frozen std-store resolves own-file and sibling private expand_derives targ
-     }
- }
- 
--test "K2 sysroot v4 rejects v3 manifests, validates dev_runtime fields, and copies dev_runtime on mount" {
-+test "K2 sysroot v5 rejects older manifests, validates dev_runtime fields, and copies dev_runtime on mount" {
-     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
-         let dir = std.os.temp_dir(sse_tmp(), "b2-k2-v2-dev-rt")?
-         defer { std.os.remove_all(dir) ?? () }
-@@ -2984,9 +2984,9 @@ test "K2 sysroot v4 rejects v3 manifests, validates dev_runtime fields, and copi
-         assert build_query_std_in(mut disk, src, "$dir/sysroot", env)?.code == 0u8
-         k2_test_thaw("$dir/sysroot")
-         let base = (k2_std_manifest(mut disk, "$dir/sysroot")?) ?? fail NotFound {}
--        assert base.format_version == 4u8 && base.dev_runtime is .None
-+        assert base.format_version == 5u8 && base.dev_runtime is .None
- 
--        // v1, v2, and v3 domain envelopes are rejected.
-+        // v1 through v4 domain envelopes are rejected.
-         let v1_env = blood.store_v2.envelope("b2.drive.k2-sysroot.v1", blood_core.packed(base))
-         std.sys.Fs.write("$dir/sysroot/$K2_MANIFEST_NAME", v1_env)?
-         assert k2_manifest_refused(mut disk, "$dir/sysroot", identity.image)
-@@ -2996,12 +2996,16 @@ test "K2 sysroot v4 rejects v3 manifests, validates dev_runtime fields, and copi
-         let v3_env = blood.store_v2.envelope("b2.drive.k2-sysroot.v3", blood_core.packed(base))
-         std.sys.Fs.write("$dir/sysroot/$K2_MANIFEST_NAME", v3_env)?
-         assert k2_manifest_refused(mut disk, "$dir/sysroot", identity.image)
-+        let v4_env = blood.store_v2.envelope("b2.drive.k2-sysroot.v4", blood_core.packed(base))
-+        std.sys.Fs.write("$dir/sysroot/$K2_MANIFEST_NAME", v4_env)?
-+        assert k2_manifest_refused(mut disk, "$dir/sysroot", identity.image)
- 
--        // v4 domain with format_version = 1, 2, or 3 is rejected.
-+        // v5 domain with format_version = 1, 2, 3, or 4 is rejected.
-         let bad_ver = K2StdManifest { format_version: 1u8, ..base.clone() }
-         assert !k2_manifest_ok(bad_ver, identity.image)
-         assert !k2_manifest_ok(K2StdManifest { format_version: 2u8, ..base.clone() }, identity.image)
-         assert !k2_manifest_ok(K2StdManifest { format_version: 3u8, ..base.clone() }, identity.image)
-+        assert !k2_manifest_ok(K2StdManifest { format_version: 4u8, ..base.clone() }, identity.image)
- 
-         // Valid dev_runtime is accepted and copied onto QueryStd on mount.
-         let good_dr = K2DevRuntime {
-diff --git a/compiler/emit/shard/plan.blood b/compiler/emit/shard/plan.blood
-index 9de54b0..1295883 100644
---- a/compiler/emit/shard/plan.blood
-+++ b/compiler/emit/shard/plan.blood
-@@ -421,7 +421,7 @@ priv fn emit_strip_release_dbg(mut prog: blood.query.ClosedBundle) fails { EmitF
+diff -ruN compiler/emit/shard/plan.blood compiler/emit/shard/plan.blood
+--- a/compiler/emit/shard/plan.blood	2026-12-27 01:38:05.904560575 +0000
++++ b/compiler/emit/shard/plan.blood	2026-12-27 08:05:44.302143711 +0000
+@@ -567,7 +567,7 @@
  }
  
  /// `emit_build_direct_input` with optional canonical nominal labels for `t_<Label>_<32hex>` glue.
@@ -1860,7 +1882,7 @@ index 9de54b0..1295883 100644
      if purpose is blood.drive_core.EmitPurpose.Release { emit_strip_release_dbg(mut prog)? }
      let target = compiler.target_from_triple(prog.target) ?? fail EmitFault.InvalidTarget { target: prog.target.clone() }
      let const_by_hash = Map.with_capacity<blood.Hash, blood.link.UnitId>(prog.consts.len())
-@@ -430,6 +430,7 @@ pub fn emit_build_direct_input_labeled(move prog: blood.query.ClosedBundle, purp
+@@ -576,6 +576,7 @@
      let (flags, leaf_cands, rel_hints) = emit_scan_flags(prog, const_by_hash, purpose is blood.drive_core.EmitPurpose.Release, mut cache)?
      let all_refs: Vec<Vec<Option<blood.link.DefRef>>> = Vec.with_capacity(prog.units.len())
      for cu in prog.units { all_refs.push(emit_unit_refs_with(cu.unit, prog, const_by_hash)) }
@@ -1868,11 +1890,10 @@ index 9de54b0..1295883 100644
      emit_finish_direct_input(move prog, const_by_hash, move all_refs, flags, leaf_cands, rel_hints, target, purpose, cc_path, cc, objs_dir, emitter, workers, host_cache, nominal_labels, mut cache)?
  }
  
-diff --git a/compiler/emit/std_archive/build.blood b/compiler/emit/std_archive/build.blood
-index 54f59cb..f5c504f 100644
---- a/compiler/emit/std_archive/build.blood
-+++ b/compiler/emit/std_archive/build.blood
-@@ -664,7 +664,7 @@ pub fn prepare_std_archive_ir(
+diff -ruN compiler/emit/std_archive/build.blood compiler/emit/std_archive/build.blood
+--- a/compiler/emit/std_archive/build.blood	2026-12-27 01:38:05.908560649 +0000
++++ b/compiler/emit/std_archive/build.blood	2026-12-27 08:05:44.302143711 +0000
+@@ -664,7 +664,7 @@
      let blame_ir = emit_library_metadata_mode(triple, target, blames, true, false)
      let w = if workers == 0u64 { 1u64 } else { workers }
      let (plan, inp, _, _) = emit_build_direct_input_labeled(
@@ -1881,7 +1902,7 @@ index 54f59cb..f5c504f 100644
      )?
      if inp.table.apple_objc {
          fail EmitFault.BodyGap { item: "std-archive", reason: "apple_objc bundle cannot be archived" }
-@@ -678,7 +678,6 @@ pub fn prepare_std_archive_ir(
+@@ -678,7 +678,6 @@
      inp.fn_units.for_each_mut(|_node: blood.query.CloseNode, mut u: DirectFnUnit| -> () {
          u.uses_arena_cone = true
          u.uses_frame_cone = true
@@ -1889,11 +1910,10 @@ index 54f59cb..f5c504f 100644
          u.counted = false
      })
  
-diff --git a/compiler/emit/std_archive/filter.blood b/compiler/emit/std_archive/filter.blood
-index 8db2f57..8cb6431 100644
---- a/compiler/emit/std_archive/filter.blood
-+++ b/compiler/emit/std_archive/filter.blood
-@@ -59,7 +59,7 @@ priv fn std_archive_fold_source_stamp(stamp: blood.Hash, src: compiler.UnitSourc
+diff -ruN compiler/emit/std_archive/filter.blood compiler/emit/std_archive/filter.blood
+--- a/compiler/emit/std_archive/filter.blood	2026-12-27 01:38:05.908560649 +0000
++++ b/compiler/emit/std_archive/filter.blood	2026-12-27 08:05:44.302143711 +0000
+@@ -59,7 +59,7 @@
  /// Unit stamp matching `emit_row_stamp`, folded with `(uses_arena_cone, uses_frame_cone,
  /// elide_heap_deadline)` when an `@export` unit diverges from the archive's conservative
  /// `(true, true)` export-cone setting or any unit (including non-`@export`) sets
@@ -1902,7 +1922,7 @@ index 8db2f57..8cb6431 100644
  /// `sources` when `has_sources` is true, otherwise read from `fu.source`) so archive matching
  /// rejects missing or mismatched trap-source records (mirroring `emit_fold_shard_sources`).
  /// Callers swap in `std_archive_strip_nominals(...)` so cosmetic `nominal_labels` never cause false misses.
-@@ -75,8 +75,8 @@ priv fn std_archive_unit_stamp_with_sources(
+@@ -75,8 +75,8 @@
      if export_div || fu.elide_heap_deadline {
          let buf: Vec<u8> = Vec.with_capacity_u8(41u64)
          bind.Pack.pack(stamp, mut buf.items)
@@ -1913,11 +1933,10 @@ index 8db2f57..8cb6431 100644
          buf.push(if fu.elide_heap_deadline { 1u8 } else { 0u8 })
          stamp = blood.digest(STD_ARCHIVE_STAMP_DOMAIN, buf.view_of())
      }
-diff --git a/compiler/emit/std_archive_tests.blood b/compiler/emit/std_archive_tests.blood
-index 3d5227e..103728b 100644
---- a/compiler/emit/std_archive_tests.blood
-+++ b/compiler/emit/std_archive_tests.blood
-@@ -557,6 +557,8 @@ test "std_archive_unit_stamp folds export cones only for @export units" {
+diff -ruN compiler/emit/std_archive_tests.blood compiler/emit/std_archive_tests.blood
+--- a/compiler/emit/std_archive_tests.blood	2026-12-27 01:38:05.908560649 +0000
++++ b/compiler/emit/std_archive_tests.blood	2026-12-27 08:05:44.302143711 +0000
+@@ -558,6 +558,8 @@
      let plain_elide = DirectFnUnit { elide_heap_deadline: true, ..plain_tt.clone() }
      assert std_archive_unit_stamp(dep, plain_tt, mut nc) == std_archive_unit_stamp(dep, plain_ff, mut nc)
      assert std_archive_unit_stamp(dep, plain_tt, mut nc) != std_archive_unit_stamp(dep, plain_elide, mut nc)
@@ -1926,11 +1945,10 @@ index 3d5227e..103728b 100644
  
      let exp_tt = sat_export_fn_unit("std.sa.exp", 41u64, Option.Some("c_sa_exp"), true, true)?
      let exp_tf = sat_export_fn_unit("std.sa.exp", 41u64, Option.Some("c_sa_exp"), true, false)?
-diff --git a/compiler/query/ingest.blood b/compiler/query/ingest.blood
-index c26ea95..cf09439 100644
---- a/compiler/query/ingest.blood
-+++ b/compiler/query/ingest.blood
-@@ -468,9 +468,20 @@ pub fn ingest_k2(mut owner: blood.store_v2.Session, move edits: Vec<blood_core.E
+diff -ruN compiler/query/ingest.blood compiler/query/ingest.blood
+--- a/compiler/query/ingest.blood	2026-12-27 01:38:06.112564390 +0000
++++ b/compiler/query/ingest.blood	2026-12-27 08:05:44.302143711 +0000
+@@ -501,9 +501,20 @@
  }
  
  pub fn ingest_mounted(mut owner: blood.store_v2.Session, move edits: Vec<blood_core.EditOp>, move prefix: Option<blood.store_v2.StdGenesis>) -> CacheStamp needs { std.sys.Fs } fails { QueryFault } {
@@ -1952,7 +1970,7 @@ index c26ea95..cf09439 100644
      let prepared = try {
          if prefix is .Some(g) { owner.prepare_genesis(move g, edits)? }
          else if shared.len() > 0 { owner.prepare_layers(edits, shared, LIBRARY_WRITER)? }
-@@ -506,11 +517,11 @@ priv fn display_name(name: blood_core.DefName) -> str {
+@@ -539,11 +550,11 @@
  /// a back edge into the application goes through normal validation instead.
  pub const LIBRARY_WRITER: u64 = 0x4b32535444
  
@@ -1966,31 +1984,29 @@ index c26ea95..cf09439 100644
      }
      if shared.len() == 0 { return shared }
      for edit in edits {
-diff --git a/compiler/query/schema.blood b/compiler/query/schema.blood
-index 2ac5e96..ff30bed 100644
---- a/compiler/query/schema.blood
-+++ b/compiler/query/schema.blood
-@@ -171,6 +171,7 @@ pub struct QueryRequest {
+diff -ruN compiler/query/schema.blood compiler/query/schema.blood
+--- a/compiler/query/schema.blood	2026-12-27 01:38:06.120564536 +0000
++++ b/compiler/query/schema.blood	2026-12-27 08:05:44.302143711 +0000
+@@ -182,6 +182,7 @@
      borrow_dir: Option<str> = .None
      /// Pre-commit `std` genesis delta from a cold `gen 0 -> 1` staged commit. Never part of seal coverage.
      staged_genesis: Option<StagedGenesis> = .None
 +    certified_library: bool = false
-     checkout: Option<blood_core.ContentDigest> = .None
-     catalog: Option<blood_core.ContentDigest> = .None
-     mode: CacheMode
-diff --git a/compiler/query/wave/engine.blood b/compiler/query/wave/engine.blood
-index 8e7a394..59700bb 100644
---- a/compiler/query/wave/engine.blood
-+++ b/compiler/query/wave/engine.blood
-@@ -441,6 +441,7 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
+     /// Pre-edit pin for `gen >= 1` edits originating from an unaccepted staged-only head against
+     /// the workspace cache root (leave `.None` on fresh overlays and `selected` / `selected-build`
+     /// caches). Never part of seal coverage; `seed_std` skips seeding whenever `cache.opened`
+diff -ruN compiler/query/wave/engine.blood compiler/query/wave/engine.blood
+--- a/compiler/query/wave/engine.blood	2026-12-27 01:38:06.132564755 +0000
++++ b/compiler/query/wave/engine.blood	2026-12-27 08:05:44.302143711 +0000
+@@ -449,6 +449,7 @@
          }
          cache.opened = opened
          let reduced = seed_std(mut cache, mut owner, request)
 +        if request.certified_library && reduced is .None && (cache.parent is .None || cache.library == 0) { fail QueryFault.MissingSeal }
          let seed_parent = allow_seed_parent && borrowed && cache.foreign && publication is .ReadOnly &&
              cache.mode is .Incremental && cache.parent is .Some(_) && parent_stamp is .Some(_) &&
-             view.delta is .Changes { events, .. } && events.len() == 0
-@@ -455,6 +456,7 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
+             view.delta is .Changes { events, .. } && events.len() == 0 &&
+@@ -464,6 +465,7 @@
              QueryFault.Cache(_) => {
                  let _ = owner.swap_table([])
                  // Nothing is published yet. Retry independently without any K1 data.

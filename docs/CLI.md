@@ -240,7 +240,7 @@ A `miss` whose note is one of these ran the compiler but stored nothing:
 | `VEIN_HOME` | Store directory (default `~/.cache/vein`; on Windows `%LOCALAPPDATA%\vein`, else `.cache\vein` in the home directory). The defaults need an absolute base directory. With none, there is no store root: `vein blood` runs uncached, `serve` needs `--dir`, and `status`, `du`, `verify`, `gc`, `toolchain prime` and `watch` exit 1 with `vein: no store root; set HOME or VEIN_HOME` |
 | `VEIN_BLOOD_BIN` | Compiler to run. Default: `vein-blood-driver` beside the `vein` executable, then in `~/.local/bin`, then `blood` on `PATH`. A bare name is looked up on `PATH`; the working directory is never searched |
 | `VEIN_DRIVER=0` | Skip `vein-blood-driver` in that default |
-| `VEIN_DAEMON` | `shared`, `on` (or `1`) or `off` (or `0`). Default: one daemon per worktree with `vein-blood-driver`, none with stock `blood`. `shared` serves all worktrees, one build at a time. `on` and `shared` need `vein-blood-driver` and fail without it. With it, `BLOOD_DAEMON=0` always wins |
+| `VEIN_DAEMON` | `shared`, `on` (or `1`) or `off` (or `0`). Default: one daemon per worktree with `vein-blood-driver`, none with stock `blood`. `shared` serves all worktrees, one build at a time. `on` and `shared` need `vein-blood-driver` and fail without it. With it, `BLOOD_DAEMON=0` always wins. Stock Blood 0.0.22 does not run `--release` builds in the daemon. `vein-blood-driver` does, and keeps the query session across `--release` emission while RSS stays inside `BLOOD_DAEMON_MAX_MB` (2048 MiB by default) |
 | `VEIN_DAEMON_SHARED=1` | Same as `VEIN_DAEMON=shared` |
 | `VEIN_DAEMON_PROFILE` | Passed to the compiler and part of the key; with a shared daemon and value `1`, `vein-blood-driver` adds `--self-profile` |
 | `VEIN_LIB_BUNDLE=0` | Build without the library bundle |
@@ -249,7 +249,8 @@ A `miss` whose note is one of these ran the compiler but stored nothing:
 | `VEIN_WORKERS` | Comma-separated `http://` or `https://` `vein serve` URLs for distributed LLVM IR shard compilation on cache misses. Workers are used only when `BLOOD_CC` already names the compiler Blood will invoke, and only when their `clang --version` matches that compiler. Without `BLOOD_CC`, Blood 0.0.22 keeps its own IR backend and VEIN leaves the compile unchanged so the binary stays byte-identical. On Linux the Clang shim keeps the compiler's sibling `ld.lld`, so Blood links with the same LLD as stock `blood`. Unmatched workers, unsupported flags and failed requests fall back to local compilation |
 | `VEIN_WORKERS_TOKEN` | Bearer token for `VEIN_WORKERS` requests; falls back to `VEIN_REMOTE_TOKEN` when unset. Use the server's `VEIN_SERVE_WRITE_TOKEN` when a separate write token is configured |
 | `VEIN_FORK` | `0` never, `1` always reuse another worktree's `.blood`, `auto` saves after compiles of 1.5 s or more and refreshes an existing session only after compiles of 10 s or more; unset: never |
-| `VEIN_SYNC_SNAPSHOT=1` | Finish the `.blood` session snapshot before `vein blood` exits. Unset: when a snapshot is due, VEIN starts a detached `vein __snapshot` child with standard input, output and error closed, so a piped caller is not held open. The child takes the worktree lock, skips the snapshot if the sources changed again, and never writes a half-finished session into the store |
+| `VEIN_SYNC_SNAPSHOT=1` | Finish CAS publish and the `.blood` session snapshot before `vein blood` exits. Unset: after a miss, VEIN starts a detached `vein __publish` child, and when a snapshot is due a detached `vein __snapshot` child, with standard input, output and error closed, so a piped caller is not held open. A later command that needs the store finishes any unfinished publish ticket. The snapshot child takes the worktree lock, skips the snapshot if the sources changed again, and never writes a half-finished session into the store |
+| `VEIN_NO_DAEMON=1` | Force the compiler daemon off. Wins over `BLOOD_DAEMON=1` and `VEIN_DAEMON` |
 | `VEIN_AUTO_JOBS` | `0`, `off` or `false` disables automatic `BLOOD_JOBS` sizing. Otherwise, when `BLOOD_JOBS` is unset, VEIN sets `BLOOD_JOBS` to the host CPU slots divided by active compile leases |
 | `VEIN_OBJ_CACHE` | `0`, `off` or `false` disables automatic `BLOOD_OBJ_CACHE` wiring. Otherwise, when `BLOOD_OBJ_CACHE` is unset (and not `VEIN_EPHEMERAL`), VEIN points `BLOOD_OBJ_CACHE` at `$VEIN_HOME/objs` so cold worktrees and new commits reuse unchanged `.o` shards |
 | `VEIN_EPHEMERAL` | Set and not `0`: a throwaway run; no compiler state is restored or saved for reuse |
@@ -297,9 +298,9 @@ Other variables in the key include `CC`, `CFLAGS`, `LDFLAGS`, `CPATH`, `C_INCLUD
 
 Builds `vein-blood-driver` for the Blood version on your `PATH`:
 
-1. Reads the stock compiler's version and shallow-clones that tag (`v0.0.19`) of Blood.
+1. Reads the stock compiler's version and shallow-clones that tag (`v0.0.22`) of Blood.
 2. Applies `patches/vein-driver.patch` with `git apply --3way`.
-3. Builds `blood.drive.main` with the stock compiler. With PGO on, that is an instrumented build, `check .` over the compiler as training, and a rebuild with ThinLTO and the profile. It then has the new driver seal its standard library with `build --std-store`. Without `llvm-profdata` it builds a plain release driver, which compiles slower than stock `blood`.
+3. Builds `blood.drive.main` with the stock compiler. On Linux x86_64 the build sets `BLOOD_CPU=x86-64-v3` unless that variable is already set, matching the official Blood release. With PGO on, that is an instrumented build, `check .` over the compiler as training, and a rebuild with ThinLTO and the profile. It then has the new driver seal its standard library with `build --std-store`. Without `llvm-profdata` it builds a plain release driver, which compiles slower than stock `blood`.
 4. Installs `vein-blood-driver` and `std-store/` into the install directory, replacing the previous ones.
 
 | Variable | Default |
@@ -309,6 +310,6 @@ Builds `vein-blood-driver` for the Blood version on your `PATH`:
 | `VEIN_BLOOD_TAG` | `v` + the version from `$VEIN_STOCK_BLOOD --version` |
 | `VEIN_BLOOD_REPO` | `https://github.com/anomalyco/blood` |
 | `VEIN_DRIVER_PATCH` | `patches/vein-driver.patch` |
-| `VEIN_DRIVER_PGO` | `1` on macOS, `0` elsewhere (untested on Linux); `0` skips ThinLTO and PGO |
+| `VEIN_DRIVER_PGO` | `1` on macOS, `0` elsewhere; `0` skips ThinLTO and PGO. On Linux the script finds `llvm-profdata` from Clang, `PATH`, or a versioned `llvm-profdata-19` binary |
 
 Install the driver beside `vein` or in `~/.local/bin` so VEIN finds it, and keep `std-store/` next to it.

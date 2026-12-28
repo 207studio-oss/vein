@@ -20,7 +20,7 @@ A result may be replayed only if every input the compile can observe is part of 
 - `crates/vein-core` stays pure: no file system, clock, network or process services. Anything that needs the outside world is an abstract service that `vein-runtime` provides, like `InputOracle`.
 - OS-specific behaviour lives in `crates/vein-sys` (and the host-tool discovery in `vein-runtime/src/toolchain.blood`, which mirrors Blood's own).
 - `crates/vein-cli` parses arguments and prints reports; the logic belongs in `vein-runtime`.
-- `patches/vein-driver.patch` must apply cleanly to the Blood tag in `package.lock` (`v0.0.19`). If you change it, rebuild the driver with `scripts/sync-driver.sh` and run the tests against it.
+- `patches/vein-driver.patch` must apply cleanly to the Blood tag in `package.lock` (`v0.0.22`). If you change it, rebuild the driver with `scripts/sync-driver.sh` and run the tests against it.
 
 ## Style
 
@@ -75,8 +75,7 @@ These tests depend on the host and fail on some Linux VMs without indicating a b
 | Test | Why it can fail |
 | :--- | :--- |
 | `vein_sys private directory refuses a directory owned by someone else` | Uses `/root` as a directory owned by another user with mode 0700; some images make `/root` 0755 |
-| `vein_runtime directory stamps reach above the root only when it has no workspace.blood` | Expects a directory's timestamps to change when a file is created and removed within milliseconds; Linux's coarse timestamps can hide that |
-| `vein_runtime a file that passes through the workspace root during the compile stores nothing` | Same timestamp granularity |
+| `vein_runtime a file that passes through the workspace root during the compile stores nothing` | Expects a directory timestamp to change when a file is created and removed within milliseconds; Linux's coarse timestamps can hide that |
 
 If one of these fails for you, mention it in the pull request; any other failure blocks the merge.
 
