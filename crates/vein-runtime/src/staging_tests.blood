@@ -349,6 +349,8 @@ test "vein_runtime the real compiler builds the same bytes and text through vein
             check_same_as_real(store, ws, root, "build", check_exe_name("tiny"))?
             check_same_as_real(store, ws, root, "build --release", check_exe_name("tiny"))?
             if vein_sys.is_windows() {
+                check_write(std.path.join(ws, "package.blood"), "Package {\n    name: \"tiny\"\n    entry: \"tiny.main\"\n    ffi: Ffi { symbols: [\"tiny_ping\"] }\n}\n")?
+                check_write(std.path.join(ws, "src/export.blood"), "namespace tiny\n\n@export(\"tiny_ping\")\npub fn tiny_ping() -> i32 { 0 }\n")?
                 check_same_as_real(store, ws, root, "build --emit cdylib", "tiny.dll")?
             } else {
                 let library = if std.os.target() is .MacOs { "libtiny.dylib" } else { "libtiny.so" }

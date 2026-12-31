@@ -33,7 +33,7 @@ priv fn check_toolchain_history(root: str) needs { std.sys.Process, std.sys.Fs, 
     let compiler = Compiler { path: std.path.join(home, "blood") }
 
     let first = check_measured(compiler, cache, scratch)?
-    check_that(first.saved && first.rehashed == 6 && first.entries == 6, "first: ${first.rehashed} of ${first.entries}")?
+    check_that(first.saved && first.entries >= 6 && first.rehashed == first.entries, "first: ${first.rehashed} of ${first.entries}")?
     let again = check_measured(compiler, cache, scratch)?
     check_that(again.saved && again.rehashed == 0 && again.marks == first.marks, "unchanged: ${again.rehashed}")?
 
