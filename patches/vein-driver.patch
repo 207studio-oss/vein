@@ -1,6 +1,6 @@
-diff -ruN compiler/diag/perf_alarms.blood compiler/diag/perf_alarms.blood
---- a/compiler/diag/perf_alarms.blood	2026-12-27 01:38:05.780558291 +0000
-+++ b/compiler/diag/perf_alarms.blood	2026-12-27 08:05:44.286143762 +0000
+diff -ruN a/compiler/diag/perf_alarms.blood b/compiler/diag/perf_alarms.blood
+--- a/compiler/diag/perf_alarms.blood
++++ b/compiler/diag/perf_alarms.blood
 @@ -53,7 +53,7 @@
  pub fn perf_flag_takes_value(verb: str, tok: str) -> bool {
      match tok {
@@ -10,9 +10,9 @@ diff -ruN compiler/diag/perf_alarms.blood compiler/diag/perf_alarms.blood
          "--timeout" | "--skip-tag" | "--seed" | "--seeds" | "--fuzz" | "--engine" | "--replay" | "--slowest" | "--trials" | "--shrink-probes" => verb == "test"
          "--tag" => verb == "test" || verb == "pkg"
          "--name" => verb == "pkg" || verb == "new"
-diff -ruN compiler/drive/build/product/closure.blood compiler/drive/build/product/closure.blood
---- a/compiler/drive/build/product/closure.blood	2026-12-27 01:38:05.784558365 +0000
-+++ b/compiler/drive/build/product/closure.blood	2026-12-27 08:05:44.286143762 +0000
+diff -ruN a/compiler/drive/build/product/closure.blood b/compiler/drive/build/product/closure.blood
+--- a/compiler/drive/build/product/closure.blood
++++ b/compiler/drive/build/product/closure.blood
 @@ -466,7 +466,7 @@
          file_seen.push(0u8)
      }
@@ -22,9 +22,9 @@ diff -ruN compiler/drive/build/product/closure.blood compiler/drive/build/produc
      let files_list = Vec.with_capacity<BuildClosureFile>(file_count)
      if files_ok {
          let bindings = match move pre_bindings {
-diff -ruN compiler/drive/build/targets_tests.blood compiler/drive/build/targets_tests.blood
---- a/compiler/drive/build/targets_tests.blood	2026-12-27 01:38:05.784558365 +0000
-+++ b/compiler/drive/build/targets_tests.blood	2026-12-27 08:05:44.286143762 +0000
+diff -ruN a/compiler/drive/build/targets_tests.blood b/compiler/drive/build/targets_tests.blood
+--- a/compiler/drive/build/targets_tests.blood
++++ b/compiler/drive/build/targets_tests.blood
 @@ -98,6 +98,7 @@
          blood.PkgMeta { id: blood.PackageId.of_root("std"), trust: blood.PackageTrust.Std, allow_ffi: false, root: "std", entry: "" },
          blood.PkgMeta { id: blood.PackageId.of_root(""), trust: blood.PackageTrust.User, allow_ffi: false, root: "", entry: "" },
@@ -51,9 +51,9 @@ diff -ruN compiler/drive/build/targets_tests.blood compiler/drive/build/targets_
          return Option<(QueryStd, blood.emit.BinaryIdentity)>.None
      }
      let bundle = std_bundle(lib.dir, lib.key)
-diff -ruN compiler/drive/cli.blood compiler/drive/cli.blood
---- a/compiler/drive/cli.blood	2026-12-27 01:38:05.788558439 +0000
-+++ b/compiler/drive/cli.blood	2026-12-27 08:05:44.286143762 +0000
+diff -ruN a/compiler/drive/cli.blood b/compiler/drive/cli.blood
+--- a/compiler/drive/cli.blood
++++ b/compiler/drive/cli.blood
 @@ -108,7 +108,7 @@
  /// `pkg` and `cache`, and every other command keeps its verb's policy.
  priv fn command_store_policy(inv: CliInvocation) -> StorePolicy {
@@ -95,9 +95,9 @@ diff -ruN compiler/drive/cli.blood compiler/drive/cli.blood
      if verb_identity(inv.verb) { .Binary } else { .StoreOnly }
  }
  
-diff -ruN compiler/drive/cli_parse.blood compiler/drive/cli_parse.blood
---- a/compiler/drive/cli_parse.blood	2026-12-27 01:38:05.792558512 +0000
-+++ b/compiler/drive/cli_parse.blood	2026-12-27 08:05:44.286143762 +0000
+diff -ruN a/compiler/drive/cli_parse.blood b/compiler/drive/cli_parse.blood
+--- a/compiler/drive/cli_parse.blood
++++ b/compiler/drive/cli_parse.blood
 @@ -78,7 +78,7 @@
      VerbSpec { kind: CommandVerb.Test, verb: "test", args_help: "[TARGET...] [-k TEXT]... [--exact] [--tag TAG]... [--skip-tag TAG]... [-x | --fail-fast] [--all-reaching] [--list] [--last] [--failed] [--dev | --release] [--guard[=underflow]] [--asan | --tsan | --ubsan] [--seed N | --seeds N|START:COUNT | --fuzz N|Ns | --replay TOKEN] [--trials N] [--shrink-probes N] [--engine vm|native] [--trace] [--timeout SEC|TEST=SEC]... [--show-output] [--update] [--slowest N]", flags: "--all-reaching --timeout=+ -k=+ --exact --tag=+ --skip-tag=+ -x --fail-fast --show-output --update --list --last --failed --dev --release --guard? --asan --tsan --ubsan --trace --seed= --seeds= --fuzz= --engine= --replay= --slowest= --trials= --shrink-probes=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.TestRun, identity: true },
      VerbSpec { kind: CommandVerb.Bench, verb: "bench", args_help: "[-k SUBSTR] [--samples N] [--warmup-ms MS] [--min-ms MS] [--hw] [--compare REF] [--save PATH|NAME] [--sums TSV] [--twin NAME] [FILE|DIR|NAME...]", flags: "-k= --samples= --warmup-ms= --min-ms= --hw --save= --compare= --sums= --twin=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.TestRun, identity: true },
@@ -130,9 +130,9 @@ diff -ruN compiler/drive/cli_parse.blood compiler/drive/cli_parse.blood
              match split.values.lookup("--std-store") {
                  Option.Some(dir) => {
                      // `Command.BuildStdStore` carries only `dir`; reject every other build-local
-diff -ruN compiler/drive/cli_parse_tests.blood compiler/drive/cli_parse_tests.blood
---- a/compiler/drive/cli_parse_tests.blood	2026-12-27 01:38:05.792558512 +0000
-+++ b/compiler/drive/cli_parse_tests.blood	2026-12-27 08:05:44.294143736 +0000
+diff -ruN a/compiler/drive/cli_parse_tests.blood b/compiler/drive/cli_parse_tests.blood
+--- a/compiler/drive/cli_parse_tests.blood
++++ b/compiler/drive/cli_parse_tests.blood
 @@ -2544,7 +2544,7 @@
      let build_line = help_line_for_verb(all, "  blood build")
      assert has_flag_token(bh, "--emit") && has_flag_token(all, "--emit")
@@ -151,9 +151,9 @@ diff -ruN compiler/drive/cli_parse_tests.blood compiler/drive/cli_parse_tests.bl
      assert pa(["build", "--strip-blame", "app.main", "-o", "out"])?.cmd is Command.Build { strip_blame: true, .. }
      assert pa(["build", "--dev", "--no-fallback", "app.main", "-o", "out"])?.cmd is Command.Build { no_fallback: true, .. }
      match pa(["build", "--emit-ir", "app.main", "-o", "ir-out"])?.cmd {
-diff -ruN compiler/drive/daemon/client.blood compiler/drive/daemon/client.blood
---- a/compiler/drive/daemon/client.blood	2026-12-27 01:38:05.792558512 +0000
-+++ b/compiler/drive/daemon/client.blood	2026-12-27 08:05:44.294143736 +0000
+diff -ruN a/compiler/drive/daemon/client.blood b/compiler/drive/daemon/client.blood
+--- a/compiler/drive/daemon/client.blood
++++ b/compiler/drive/daemon/client.blood
 @@ -552,7 +552,7 @@
              default_db: default_db.clone(),
              db_explicit: inv.db_explicit,
@@ -163,9 +163,9 @@ diff -ruN compiler/drive/daemon/client.blood compiler/drive/daemon/client.blood
          },
      }
      provide { std.sys.SystemFs, std.sys.ProcSys } {
-diff -ruN compiler/drive/daemon/daemon_tests.blood compiler/drive/daemon/daemon_tests.blood
---- a/compiler/drive/daemon/daemon_tests.blood	2026-12-27 01:38:05.792558512 +0000
-+++ b/compiler/drive/daemon/daemon_tests.blood	2026-12-27 08:05:44.390143434 +0000
+diff -ruN a/compiler/drive/daemon/daemon_tests.blood b/compiler/drive/daemon/daemon_tests.blood
+--- a/compiler/drive/daemon/daemon_tests.blood
++++ b/compiler/drive/daemon/daemon_tests.blood
 @@ -134,7 +134,7 @@
          assert daemon_eligible(CliInvocation { frozen: true, ..check_inv.clone() }, base_env.view_of()) is .None
          assert daemon_eligible(CliInvocation { profile: .Text, ..check_inv.clone() }, base_env.view_of()) is .None
@@ -255,9 +255,9 @@ diff -ruN compiler/drive/daemon/daemon_tests.blood compiler/drive/daemon/daemon_
 +    daemon_library_put(mut state, "/lib/8", "", QueryStd { dir: "/lib/8" })
 +    assert state.libraries.len() == 1u64
 +}
-diff -ruN compiler/drive/daemon/server.blood compiler/drive/daemon/server.blood
---- a/compiler/drive/daemon/server.blood	2026-12-27 01:38:05.792558512 +0000
-+++ b/compiler/drive/daemon/server.blood	2026-12-27 08:05:44.294143736 +0000
+diff -ruN a/compiler/drive/daemon/server.blood b/compiler/drive/daemon/server.blood
+--- a/compiler/drive/daemon/server.blood
++++ b/compiler/drive/daemon/server.blood
 @@ -64,8 +64,7 @@
  priv fn daemon_emit_retention(max_rss_bytes: u64, pressure_stage: u8) -> EmitSessionRetention {
      if pressure_stage != 0u8 { return .Release }
@@ -329,9 +329,9 @@ diff -ruN compiler/drive/daemon/server.blood compiler/drive/daemon/server.blood
      let listener: std.os.Fd = std.os.from_raw(listener_fd)
      defer { let _ = std.os.into_raw(move listener) }
      let wait_ms = if idle_ms == 0i32 { DAEMON_READY_TIMEOUT_MS.to_i32() } else { idle_ms }
-diff -ruN compiler/drive/daemon/state.blood compiler/drive/daemon/state.blood
---- a/compiler/drive/daemon/state.blood	2026-12-27 01:38:05.792558512 +0000
-+++ b/compiler/drive/daemon/state.blood	2026-12-27 08:05:44.294143736 +0000
+diff -ruN a/compiler/drive/daemon/state.blood b/compiler/drive/daemon/state.blood
+--- a/compiler/drive/daemon/state.blood
++++ b/compiler/drive/daemon/state.blood
 @@ -14,10 +14,11 @@
  /// `qv2/artifacts.blood`, not the direct `--dev` backend or `--emit-ir`) follows
  /// `daemon_emit_retention(max_rss_bytes, pressure_stage)` in `daemon/server.blood`: `.Release`
@@ -348,7 +348,7 @@ diff -ruN compiler/drive/daemon/state.blood compiler/drive/daemon/state.blood
  ///
  /// Helpers stay free `priv fn`s inside `namespace blood.drive` (visible to `session/execute.blood`,
  /// `session/resident.blood`, `daemon/server.blood`, and tests) so no unwired cross-package export
-@@ -41,9 +42,14 @@
+@@ -41,10 +42,16 @@
  /// Stats counters remain monotonic across slot/store LRU evictions and `daemon_state_close` via
  /// `retired_stats`. Callers must invoke `daemon_state_close` before dropping (no automatic drop
  /// hook closes retained `ResidentState` entries).
@@ -361,9 +361,11 @@ diff -ruN compiler/drive/daemon/state.blood compiler/drive/daemon/state.blood
      priv cache_cap_override: Option<u64> = .None
 +    priv libraries: Vec<DaemonLibrary> = []
      priv retired_stats: blood.query.ResidentStats = blood.query.ResidentStats {}
++    priv emit_hold: blood.emit.EmitScanHold = blood.emit.emit_scan_hold_new()
  }
  
-@@ -98,12 +104,14 @@
+ /// Must-consume compile-time guard ensuring every exit path after `QuerySession` creation in
+@@ -98,12 +105,14 @@
          slots[i].stores.clear()
      }
      state.slots.clear()
@@ -378,10 +380,37 @@ diff -ruN compiler/drive/daemon/state.blood compiler/drive/daemon/state.blood
      let slot_keys: Vec<(str, str)> = [k.clone() for k in state.slots.keys_view()]
      for sk in slot_keys {
          let .Some(slot) = state.slots.shift_remove(sk.clone()) else { continue }
-@@ -259,3 +267,34 @@
+@@ -259,3 +268,61 @@
          }
      }
  }
++
++priv fn daemon_opt_take_emit_hold(mut daemon: Option<DaemonState>) -> blood.emit.EmitScanHold {
++    let taken = std.mem.replace<Option<DaemonState>>(mut daemon, .None)
++    match move taken {
++        .Some(d) => {
++            let st = move d
++            let hold = std.mem.replace<blood.emit.EmitScanHold>(mut st.emit_hold, blood.emit.emit_scan_hold_new())
++            daemon = .Some(move st)
++            hold
++        }
++        .None => blood.emit.emit_scan_hold_new()
++    }
++}
++
++priv fn daemon_opt_put_emit_hold(mut daemon: Option<DaemonState>, move hold: blood.emit.EmitScanHold) {
++    let taken = std.mem.replace<Option<DaemonState>>(mut daemon, .None)
++    match move taken {
++        .Some(d) => {
++            let st = move d
++            st.emit_hold = move hold
++            daemon = .Some(move st)
++        }
++        .None => {
++            let dead = move hold
++        }
++    }
++}
 +
 +priv fn daemon_library_take(mut state: DaemonState, dir: str, stamp: str) -> Option<QueryStd> {
 +    let kept: Vec<DaemonLibrary> = []
@@ -413,9 +442,9 @@ diff -ruN compiler/drive/daemon/state.blood compiler/drive/daemon/state.blood
 +    kept.push(DaemonLibrary { dir: dir.clone(), stamp: stamp.clone(), lib: move lib })
 +    state.libraries = move kept
 +}
-diff -ruN compiler/drive/daemon/wire.blood compiler/drive/daemon/wire.blood
---- a/compiler/drive/daemon/wire.blood	2026-12-27 01:38:05.792558512 +0000
-+++ b/compiler/drive/daemon/wire.blood	2026-12-27 08:05:44.390143434 +0000
+diff -ruN a/compiler/drive/daemon/wire.blood b/compiler/drive/daemon/wire.blood
+--- a/compiler/drive/daemon/wire.blood
++++ b/compiler/drive/daemon/wire.blood
 @@ -56,8 +56,10 @@
  /// Floor for RSS-pressure cache-cap halving (16 MiB).
  priv const DAEMON_MIN_CACHE_CAP_BYTES: u64 = 16u64 * 1024u64 * 1024u64
@@ -517,9 +546,9 @@ diff -ruN compiler/drive/daemon/wire.blood compiler/drive/daemon/wire.blood
          .Some(ep) => .Ok(ep)
          .None => .Err("daemon socket path exceeds UNIX_PATH_MAX")
      }
-diff -ruN compiler/drive/query_v2.blood compiler/drive/query_v2.blood
---- a/compiler/drive/query_v2.blood	2026-12-27 01:38:05.816558954 +0000
-+++ b/compiler/drive/query_v2.blood	2026-12-27 08:05:44.294143736 +0000
+diff -ruN a/compiler/drive/query_v2.blood b/compiler/drive/query_v2.blood
+--- a/compiler/drive/query_v2.blood
++++ b/compiler/drive/query_v2.blood
 @@ -35,7 +35,7 @@
          Command.Profile { req: _ } => QueryAdmission.Admitted
          // `test` is routed to `dispatch_test_plan_k2`; `NoStore` verbs are handled before
@@ -529,9 +558,9 @@ diff -ruN compiler/drive/query_v2.blood compiler/drive/query_v2.blood
              Command.Run { .. } | Command.Pkg { .. } | Command.Guide { .. } |
              Command.Cache { .. } | Command.Toolchain { .. } | Command.Update { .. } | Command.Daemon { .. } | Command.Lsp => QueryAdmission.Unsupported
      }
-diff -ruN compiler/drive/query_v2_tests.blood compiler/drive/query_v2_tests.blood
---- a/compiler/drive/query_v2_tests.blood	2026-12-27 01:38:05.816558954 +0000
-+++ b/compiler/drive/query_v2_tests.blood	2026-12-27 08:05:44.294143736 +0000
+diff -ruN a/compiler/drive/query_v2_tests.blood b/compiler/drive/query_v2_tests.blood
+--- a/compiler/drive/query_v2_tests.blood
++++ b/compiler/drive/query_v2_tests.blood
 @@ -989,7 +989,7 @@
          }
          let shipped = Set.new<str>()
@@ -550,9 +579,9 @@ diff -ruN compiler/drive/query_v2_tests.blood compiler/drive/query_v2_tests.bloo
          let manifest = K2StdManifest {
              key: seal, row_key: key, image, packages: std_pkgs, paths, files: 1u64, rows, rows_digest,
              pack_digest, catalog, sources: sources_digest,
-diff -ruN compiler/drive/qv2/artifacts.blood compiler/drive/qv2/artifacts.blood
---- a/compiler/drive/qv2/artifacts.blood	2026-12-27 01:38:05.816558954 +0000
-+++ b/compiler/drive/qv2/artifacts.blood	2026-12-27 08:05:44.294143736 +0000
+diff -ruN a/compiler/drive/qv2/artifacts.blood b/compiler/drive/qv2/artifacts.blood
+--- a/compiler/drive/qv2/artifacts.blood
++++ b/compiler/drive/qv2/artifacts.blood
 @@ -200,7 +200,7 @@
      }
      let skipped: Vec<str> = []
@@ -562,6 +591,24 @@ diff -ruN compiler/drive/qv2/artifacts.blood compiler/drive/qv2/artifacts.blood
      }
      .Default(skipped)
  }
+@@ -521,7 +521,7 @@
+     (Option<str>.None, false)
+ }
+ 
+-priv fn qv2_binary_archived(mut disk: blood.drive_core.Disk, move prog: blood.query.ClosedBundle, root: V2Root, emitter: compiler.UnitEmitterId, dir: str, dest: str, cmd: Command, sources: Map<blood.link.UnitId, compiler.UnitSource>, nominal_labels: Map<blood.link.LayoutId, str>, move debug_labels: Vec<(blood.link.LayoutId, str)>, host_cache: Option<str>, host_cache_access: blood.emit.HostCacheAccess, cold_oracle: bool, state_abi: Option<compiler.StateAbiHash>, export_symbols: Option<Vec<str>>, header: Option<(str, str)>, mut prof: blood.drive_core.RunProfile, mut phase: blood.drive_core.ProfileSpan, mut product: BuildProduct, move backing_objs: Option<str>, move std_archive: Option<blood.emit.StdArchiveRef>) needs { std.os.Libc, std.sys.Fs } fails { HostRefusal } {
++priv fn qv2_binary_archived(mut disk: blood.drive_core.Disk, move prog: blood.query.ClosedBundle, root: V2Root, emitter: compiler.UnitEmitterId, dir: str, dest: str, cmd: Command, sources: Map<blood.link.UnitId, compiler.UnitSource>, nominal_labels: Map<blood.link.LayoutId, str>, move debug_labels: Vec<(blood.link.LayoutId, str)>, host_cache: Option<str>, host_cache_access: blood.emit.HostCacheAccess, cold_oracle: bool, state_abi: Option<compiler.StateAbiHash>, export_symbols: Option<Vec<str>>, header: Option<(str, str)>, mut prof: blood.drive_core.RunProfile, mut phase: blood.drive_core.ProfileSpan, mut product: BuildProduct, move backing_objs: Option<str>, move std_archive: Option<blood.emit.StdArchiveRef>, mut emit_hold: blood.emit.EmitScanHold) needs { std.os.Libc, std.sys.Fs } fails { HostRefusal } {
+     blood.drive_core.advance_span(mut prof, mut phase, .Emit)
+     let target = try { blood.drive_core.Target.parse_or_host(prog.target)? } catch {
+         blood.drive_core.TargetInvalid.Unrecognized { text } => fail HostRefusal { text: blood.drive_core.unrecognized_target_message(text) }
+@@ -567,7 +567,7 @@
+         if archive_stage_dir is Option.Some { value } { let _ = try std.os.remove_all(value) }
+     }
+     let (result, cc) = try {
+-        blood.emit.emit_with_sources_for_build_archived(move prog, purpose, kind, cc_path, dir, receipts, emitter, host_cache, host_cache_access, sources, locate, cold_oracle, nominal_labels, move debug_labels, sanitizer, knobs, move backing_objs, move staged_archive)?
++        blood.emit.emit_with_sources_for_build_archived(move prog, purpose, kind, cc_path, dir, receipts, emitter, host_cache, host_cache_access, sources, locate, cold_oracle, nominal_labels, move debug_labels, sanitizer, knobs, move backing_objs, move staged_archive, mut emit_hold)?
+     } catch {
+         why => fail HostRefusal { text: blood.diag.render_fault(blood.emit.emit_fault_to_fault(why, root.name), .Compact) }
+     }
 @@ -663,7 +663,7 @@
  
  priv fn qv2_lazy_sites_for(move dir: str, slot: CatalogSlot, policy: blood_core.ContentDigest, catalog: blood_core.ContentDigest, move changed: Set<str>, lib: QueryStd) -> Qv2LazySites {
@@ -571,9 +618,28 @@ diff -ruN compiler/drive/qv2/artifacts.blood compiler/drive/qv2/artifacts.blood
      Qv2LazySites { active: true, dir, slot, policy, catalog, changed, mounted }
  }
  
-diff -ruN compiler/drive/qv2/capture.blood compiler/drive/qv2/capture.blood
---- a/compiler/drive/qv2/capture.blood	2026-12-27 01:38:05.816558954 +0000
-+++ b/compiler/drive/qv2/capture.blood	2026-12-27 08:05:44.294143736 +0000
+@@ -1013,6 +1013,7 @@
+     mut phase: blood.drive_core.ProfileSpan,
+     mut product: BuildProduct,
+     move prefetched: Map<blood_core.Product, blood.query.LinkInputs>,
++    mut daemon: Option<DaemonState>,
+ ) -> Artifacts needs { std.os.Libc, std.sys.Fs } fails { HostRefusal } {
+     blood.drive_core.advance_span(mut prof, mut phase, .ArtifactPrep)
+     let triple = qv2_target_triple(env.cmd)
+@@ -1254,7 +1255,9 @@
+         } else {
+             .None
+         }
+-        qv2_binary_archived(mut disk, library, built, env.identity.emitter, dir, out, env.cmd, sources, nominal_labels, move debug_labels, env.host_cache.clone(), qv2_host_cache_access(env.inv.frozen), cold_oracle, state, export_symbols, header, mut prof, mut phase, mut product, move backing_objs, move std_archive)?
++        let emit_hold = daemon_opt_take_emit_hold(mut daemon)
++        defer { daemon_opt_put_emit_hold(mut daemon, move emit_hold) }
++        qv2_binary_archived(mut disk, library, built, env.identity.emitter, dir, out, env.cmd, sources, nominal_labels, move debug_labels, env.host_cache.clone(), qv2_host_cache_access(env.inv.frozen), cold_oracle, state, export_symbols, header, mut prof, mut phase, mut product, move backing_objs, move std_archive, mut emit_hold)?
+         return .Built { text: "ok: built ${root.name} -> $out\n" }
+     }
+     fail HostRefusal { text: "expected exactly one build entry" }
+diff -ruN a/compiler/drive/qv2/capture.blood b/compiler/drive/qv2/capture.blood
+--- a/compiler/drive/qv2/capture.blood
++++ b/compiler/drive/qv2/capture.blood
 @@ -802,7 +802,7 @@
      for meta in pkgs {
          match names.get_view(meta.id) {
@@ -583,9 +649,9 @@ diff -ruN compiler/drive/qv2/capture.blood compiler/drive/qv2/capture.blood
                  request.parameters.insert(blood.query.pkg_meta_key(pkg_name), blood_core.packed(meta))
              }
              Option.None => ()
-diff -ruN compiler/drive/session/checkout/text.blood compiler/drive/session/checkout/text.blood
---- a/compiler/drive/session/checkout/text.blood	2026-12-27 01:38:05.828559175 +0000
-+++ b/compiler/drive/session/checkout/text.blood	2026-12-27 08:05:44.294143736 +0000
+diff -ruN a/compiler/drive/session/checkout/text.blood b/compiler/drive/session/checkout/text.blood
+--- a/compiler/drive/session/checkout/text.blood
++++ b/compiler/drive/session/checkout/text.blood
 @@ -718,7 +718,7 @@
      let has_std_sources = checkout_text_mounted(sites, lib)
      let skip_std = if has_std_sources { Set.with_capacity<str>(lib.packages.len()) } else { Set.new<str>() }
@@ -595,9 +661,9 @@ diff -ruN compiler/drive/session/checkout/text.blood compiler/drive/session/chec
      }
      let write_all = sites.reuse is .None
      let keys = sites.names.keys_view()
-diff -ruN compiler/drive/session/execute.blood compiler/drive/session/execute.blood
---- a/compiler/drive/session/execute.blood	2026-12-27 01:38:05.828559175 +0000
-+++ b/compiler/drive/session/execute.blood	2026-12-27 08:05:44.294143736 +0000
+diff -ruN a/compiler/drive/session/execute.blood b/compiler/drive/session/execute.blood
+--- a/compiler/drive/session/execute.blood
++++ b/compiler/drive/session/execute.blood
 @@ -484,10 +484,34 @@
  }
  
@@ -710,6 +776,15 @@ diff -ruN compiler/drive/session/execute.blood compiler/drive/session/execute.bl
              return k2_render_query_fault(error, fmt)
          }
      }
+@@ -1412,7 +1449,7 @@
+             digests: capture.digests
+             emit_retention: opts.emit_retention
+         }
+-        let built = try qv2_artifacts(mut cs, artifacts_env, mut sites, mut lazy, mut disk, mut prof, mut phase, mut product, move prefetched_links)
++        let built = try qv2_artifacts(mut cs, artifacts_env, mut sites, mut lazy, mut disk, mut prof, mut phase, mut product, move prefetched_links, mut daemon)
+         // The published verdict predates host assembly. Charge only its
+         // new counters here, even if emission refused the program.
+         if prof.mode is .On {
 @@ -1501,7 +1538,7 @@
  /// already-decoded reused catalog, releasing `BindKey` / `ImplTypeKey` storage before check runs.
  priv fn qv2_lazy_paths_from_decls(move decls: Vec<V2Decl>, changed: Set<str>, lib: QueryStd) -> Map<blood_core.DefName, str> {
@@ -719,9 +794,9 @@ diff -ruN compiler/drive/session/execute.blood compiler/drive/session/execute.bl
      let keep: u64 = 0u64
      for d in decls.view_of() {
          if d.path != "" && !changed.contains(d.path) && !mounted.contains(d.name.pkg) { keep += 1u64 }
-diff -ruN compiler/drive/std_sysroot/archive.blood compiler/drive/std_sysroot/archive.blood
---- a/compiler/drive/std_sysroot/archive.blood	2026-12-27 01:38:05.832559249 +0000
-+++ b/compiler/drive/std_sysroot/archive.blood	2026-12-27 08:05:44.294143736 +0000
+diff -ruN a/compiler/drive/std_sysroot/archive.blood b/compiler/drive/std_sysroot/archive.blood
+--- a/compiler/drive/std_sysroot/archive.blood
++++ b/compiler/drive/std_sysroot/archive.blood
 @@ -56,12 +56,14 @@
      let .Some(llvm_target) = compiler.target_from_triple(triple) else { return .Ok(.Unclosed) }
      if !blood.emit.std_archive_supported_target(llvm_target) { return .Ok(.Unclosed) }
@@ -739,9 +814,9 @@ diff -ruN compiler/drive/std_sysroot/archive.blood compiler/drive/std_sysroot/ar
          K2StdCloseReuse.Closed { bundle: closed.bundle.clone() }
      } else {
          K2StdCloseReuse.Unclosed
-diff -ruN compiler/drive/std_sysroot/bundle.blood compiler/drive/std_sysroot/bundle.blood
---- a/compiler/drive/std_sysroot/bundle.blood	1970-01-01 00:00:00.000000000 +0000
-+++ b/compiler/drive/std_sysroot/bundle.blood	2026-12-27 08:05:44.294143736 +0000
+diff -ruN a/compiler/drive/std_sysroot/bundle.blood b/compiler/drive/std_sysroot/bundle.blood
+--- /dev/null
++++ b/compiler/drive/std_sysroot/bundle.blood
 @@ -0,0 +1,404 @@
 +namespace blood.drive;
 +
@@ -1147,9 +1222,9 @@ diff -ruN compiler/drive/std_sysroot/bundle.blood compiler/drive/std_sysroot/bun
 +    if sealed.len() == 0 { text.push("lib-bundle: no eligible locked package in this workspace\n") }
 +    blood.diag.Rendered { text, code: 0u8 }
 +}
-diff -ruN compiler/drive/std_sysroot/bundle_tests.blood compiler/drive/std_sysroot/bundle_tests.blood
---- a/compiler/drive/std_sysroot/bundle_tests.blood	1970-01-01 00:00:00.000000000 +0000
-+++ b/compiler/drive/std_sysroot/bundle_tests.blood	2026-12-27 08:05:44.294143736 +0000
+diff -ruN a/compiler/drive/std_sysroot/bundle_tests.blood b/compiler/drive/std_sysroot/bundle_tests.blood
+--- /dev/null
++++ b/compiler/drive/std_sysroot/bundle_tests.blood
 @@ -0,0 +1,229 @@
 +namespace blood.drive;
 +
@@ -1380,9 +1455,9 @@ diff -ruN compiler/drive/std_sysroot/bundle_tests.blood compiler/drive/std_sysro
 +        assert gone_code == 0u32 && gone_note == ""
 +    }
 +}
-diff -ruN compiler/drive/std_sysroot/model.blood compiler/drive/std_sysroot/model.blood
---- a/compiler/drive/std_sysroot/model.blood	2026-12-27 01:38:05.832559249 +0000
-+++ b/compiler/drive/std_sysroot/model.blood	2026-12-27 08:05:44.302143711 +0000
+diff -ruN a/compiler/drive/std_sysroot/model.blood b/compiler/drive/std_sysroot/model.blood
+--- a/compiler/drive/std_sysroot/model.blood
++++ b/compiler/drive/std_sysroot/model.blood
 @@ -20,6 +20,7 @@
      frozen: bool = false
      /// Optional bundled Layer 1 development runtime sealed alongside this K2 sysroot.
@@ -1653,9 +1728,9 @@ diff -ruN compiler/drive/std_sysroot/model.blood compiler/drive/std_sysroot/mode
          std.sys.Fs.make_dir_all(source.dir) ?? return false
          let lock = std.sys.Fs.open("${source.dir}/proof.lock", .ReadWriteCreateNoFollow) ?? return false
          defer std.sys.close_quiet(move lock)
-diff -ruN compiler/drive/std_sysroot/runtime.blood compiler/drive/std_sysroot/runtime.blood
---- a/compiler/drive/std_sysroot/runtime.blood	2026-12-27 01:38:05.832559249 +0000
-+++ b/compiler/drive/std_sysroot/runtime.blood	2026-12-27 08:05:44.302143711 +0000
+diff -ruN a/compiler/drive/std_sysroot/runtime.blood b/compiler/drive/std_sysroot/runtime.blood
+--- a/compiler/drive/std_sysroot/runtime.blood
++++ b/compiler/drive/std_sysroot/runtime.blood
 @@ -195,6 +195,7 @@
      mut owner: blood.store_v2.Session,
      catalog: Vec<blood_core.DefEntry>,
@@ -1741,9 +1816,9 @@ diff -ruN compiler/drive/std_sysroot/runtime.blood compiler/drive/std_sysroot/ru
              .Ok(.Some(c)) => c.bundle
              .Ok(.None) => return .Ok(.None)
              .Err(why) => return .Err(why.clone())
-diff -ruN compiler/drive/std_sysroot/seal.blood compiler/drive/std_sysroot/seal.blood
---- a/compiler/drive/std_sysroot/seal.blood	2026-12-27 01:38:05.832559249 +0000
-+++ b/compiler/drive/std_sysroot/seal.blood	2026-12-27 08:05:44.302143711 +0000
+diff -ruN a/compiler/drive/std_sysroot/seal.blood b/compiler/drive/std_sysroot/seal.blood
+--- a/compiler/drive/std_sysroot/seal.blood
++++ b/compiler/drive/std_sysroot/seal.blood
 @@ -8,7 +8,7 @@
      build_query_std_in(mut disk, ".", dir, env)?
  }
@@ -1831,9 +1906,9 @@ diff -ruN compiler/drive/std_sysroot/seal.blood compiler/drive/std_sysroot/seal.
          }
      }
      {
-diff -ruN compiler/drive/std_sysroot/std_sysroot_tests.blood compiler/drive/std_sysroot/std_sysroot_tests.blood
---- a/compiler/drive/std_sysroot/std_sysroot_tests.blood	2026-12-27 01:38:05.836559323 +0000
-+++ b/compiler/drive/std_sysroot/std_sysroot_tests.blood	2026-12-27 08:05:44.302143711 +0000
+diff -ruN a/compiler/drive/std_sysroot/std_sysroot_tests.blood b/compiler/drive/std_sysroot/std_sysroot_tests.blood
+--- a/compiler/drive/std_sysroot/std_sysroot_tests.blood
++++ b/compiler/drive/std_sysroot/std_sysroot_tests.blood
 @@ -16,7 +16,7 @@
      mut owner: blood.store_v2.Session,
      catalog: Vec<blood_core.DefEntry>,
@@ -1870,9 +1945,64 @@ diff -ruN compiler/drive/std_sysroot/std_sysroot_tests.blood compiler/drive/std_
          let manifest = K2StdManifest {
              key: seal, row_key: key, image, packages: std_pkgs, paths: paths.clone(), files: paths.len(), rows, rows_digest,
              pack_digest, catalog, sources: sources_digest,
-diff -ruN compiler/emit/shard/plan.blood compiler/emit/shard/plan.blood
---- a/compiler/emit/shard/plan.blood	2026-12-27 01:38:05.904560575 +0000
-+++ b/compiler/emit/shard/plan.blood	2026-12-27 08:05:44.302143711 +0000
+diff -ruN a/compiler/drive/test_run/bench.blood b/compiler/drive/test_run/bench.blood
+--- a/compiler/drive/test_run/bench.blood
++++ b/compiler/drive/test_run/bench.blood
+@@ -504,7 +504,7 @@
+         let bench_nom_labels = try { prof_nominal_names(prof_nominal_defs_from_session(mut built.cs, prog), prog)?.by_key } catch {
+             gap => fail HostRefusal { text: "cannot label nominals: ${blood.drive_core.render_why_human(blood.drive.Why.Unsupported { gap })}" }
+         }
+-        qv2_binary_archived(mut disk, move prog, root2, identity.emitter, objs_dir, bin, build_cmd, sources, bench_nom_labels, [], qv2_host_obj_cache_dir(inv.frozen, scratch), qv2_host_cache_access(inv.frozen), scratch, Option<compiler.StateAbiHash>.None, Option<Vec<str>>.None, Option<(str, str)>.None, mut prof, mut phase, mut bench_product, Option<str>.None, Option<blood.emit.StdArchiveRef>.None)?
++        qv2_binary_archived(mut disk, move prog, root2, identity.emitter, objs_dir, bin, build_cmd, sources, bench_nom_labels, [], qv2_host_obj_cache_dir(inv.frozen, scratch), qv2_host_cache_access(inv.frozen), scratch, Option<compiler.StateAbiHash>.None, Option<Vec<str>>.None, Option<(str, str)>.None, mut prof, mut phase, mut bench_product, Option<str>.None, Option<blood.emit.StdArchiveRef>.None, mut blood.emit.emit_scan_hold_new())?
+     } catch {
+         HostRefusal { text, .. } => return render_bench_error("build_failed", text, fmt)
+     }
+diff -ruN a/compiler/drive/test_run/exec/core.blood b/compiler/drive/test_run/exec/core.blood
+--- a/compiler/drive/test_run/exec/core.blood
++++ b/compiler/drive/test_run/exec/core.blood
+@@ -666,7 +666,7 @@
+         if archive_stage_dir is Option.Some { value } { let _ = try std.os.remove_all(value) }
+     }
+     let (result, cc) = try {
+-        blood.emit.emit_with_sources_for_build_archived(move closed, purpose, .Executable, cc_path, cache_objs_dir, receipts, h.identity.emitter, host_cache, host_cache_access, sources, .Off, false, Map.new(), [], sanitizer, blood.drive_core.BuildKnobs {}, Option<str>.None, move staged_archive)?
++        blood.emit.emit_with_sources_for_build_archived(move closed, purpose, .Executable, cc_path, cache_objs_dir, receipts, h.identity.emitter, host_cache, host_cache_access, sources, .Off, false, Map.new(), [], sanitizer, blood.drive_core.BuildKnobs {}, Option<str>.None, move staged_archive, mut blood.emit.emit_scan_hold_new())?
+     } catch {
+         why => fail blood.emit.emit_fault_to_fault(why, t.name)
+     }
+diff -ruN a/compiler/emit/build.blood b/compiler/emit/build.blood
+--- a/compiler/emit/build.blood
++++ b/compiler/emit/build.blood
+@@ -540,7 +540,7 @@
+     cold_oracle: bool, nominal_labels: Map<blood.link.LayoutId, str>, sanitizer: compiler.Sanitizer, knobs: blood.drive_core.BuildKnobs,
+     move backing_objs: Option<str>
+ ) -> (DirectEmitResult, CcIdentity) needs { std.os.Libc } fails { EmitFault } {
+-    emit_with_sources_for_build_archived(move prog, purpose, kind, cc_path, objs_dir, receipts, emitter, host_cache, host_cache_access, sources, locate, cold_oracle, nominal_labels, [], sanitizer, knobs, move backing_objs, Option<StdArchiveRef>.None)?
++    emit_with_sources_for_build_archived(move prog, purpose, kind, cc_path, objs_dir, receipts, emitter, host_cache, host_cache_access, sources, locate, cold_oracle, nominal_labels, [], sanitizer, knobs, move backing_objs, Option<StdArchiveRef>.None, mut emit_scan_hold_new())?
+ }
+ 
+ /// `emit_with_sources_for_build` with an optional precompiled `std` static archive root and
+@@ -555,7 +555,8 @@
+     cc_path: str, objs_dir: str, receipts: ObjectReceipts, emitter: compiler.UnitEmitterId,
+     host_cache: Option<str>, host_cache_access: HostCacheAccess, sources: Map<blood.link.UnitId, compiler.UnitSource>, locate: compiler.LocateMode,
+     cold_oracle: bool, nominal_labels: Map<blood.link.LayoutId, str>, move debug_labels: Vec<(blood.link.LayoutId, str)>, sanitizer: compiler.Sanitizer, knobs: blood.drive_core.BuildKnobs,
+-    move backing_objs: Option<str>, move std_archive: Option<StdArchiveRef>
++    move backing_objs: Option<str>, move std_archive: Option<StdArchiveRef>,
++    mut hold: EmitScanHold
+ ) -> (DirectEmitResult, CcIdentity) needs { std.os.Libc } fails { EmitFault } {
+     let t_probe = std.rt.monotonic_ns()
+     let const_trap_none = prog.const_trap is blood.query.ConstTrap.None
+@@ -564,7 +565,7 @@
+     let objs_fd: std.os.DirFd = emit_ensure_real_dir(objs_dir)?
+     defer std.os.DirFd.close_quiet(move objs_fd)
+     let t_scan = std.rt.monotonic_ns()
+-    let (plan, inp, scan) = emit_build_direct_input_scanned_labeled_for(move prog, purpose, cc_path, cc.clone(), objs_dir, eff_emitter, emit_width(), host_cache, !emit_receipt_oracle(cold_oracle), nominal_labels, !(host_cache_access is HostCacheAccess.ReadOnly), locate is compiler.LocateMode.Strip)?
++    let (plan, inp, scan) = emit_build_direct_input_scanned_labeled_for(move prog, purpose, cc_path, cc.clone(), objs_dir, eff_emitter, emit_width(), host_cache, !emit_receipt_oracle(cold_oracle), nominal_labels, !(host_cache_access is HostCacheAccess.ReadOnly), locate is compiler.LocateMode.Strip, mut hold)?
+     let t_plan_end = std.rt.monotonic_ns()
+     inp.host_cache_access = host_cache_access
+     if !debug_labels.is_empty() {
+diff -ruN a/compiler/emit/shard/plan.blood b/compiler/emit/shard/plan.blood
+--- a/compiler/emit/shard/plan.blood
++++ b/compiler/emit/shard/plan.blood
 @@ -567,7 +567,7 @@
  }
  
@@ -1890,9 +2020,39 @@ diff -ruN compiler/emit/shard/plan.blood compiler/emit/shard/plan.blood
      emit_finish_direct_input(move prog, const_by_hash, move all_refs, flags, leaf_cands, rel_hints, target, purpose, cc_path, cc, objs_dir, emitter, workers, host_cache, nominal_labels, mut cache)?
  }
  
-diff -ruN compiler/emit/std_archive/build.blood compiler/emit/std_archive/build.blood
---- a/compiler/emit/std_archive/build.blood	2026-12-27 01:38:05.908560649 +0000
-+++ b/compiler/emit/std_archive/build.blood	2026-12-27 08:05:44.302143711 +0000
+@@ -593,10 +594,10 @@
+ }
+ 
+ priv fn emit_build_direct_input_scanned_labeled_with(move prog: blood.query.ClosedBundle, purpose: blood.drive_core.EmitPurpose, cc_path: str, cc: CcIdentity, objs_dir: str, emitter: compiler.UnitEmitterId, workers: u64, host_cache: Option<str>, cached: bool, nominal_labels: Map<blood.link.LayoutId, str>, allow_create_key: bool) -> (ShardPlan, DirectEmitInput, EmitScanStats) needs { std.os.Libc } fails { EmitFault } {
+-    emit_build_direct_input_scanned_labeled_for(move prog, purpose, cc_path, cc, objs_dir, emitter, workers, host_cache, cached, nominal_labels, allow_create_key, false)?
++    emit_build_direct_input_scanned_labeled_for(move prog, purpose, cc_path, cc, objs_dir, emitter, workers, host_cache, cached, nominal_labels, allow_create_key, false, mut emit_scan_hold_new())?
+ }
+ 
+-priv fn emit_build_direct_input_scanned_labeled_for(move prog: blood.query.ClosedBundle, purpose: blood.drive_core.EmitPurpose, cc_path: str, cc: CcIdentity, objs_dir: str, emitter: compiler.UnitEmitterId, workers: u64, host_cache: Option<str>, cached: bool, nominal_labels: Map<blood.link.LayoutId, str>, allow_create_key: bool, omit_blames: bool) -> (ShardPlan, DirectEmitInput, EmitScanStats) needs { std.os.Libc } fails { EmitFault } {
++priv fn emit_build_direct_input_scanned_labeled_for(move prog: blood.query.ClosedBundle, purpose: blood.drive_core.EmitPurpose, cc_path: str, cc: CcIdentity, objs_dir: str, emitter: compiler.UnitEmitterId, workers: u64, host_cache: Option<str>, cached: bool, nominal_labels: Map<blood.link.LayoutId, str>, allow_create_key: bool, omit_blames: bool, mut hold: EmitScanHold) -> (ShardPlan, DirectEmitInput, EmitScanStats) needs { std.os.Libc } fails { EmitFault } {
+     let t0 = std.rt.monotonic_ns(); let target = compiler.target_from_triple(prog.target) ?? fail EmitFault.InvalidTarget { target: prog.target.clone() }
+     if cached && objs_dir != "" {
+         let objs_fd: std.os.DirFd = emit_ensure_real_dir(objs_dir)?
+@@ -606,13 +607,11 @@
+     let cache = Map.new<blood.link.UnitId, ResolvedCallee>(); let collect = purpose is blood.drive_core.EmitPurpose.Release
+     if collect { emit_strip_release_dbg(mut prog)? }
+     let path = emit_scan_file_path(objs_dir, collect)
+-    let loaded = if cached { emit_scan_file_load_verified(path) } else { ScanLoadedTable { rows: Map.new<blood.Hash, CachedUnitScan>(), meta: Option.None } }
+-    // Only this Release scan path specializes, inside its scan: dev projections and selections call
+-    // `emit_build_direct_input`, and std archives `emit_build_direct_input_labeled`, which never do.
++    let loaded = emit_scan_hold_load(mut hold, path, cached)
+     let sc = if collect {
+-        emit_scan_flags_specialized_with(move loaded, mut prog, const_by_hash, emitter.clone(), workers, mut cache, cached, objs_dir, path)?
++        emit_scan_flags_specialized_with(move loaded, mut prog, const_by_hash, emitter.clone(), workers, mut cache, cached, objs_dir, path, mut hold)?
+     } else {
+-        emit_scan_flags_saved_with(move loaded, prog, const_by_hash, false, emitter.clone(), workers, mut cache, cached, objs_dir, path)?
++        emit_scan_flags_saved_with(move loaded, prog, const_by_hash, false, emitter.clone(), workers, mut cache, cached, objs_dir, path, mut hold)?
+     }
+     let ScanOutcome { flags, leaves, hints, all_refs, save: _, hits, misses } = move sc
+     emit_maybe_budget_audit(prog, all_refs, flags, collect, workers)
+diff -ruN a/compiler/emit/std_archive/build.blood b/compiler/emit/std_archive/build.blood
+--- a/compiler/emit/std_archive/build.blood
++++ b/compiler/emit/std_archive/build.blood
 @@ -664,7 +664,7 @@
      let blame_ir = emit_library_metadata_mode(triple, target, blames, true, false)
      let w = if workers == 0u64 { 1u64 } else { workers }
@@ -1910,9 +2070,9 @@ diff -ruN compiler/emit/std_archive/build.blood compiler/emit/std_archive/build.
          u.counted = false
      })
  
-diff -ruN compiler/emit/std_archive/filter.blood compiler/emit/std_archive/filter.blood
---- a/compiler/emit/std_archive/filter.blood	2026-12-27 01:38:05.908560649 +0000
-+++ b/compiler/emit/std_archive/filter.blood	2026-12-27 08:05:44.302143711 +0000
+diff -ruN a/compiler/emit/std_archive/filter.blood b/compiler/emit/std_archive/filter.blood
+--- a/compiler/emit/std_archive/filter.blood
++++ b/compiler/emit/std_archive/filter.blood
 @@ -59,7 +59,7 @@
  /// Unit stamp matching `emit_row_stamp`, folded with `(uses_arena_cone, uses_frame_cone,
  /// elide_heap_deadline)` when an `@export` unit diverges from the archive's conservative
@@ -1933,9 +2093,9 @@ diff -ruN compiler/emit/std_archive/filter.blood compiler/emit/std_archive/filte
          buf.push(if fu.elide_heap_deadline { 1u8 } else { 0u8 })
          stamp = blood.digest(STD_ARCHIVE_STAMP_DOMAIN, buf.view_of())
      }
-diff -ruN compiler/emit/std_archive_tests.blood compiler/emit/std_archive_tests.blood
---- a/compiler/emit/std_archive_tests.blood	2026-12-27 01:38:05.908560649 +0000
-+++ b/compiler/emit/std_archive_tests.blood	2026-12-27 08:05:44.302143711 +0000
+diff -ruN a/compiler/emit/std_archive_tests.blood b/compiler/emit/std_archive_tests.blood
+--- a/compiler/emit/std_archive_tests.blood
++++ b/compiler/emit/std_archive_tests.blood
 @@ -558,6 +558,8 @@
      let plain_elide = DirectFnUnit { elide_heap_deadline: true, ..plain_tt.clone() }
      assert std_archive_unit_stamp(dep, plain_tt, mut nc) == std_archive_unit_stamp(dep, plain_ff, mut nc)
@@ -1945,9 +2105,527 @@ diff -ruN compiler/emit/std_archive_tests.blood compiler/emit/std_archive_tests.
  
      let exp_tt = sat_export_fn_unit("std.sa.exp", 41u64, Option.Some("c_sa_exp"), true, true)?
      let exp_tf = sat_export_fn_unit("std.sa.exp", 41u64, Option.Some("c_sa_exp"), true, false)?
-diff -ruN compiler/query/ingest.blood compiler/query/ingest.blood
---- a/compiler/query/ingest.blood	2026-12-27 01:38:06.112564390 +0000
-+++ b/compiler/query/ingest.blood	2026-12-27 08:05:44.302143711 +0000
+diff -ruN a/compiler/emit/unit_ir_cache/hold.blood b/compiler/emit/unit_ir_cache/hold.blood
+--- /dev/null
++++ b/compiler/emit/unit_ir_cache/hold.blood
+@@ -0,0 +1,369 @@
++namespace blood.emit;
++
++pub struct EmitScanHold {
++    priv path: str = ""
++    priv meta: Option<ScanLoadedMeta> = Option.None
++    priv loaded: Map<blood.Hash, CachedUnitScan> = Map.new()
++    priv deps: blood.Hash = blood.zero_hash()
++    priv collect_leaves: bool = false
++    priv contents: Vec<blood.Hash> = []
++    priv content_digests: Vec<blood.Hash> = []
++    priv ids: Vec<blood.link.UnitId> = []
++    priv rows: Vec<CachedUnitScan> = []
++    priv sigs: Vec<ScanSigAnswer> = []
++    priv all_refs: Vec<Vec<Option<blood.link.DefRef>>> = []
++    priv outcome_ready: bool = false
++    priv outcome: Option<ScanOutcome> = Option.None
++    priv outcome_cache: Map<blood.link.UnitId, ResolvedCallee> = Map.new()
++    priv spec_contents: Vec<blood.Hash> = []
++    priv spec_digests: Vec<blood.Hash> = []
++    priv spec_ids: Vec<blood.link.UnitId> = []
++}
++
++pub fn emit_scan_hold_new() -> EmitScanHold {
++    EmitScanHold {}
++}
++
++priv fn emit_scan_hold_clear_outcome(mut hold: EmitScanHold) {
++    hold.outcome_ready = false
++    hold.outcome = Option.None
++    hold.outcome_cache = Map.new()
++    hold.spec_contents = []
++    hold.spec_digests = []
++    hold.spec_ids = []
++}
++
++priv fn emit_scan_hold_clear_rows(mut hold: EmitScanHold) {
++    hold.deps = blood.zero_hash()
++    hold.contents = []
++    hold.content_digests = []
++    hold.ids = []
++    hold.rows = []
++    hold.sigs = []
++    hold.all_refs = []
++    emit_scan_hold_clear_outcome(mut hold)
++}
++
++priv fn emit_scan_pack_sorted_u8_map(m: Map<blood.link.UnitId, u8>, mut buf: Vec<u8>) {
++    let packed: Vec<Vec<u8>> = Vec.with_capacity(m.len())
++    let keys = m.keys_view()
++    let vals = m.values_view()
++    for i in 0..m.len() {
++        let one: Vec<u8> = []
++        bind.Pack.pack(keys[i], mut one.items)
++        one.push(vals[i])
++        packed.push(move one)
++    }
++    packed.sort()
++    bind.Pack.pack(packed.len(), mut buf.items)
++    for p in packed { buf.push_bytes(p.view_of()) }
++}
++
++priv fn emit_scan_pack_sorted_layout_set(s: Set<blood.link.LayoutId>, mut buf: Vec<u8>) {
++    let packed: Vec<Vec<u8>> = Vec.with_capacity(s.len())
++    for id in s.items_view() {
++        let one: Vec<u8> = []
++        bind.Pack.pack(id, mut one.items)
++        packed.push(move one)
++    }
++    packed.sort()
++    bind.Pack.pack(packed.len(), mut buf.items)
++    for p in packed { buf.push_bytes(p.view_of()) }
++}
++
++priv fn emit_scan_pack_sorted_unit_set(s: Set<blood.link.UnitId>, mut buf: Vec<u8>) {
++    let packed: Vec<Vec<u8>> = Vec.with_capacity(s.len())
++    for id in s.items_view() {
++        let one: Vec<u8> = []
++        bind.Pack.pack(id, mut one.items)
++        packed.push(move one)
++    }
++    packed.sort()
++    bind.Pack.pack(packed.len(), mut buf.items)
++    for p in packed { buf.push_bytes(p.view_of()) }
++}
++
++priv fn emit_scan_pack_sorted_reach_map(m: Map<blood.link.LayoutId, compiler.ValueReach>, mut buf: Vec<u8>) {
++    let packed: Vec<Vec<u8>> = Vec.with_capacity(m.len())
++    let keys = m.keys_view()
++    let vals = m.values_view()
++    for i in 0..m.len() {
++        let one: Vec<u8> = []
++        bind.Pack.pack(keys[i], mut one.items)
++        let tag: u8 = match vals[i] {
++            compiler.ValueReach.No => 0u8
++            compiler.ValueReach.Yes => 1u8
++            compiler.ValueReach.Unknown => 2u8
++        }
++        one.push(tag)
++        packed.push(move one)
++    }
++    packed.sort()
++    bind.Pack.pack(packed.len(), mut buf.items)
++    for p in packed { buf.push_bytes(p.view_of()) }
++}
++
++priv fn emit_scan_hold_deps_digest(prog: blood.query.ClosedBundle, collect_leaves: bool, emitter: compiler.UnitEmitterId) -> blood.Hash {
++    let deps = emit_scan_key_deps(prog)
++    let buf: Vec<u8> = []
++    bind.Pack.pack(prog.target, mut buf.items)
++    bind.Pack.pack(collect_leaves, mut buf.items)
++    bind.Pack.pack(emitter, mut buf.items)
++    bind.Pack.pack(emit_rt_names_digest(prog.rt_by_name), mut buf.items)
++    emit_scan_pack_sorted_u8_map(deps.const_u8, mut buf)
++    emit_scan_pack_sorted_reach_map(deps.nom_reach, mut buf)
++    emit_scan_pack_sorted_layout_set(deps.nom_im, mut buf)
++    emit_scan_pack_sorted_unit_set(deps.static_text, mut buf)
++    bind.Pack.pack(prog.consts.len(), mut buf.items)
++    for c in prog.consts {
++        bind.Pack.pack(c.id, mut buf.items)
++        bind.Pack.pack(c.baked.def, mut buf.items)
++    }
++    bind.Pack.pack(prog.sigs.defs, mut buf.items)
++    bind.Pack.pack(prog.sigs.names, mut buf.items)
++    bind.Pack.pack(prog.sigs.sigs, mut buf.items)
++    bind.Pack.pack(prog.nominal_order, mut buf.items)
++    blood.digest("k2.emit.scan-hold-deps.v1", buf.view_of())
++}
++
++priv fn emit_scan_hold_refs_touch_dirty(lu: blood.link.LinkUnit, refs: Vec<Option<blood.link.DefRef>>, dirty_ids: Set<blood.link.UnitId>, dirty_hashes: Set<blood.Hash>) -> bool {
++    for rh in lu.refs {
++        if rh is Option.Some(h) && dirty_hashes.contains(h) { return true }
++    }
++    for r in refs {
++        match r {
++            Option.Some(blood.link.DefRef.Unit { id }) => { if dirty_ids.contains(id) { return true } }
++            Option.Some(blood.link.DefRef.Layout { .. }) | Option.Some(blood.link.DefRef.Quote { .. }) | Option.None => ()
++        }
++    }
++    false
++}
++
++priv fn emit_scan_hold_units_match(hold: EmitScanHold, prog: blood.query.ClosedBundle) -> bool {
++    let n = prog.units.len()
++    if hold.contents.len() != n || hold.content_digests.len() != n || hold.ids.len() != n || hold.rows.len() != n || hold.sigs.len() != n || hold.all_refs.len() != n {
++        return false
++    }
++    for i in 0..n {
++        if !hold.contents[i].eq(prog.units[i].content) || !hold.content_digests[i].eq(prog.units[i].content_digest) || hold.ids[i] != prog.units[i].id {
++            return false
++        }
++    }
++    true
++}
++
++priv fn emit_scan_hold_load(mut hold: EmitScanHold, path: str, cached: bool) -> ScanLoadedTable needs { std.os.Libc } {
++    if !cached || path == "" {
++        emit_scan_hold_clear_rows(mut hold)
++        hold.path = ""
++        hold.meta = Option.None
++        hold.loaded = Map.new()
++        return ScanLoadedTable { rows: Map.new<blood.Hash, CachedUnitScan>(), meta: Option.None }
++    }
++    if hold.path == path && hold.meta is Option.Some(meta) && emit_scan_file_same_snapshot(path, meta.snapshot) {
++        if hold.rows.len() != 0u64 {
++            return ScanLoadedTable { rows: Map.new<blood.Hash, CachedUnitScan>(), meta: hold.meta }
++        }
++        if hold.loaded.len() != 0u64 {
++            return ScanLoadedTable { rows: hold.loaded.clone(), meta: hold.meta }
++        }
++    }
++    emit_scan_hold_clear_rows(mut hold)
++    hold.loaded = Map.new()
++    hold.meta = Option.None
++    let loaded = emit_scan_file_load_verified(path)
++    hold.path = path.clone()
++    hold.meta = loaded.meta
++    hold.loaded = loaded.rows.clone()
++    loaded
++}
++
++priv fn emit_scan_rows_from_hold(hold: EmitScanHold, prog: blood.query.ClosedBundle) -> ScanRows {
++    ScanRows {
++        rows: hold.rows.clone()
++        sigs: hold.sigs.clone()
++        all_refs: hold.all_refs.clone()
++        hits: prog.units.len()
++        misses: 0u64
++        prior: Option.None
++    }
++}
++
++priv fn emit_scan_hold_store_rows(mut hold: EmitScanHold, path: str, deps: blood.Hash, collect_leaves: bool, prog: blood.query.ClosedBundle, rs: ScanRows) {
++    hold.path = path.clone()
++    hold.deps = deps
++    hold.collect_leaves = collect_leaves
++    hold.contents = [u.content for u in prog.units]
++    hold.content_digests = [u.content_digest for u in prog.units]
++    hold.ids = [u.id for u in prog.units]
++    hold.rows = rs.rows.clone()
++    hold.sigs = rs.sigs.clone()
++    hold.all_refs = rs.all_refs.clone()
++    hold.loaded = Map.new()
++    emit_scan_hold_clear_outcome(mut hold)
++}
++
++priv fn emit_scan_hold_spec_match(hold: EmitScanHold, prog: blood.query.ClosedBundle) -> bool {
++    let n = prog.units.len()
++    if !hold.outcome_ready || hold.spec_contents.len() != n || hold.spec_digests.len() != n || hold.spec_ids.len() != n {
++        return false
++    }
++    for i in 0..n {
++        if !hold.spec_contents[i].eq(prog.units[i].content) || !hold.spec_digests[i].eq(prog.units[i].content_digest) || hold.spec_ids[i] != prog.units[i].id {
++            return false
++        }
++    }
++    true
++}
++
++priv fn emit_scan_hold_store_outcome(mut hold: EmitScanHold, prog: blood.query.ClosedBundle, sc: ScanOutcome, cache: Map<blood.link.UnitId, ResolvedCallee>) {
++    hold.spec_contents = [u.content for u in prog.units]
++    hold.spec_digests = [u.content_digest for u in prog.units]
++    hold.spec_ids = [u.id for u in prog.units]
++    hold.outcome = Option.Some(sc.clone())
++    hold.outcome_cache = cache.clone()
++    hold.outcome_ready = true
++}
++
++priv fn emit_scan_hold_take_outcome(hold: EmitScanHold, mut cache: Map<blood.link.UnitId, ResolvedCallee>) -> Option<ScanOutcome> {
++    if !hold.outcome_ready { return Option.None }
++    let .Some(sc) = hold.outcome.clone() else { return Option.None }
++    cache.clear()
++    let keys = hold.outcome_cache.keys_view()
++    let vals = hold.outcome_cache.values_view()
++    for i in 0..hold.outcome_cache.len() {
++        cache.insert(keys[i], vals[i].clone())
++    }
++    Option.Some(sc)
++}
++
++priv fn emit_scan_hold_refresh_meta(mut hold: EmitScanHold, path: str) needs { std.os.Libc } {
++    hold.path = path.clone()
++    match emit_open_regular_file(path) {
++        Option.Some { value: (fd, st, _) } => {
++            let snap = emit_scan_cstat_snapshot_id(st)
++            std.os.close_quiet(move fd)
++            match (snap, hold.meta) {
++                (Option.Some(snapshot), Option.Some(prev)) => {
++                    hold.meta = Option.Some(ScanLoadedMeta { snapshot, delta_frames: prev.delta_frames, base_live: hold.loaded.len(), delta_ops: prev.delta_ops })
++                }
++                (Option.Some(snapshot), Option.None) => {
++                    hold.meta = Option.Some(ScanLoadedMeta { snapshot, delta_frames: 0u64, base_live: hold.loaded.len(), delta_ops: 0u64 })
++                }
++                _ => { hold.meta = Option.None }
++            }
++        }
++        Option.None => { hold.meta = Option.None }
++    }
++}
++
++priv fn emit_scan_rows_reuse(
++    mut hold: EmitScanHold,
++    move loaded: ScanLoadedTable,
++    prog: blood.query.ClosedBundle,
++    const_by_hash: Map<blood.Hash, blood.link.UnitId>,
++    collect_leaves: bool,
++    emitter: compiler.UnitEmitterId,
++    workers: u64,
++    cache: Map<blood.link.UnitId, ResolvedCallee>,
++    path: str,
++) -> ScanRows fails { EmitFault } {
++    let deps = emit_scan_hold_deps_digest(prog, collect_leaves, emitter)
++    if hold.path == path && hold.collect_leaves == collect_leaves && hold.deps.eq(deps) && emit_scan_hold_units_match(hold, prog) {
++        return emit_scan_rows_from_hold(hold, prog)
++    }
++    if hold.path == path && hold.collect_leaves == collect_leaves && hold.deps.eq(deps) && hold.contents.len() == prog.units.len() && hold.content_digests.len() == prog.units.len() && hold.rows.len() == prog.units.len() {
++        let ScanLoadedTable { rows: held, meta: loaded_meta } = move loaded
++        let prior_meta: Option<ScanLoadedMeta> = if loaded_meta is Option.Some(_) { loaded_meta } else { hold.meta }
++        let n = prog.units.len()
++        let w_n: u64 = if workers < 1u64 { 1u64 } else if workers > CHUNK_JOBS_MAX { CHUNK_JOBS_MAX } else { workers }
++        let rt_bytes = blood.codec.pack(emit_rt_names_digest(prog.rt_by_name))
++        let emitter_bytes = blood.codec.pack(emitter)
++        let key_deps = emit_scan_key_deps(prog)
++        let buf: Vec<u8> = Vec.with_capacity_u8(512u64)
++        let consts: Vec<(u32, u8)> = []
++        let alloc_tags: Vec<(u32, u8)> = []
++        let hasher = std.hash.Blake3.derive_key_from_cv(EMIT_SCAN_UNIT_KEY_CV)
++        let cache_empty = cache.len() == 0u64
++        let rows: Vec<Option<CachedUnitScan>> = Vec.filled<Option<CachedUnitScan>>(n, Option.None)
++        let dirty_at: Vec<bool> = Vec.filled<bool>(n, false)
++        let sigs: Vec<ScanSigAnswer> = Vec.with_capacity(n)
++        let all_refs: Vec<Vec<Option<blood.link.DefRef>>> = Vec.with_capacity(n)
++        let misses: Vec<ScanMissMeta> = []
++        let track_prior = prior_meta is Option.Some(_)
++        let was_hit: Vec<bool> = if track_prior { Vec.with_capacity(n) } else { [] }
++        let held_mut = held
++        let dirty_ids = Set.new<blood.link.UnitId>()
++        let dirty_hashes = Set.new<blood.Hash>()
++        for i in 0..n {
++            if !hold.contents[i].eq(prog.units[i].content) || !hold.content_digests[i].eq(prog.units[i].content_digest) || hold.ids[i] != prog.units[i].id {
++                let _ = dirty_ids.insert(hold.ids[i])
++                let _ = dirty_ids.insert(prog.units[i].id)
++                let _ = dirty_hashes.insert(hold.contents[i])
++                let _ = dirty_hashes.insert(prog.units[i].content)
++            }
++        }
++        for i in 0..n {
++            let same = hold.contents[i].eq(prog.units[i].content) && hold.content_digests[i].eq(prog.units[i].content_digest) && hold.ids[i] == prog.units[i].id
++            let touch = if same { emit_scan_hold_refs_touch_dirty(prog.units[i].unit, hold.all_refs[i], dirty_ids, dirty_hashes) } else { true }
++            if same && !touch {
++                rows[i] = Option.Some(hold.rows[i].clone())
++                sigs.push(hold.sigs[i].clone())
++                all_refs.push(hold.all_refs[i].clone())
++                if track_prior { was_hit.push(true) }
++                let _ = held_mut.remove(hold.rows[i].key)
++            } else {
++                dirty_at[i] = true
++                let ScanKeyed { refs, key, sig, need_resolved } = emit_scan_key_one(prog, i, const_by_hash, key_deps, rt_bytes.view_of(), emitter_bytes.view_of(), cache, cache_empty, collect_leaves, mut buf, mut consts, mut alloc_tags, mut hasher)
++                sigs.push(sig)
++                if held_mut.remove(key) is Option.Some(hit) {
++                    rows[i] = Option.Some(hit)
++                    if track_prior { was_hit.push(true) }
++                } else {
++                    misses.push(ScanMissMeta { idx: i, at: i, key, need_resolved })
++                    if track_prior { was_hit.push(false) }
++                }
++                all_refs.push(refs)
++            }
++        }
++        let n_misses = misses.len()
++        let prior: Option<ScanPriorDiff> = if n_misses > 0u64 {
++            match prior_meta {
++                Option.Some(meta) => {
++                    let removed: Vec<blood.Hash> = [k for k in held_mut.keys_view()]
++                    Option.Some(ScanPriorDiff { meta, was_hit, removed })
++                }
++                Option.None => Option.None
++            }
++        } else {
++            Option.None
++        }
++        held_mut = Map.new<blood.Hash, CachedUnitScan>()
++        emit_scan_decode_misses(prog, all_refs, key_deps, misses, collect_leaves, w_n, mut rows)?
++        let out: Vec<CachedUnitScan> = Vec.with_capacity(n)
++        let at: u64 = 0u64
++        for r in move rows {
++            out.push(r ?? fail EmitFault.BodyGap { item: "#${prog.units[at].content.a}", reason: "missing scan row" })
++            at += 1u64
++        }
++        hold.path = path.clone()
++        hold.deps = deps
++        hold.collect_leaves = collect_leaves
++        hold.loaded = Map.new()
++        emit_scan_hold_clear_outcome(mut hold)
++        for i in 0..n {
++            if dirty_at[i] {
++                hold.contents[i] = prog.units[i].content
++                hold.content_digests[i] = prog.units[i].content_digest
++                hold.ids[i] = prog.units[i].id
++                hold.rows[i] = out[i].clone()
++                hold.sigs[i] = sigs[i].clone()
++                hold.all_refs[i] = all_refs[i].clone()
++            }
++        }
++        return ScanRows { rows: out, sigs, all_refs, hits: n - n_misses, misses: n_misses, prior }
++    }
++    let rs = emit_scan_rows(move loaded, prog, const_by_hash, collect_leaves, emitter, workers, cache)?
++    emit_scan_hold_store_rows(mut hold, path, deps, collect_leaves, prog, rs.clone())
++    rs
++}
+diff -ruN a/compiler/emit/unit_ir_cache/scan.blood b/compiler/emit/unit_ir_cache/scan.blood
+--- a/compiler/emit/unit_ir_cache/scan.blood
++++ b/compiler/emit/unit_ir_cache/scan.blood
+@@ -161,7 +161,7 @@
+     objs_dir: str,
+     path: str,
+ ) -> ScanOutcome needs { std.os.Libc } fails { EmitFault } {
+-    emit_scan_flags_saved_with(ScanLoadedTable { rows: move held, meta: Option.None }, prog, const_by_hash, collect_leaves, emitter, workers, mut cache, keep, objs_dir, path)?
++    emit_scan_flags_saved_with(ScanLoadedTable { rows: move held, meta: Option.None }, prog, const_by_hash, collect_leaves, emitter, workers, mut cache, keep, objs_dir, path, mut emit_scan_hold_new())?
+ }
+ 
+ priv fn emit_scan_flags_saved_with(
+@@ -175,12 +175,16 @@
+     keep: bool,
+     objs_dir: str,
+     path: str,
++    mut hold: EmitScanHold,
+ ) -> ScanOutcome needs { std.os.Libc } fails { EmitFault } {
+     let prior_meta: Option<ScanLoadedMeta> = if keep { loaded.meta } else { Option.None }
+-    let rs = emit_scan_rows(ScanLoadedTable { rows: move loaded.rows, meta: prior_meta }, prog, const_by_hash, collect_leaves, emitter, workers, cache)?
++    let rs = emit_scan_rows_reuse(mut hold, ScanLoadedTable { rows: move loaded.rows, meta: prior_meta }, prog, const_by_hash, collect_leaves, emitter, workers, cache, path)?
+     let prior = std.mem.replace<Option<ScanPriorDiff>>(mut rs.prior, Option.None)
+     if keep && rs.misses > 0u64 {
+         emit_scan_persist_rows(objs_dir, path, rs.rows, move prior)
++        emit_scan_hold_refresh_meta(mut hold, path)
++    } else if keep {
++        emit_scan_hold_refresh_meta(mut hold, path)
+     }
+     emit_scan_merge(prog, collect_leaves, move rs, mut cache)?
+ }
+@@ -461,7 +465,7 @@
+     objs_dir: str,
+     path: str,
+ ) -> ScanOutcome needs { std.os.Libc } fails { EmitFault } {
+-    emit_scan_flags_specialized_with(ScanLoadedTable { rows: move held, meta: Option.None }, mut prog, const_by_hash, emitter, workers, mut cache, keep, objs_dir, path)?
++    emit_scan_flags_specialized_with(ScanLoadedTable { rows: move held, meta: Option.None }, mut prog, const_by_hash, emitter, workers, mut cache, keep, objs_dir, path, mut emit_scan_hold_new())?
+ }
+ 
+ priv fn emit_scan_flags_specialized_with(
+@@ -474,12 +478,31 @@
+     keep: bool,
+     objs_dir: str,
+     path: str,
++    mut hold: EmitScanHold,
+ ) -> ScanOutcome needs { std.os.Libc } fails { EmitFault } {
+     let prior_meta: Option<ScanLoadedMeta> = if keep { loaded.meta } else { Option.None }
+-    let rs = emit_scan_rows(ScanLoadedTable { rows: move loaded.rows, meta: prior_meta }, prog, const_by_hash, true, emitter, workers, cache)?
++    let deps = emit_scan_hold_deps_digest(prog, true, emitter)
++    if hold.path == path && hold.collect_leaves && hold.deps.eq(deps) && emit_scan_hold_units_match(hold, prog) && hold.outcome_ready {
++        let may_sink: Vec<bool> = [r.may_sink for r in hold.rows]
++        let _ = emit_specialize_owned(mut prog, may_sink)
++        if emit_scan_hold_spec_match(hold, prog) {
++            if emit_scan_hold_take_outcome(hold, mut cache) is Option.Some(hit) {
++                if keep { emit_scan_hold_refresh_meta(mut hold, path) }
++                return hit
++            }
++        }
++        let rs = emit_scan_rows(ScanLoadedTable { rows: Map.new(), meta: Option.None }, prog, const_by_hash, true, emitter, workers, cache)?
++        let sc = emit_scan_merge(prog, true, move rs, mut cache)?
++        emit_scan_hold_store_outcome(mut hold, prog, sc.clone(), cache)
++        return sc
++    }
++    let rs = emit_scan_rows_reuse(mut hold, ScanLoadedTable { rows: move loaded.rows, meta: prior_meta }, prog, const_by_hash, true, emitter, workers, cache, path)?
+     let prior = std.mem.replace<Option<ScanPriorDiff>>(mut rs.prior, Option.None)
+     if keep && rs.misses > 0u64 {
+         emit_scan_persist_rows(objs_dir, path, rs.rows, move prior)
++        emit_scan_hold_refresh_meta(mut hold, path)
++    } else if keep {
++        emit_scan_hold_refresh_meta(mut hold, path)
+     }
+     let may_sink: Vec<bool> = [r.may_sink for r in rs.rows]
+     let (touched, orig_n) = emit_specialize_owned(mut prog, may_sink)
+@@ -488,6 +511,7 @@
+     }
+     let sc = emit_scan_merge(prog, true, move rs, mut cache)?
+     if prog.units.len() > orig_n { emit_stamp_twin_fail_owners(prog, orig_n, mut cache) }
++    emit_scan_hold_store_outcome(mut hold, prog, sc.clone(), cache)
+     sc
+ }
+ 
+diff -ruN a/compiler/emit/unit_ir_cache_tests.blood b/compiler/emit/unit_ir_cache_tests.blood
+--- a/compiler/emit/unit_ir_cache_tests.blood
++++ b/compiler/emit/unit_ir_cache_tests.blood
+@@ -467,7 +467,7 @@
+         let seeded_v = emit_scan_file_load_verified(path)
+         assert seeded_v.meta is Option.Some(_)
+         let c_hit = Map.new<blood.link.UnitId, ResolvedCallee>()
+-        let hit = emit_scan_flags_saved_with(move seeded_v, prog, const_by_hash, true, emitter, 4u64, mut c_hit, true, dir, path)?
++        let hit = emit_scan_flags_saved_with(move seeded_v, prog, const_by_hash, true, emitter, 4u64, mut c_hit, true, dir, path, mut emit_scan_hold_new())?
+         assert hit.hits == total_units - 1u64 && hit.misses == 1u64 && hit.save.len() == 0u64
+         assert c_hit.len() == c_cold.len() && hit.leaves.len() == cold.leaves.len()
+         assert hit.flags.step_cone == cold.flags.step_cone
+@@ -1115,7 +1115,7 @@
+         assert spec_v.meta is Option.Some(_)
+         let spec_prog = uic_own_prog(target)?
+         let c_sp = Map.new<blood.link.UnitId, ResolvedCallee>()
+-        let spec_hit = emit_scan_flags_specialized_with(move spec_v, mut spec_prog, const_by_hash, emitter, 1u64, mut c_sp, true, dir, path)?
++        let spec_hit = emit_scan_flags_specialized_with(move spec_v, mut spec_prog, const_by_hash, emitter, 1u64, mut c_sp, true, dir, path, mut emit_scan_hold_new())?
+         assert spec_hit.hits == orig_n - 1u64 && spec_hit.misses == (n - orig_n) + 1u64
+         let spec_after = emit_scan_file_load(path)
+         assert spec_after.len() == orig_n && spec_after.contains(spec_drop) && !spec_after.contains(uic_hash(55556u64))
+diff -ruN a/compiler/query/cache/resident.blood b/compiler/query/cache/resident.blood
+--- a/compiler/query/cache/resident.blood
++++ b/compiler/query/cache/resident.blood
+@@ -56,6 +56,9 @@
+     priv caches: Map<str, ResidentCache> = Map.new()
+     priv cache_cap_override: Option<u64> = .None
+     priv stats: ResidentStats = ResidentStats {}
++    priv close_hold_link: Option<blood_core.Product> = .None
++    priv close_hold_digest: blood.Hash = blood.zero_hash()
++    priv close_hold_bundle: Option<ClosedBundle> = .None
+ }
+ 
+ pub fn ResidentState.new() -> ResidentState {
+@@ -227,6 +230,9 @@
+     map_close_resident(mut state.caches)
+     state.session = .None
+     state.store_dir = ""
++    state.close_hold_link = .None
++    state.close_hold_digest = blood.zero_hash()
++    state.close_hold_bundle = .None
+ }
+ 
+ priv fn resident_state_record_cache_outcome(mut state: ResidentState, hit: bool) {
+diff -ruN a/compiler/query/close/delta_tests.blood b/compiler/query/close/delta_tests.blood
+--- a/compiler/query/close/delta_tests.blood
++++ b/compiler/query/close/delta_tests.blood
+@@ -497,7 +497,7 @@
+             let r1 = cs1.ledger().work.blobs_read
+             let b1_again = cs1.closed(root)?
+             assert cs1.ledger().work.close_passes == p1 && cs1.ledger().work.blobs_read == r1
+-            assert cs1.closed_full.len() == 1
++            assert cs1.closed_full.len() == 1 || cs1.close_hold_bundle is .Some(_)
+             cdl_assert_bundle_eq(b1_again, b1)
+             cs1.release_for_emit()
+             assert cs1.closed_full.len() == 0
+@@ -789,7 +789,7 @@
+     let pin = cs.reader.cache.pin.fence
+     let wave = cs.reader.wave
+     let unused_prior: Vec<CloseUnitMeta> = []
+-    let hit = close_try_delta_snapshot_with_prior(mut cs.reader.owner, mut cs.reader.cache, mut wave, ready, DeltaSnapshotEnv { pin, link: root, disk_dir: cs.cache_dir, writable, index_kind: cs.index_kind, replayed_from: cs.result.replayed_from }, mut saw_corrupt, mut unused_prior) is .Some(_)
++    let hit = close_try_delta_snapshot_with_prior(mut cs.reader.owner, mut cs.reader.cache, mut wave, ready, DeltaSnapshotEnv { pin, link: root, disk_dir: cs.cache_dir, writable, index_kind: cs.index_kind, replayed_from: cs.result.replayed_from }, mut saw_corrupt, mut unused_prior, .None) is .Some(_)
+     cs.reader.wave = wave
+     hit
+ }
+diff -ruN a/compiler/query/ingest.blood b/compiler/query/ingest.blood
+--- a/compiler/query/ingest.blood
++++ b/compiler/query/ingest.blood
 @@ -501,9 +501,20 @@
  }
  
@@ -1984,9 +2662,9 @@ diff -ruN compiler/query/ingest.blood compiler/query/ingest.blood
      }
      if shared.len() == 0 { return shared }
      for edit in edits {
-diff -ruN compiler/query/schema.blood compiler/query/schema.blood
---- a/compiler/query/schema.blood	2026-12-27 01:38:06.120564536 +0000
-+++ b/compiler/query/schema.blood	2026-12-27 08:05:44.302143711 +0000
+diff -ruN a/compiler/query/schema.blood b/compiler/query/schema.blood
+--- a/compiler/query/schema.blood
++++ b/compiler/query/schema.blood
 @@ -182,6 +182,7 @@
      borrow_dir: Option<str> = .None
      /// Pre-commit `std` genesis delta from a cold `gen 0 -> 1` staged commit. Never part of seal coverage.
@@ -1995,9 +2673,563 @@ diff -ruN compiler/query/schema.blood compiler/query/schema.blood
      /// Pre-edit pin for `gen >= 1` edits originating from an unaccepted staged-only head against
      /// the workspace cache root (leave `.None` on fresh overlays and `selected` / `selected-build`
      /// caches). Never part of seal coverage; `seed_std` skips seeding whenever `cache.opened`
-diff -ruN compiler/query/wave/engine.blood compiler/query/wave/engine.blood
---- a/compiler/query/wave/engine.blood	2026-12-27 01:38:06.132564755 +0000
-+++ b/compiler/query/wave/engine.blood	2026-12-27 08:05:44.302143711 +0000
+diff -ruN a/compiler/query/session.blood b/compiler/query/session.blood
+--- a/compiler/query/session.blood
++++ b/compiler/query/session.blood
+@@ -159,6 +159,9 @@
+     priv close_cache_writable: bool = false
+     priv closed_full: Map<blood_core.Product, ClosedBundle> = Map.new()
+     priv closed_batch: Map<(blood_core.Product, blood_core.ContentDigest), ClosedBundle> = Map.new()
++    priv close_hold_link: Option<blood_core.Product> = .None
++    priv close_hold_digest: blood.Hash = blood.zero_hash()
++    priv close_hold_bundle: Option<ClosedBundle> = .None
+ }
+ 
+ pub fn QuerySession.open(dir: str) -> blood.store_v2.Session needs { std.sys.Fs } fails { blood.store_v2.DiskFault, std.sys.IoError } {
+@@ -203,6 +206,7 @@
+         }
+     }
+     resident_state_record_cache_outcome(mut state, reused)
++    query_session_adopt_close_hold(mut cs, mut state)
+     cs
+ }
+ 
+@@ -240,6 +244,7 @@
+         dead.close()
+         return
+     }
++    resident_state_store_close_hold(mut state, mut cs)
+     let QuerySession { reader, .. } = move cs
+     let (owner_opt, cache_opt) = pinned_query_into_resident(move reader)
+     let .Some(owner) = move owner_opt else {
+@@ -292,6 +297,18 @@
+     QuerySession { result, reader, selected, cache_dir, index_kind: req_index_kind, close_cache_writable }
+ }
+ 
++priv fn query_session_adopt_close_hold(mut cs: QuerySession, mut state: ResidentState) {
++    cs.close_hold_link = state.close_hold_link
++    cs.close_hold_digest = state.close_hold_digest
++    cs.close_hold_bundle = std.mem.replace<Option<ClosedBundle>>(mut state.close_hold_bundle, .None)
++}
++
++priv fn resident_state_store_close_hold(mut state: ResidentState, mut cs: QuerySession) {
++    state.close_hold_link = cs.close_hold_link
++    state.close_hold_digest = cs.close_hold_digest
++    state.close_hold_bundle = std.mem.replace<Option<ClosedBundle>>(mut cs.close_hold_bundle, .None)
++}
++
+ pub fn QuerySession.is_clean(cs: QuerySession) -> bool { cs.result.issues.len() == 0 }
+ 
+ /// Releases all active read-only pack mappings held by `cs`'s cache.
+@@ -329,6 +346,9 @@
+     cs.cohort_index = Map.new()
+     cs.closed_full = Map.new()
+     cs.closed_batch = Map.new()
++    cs.close_hold_link = .None
++    cs.close_hold_digest = blood.zero_hash()
++    cs.close_hold_bundle = .None
+     cs.saved_evidence = move evidence
+     cs.released = .Some(rel)
+ }
+diff -ruN a/compiler/query/session/close.blood b/compiler/query/session/close.blood
+--- a/compiler/query/session/close.blood
++++ b/compiler/query/session/close.blood
+@@ -2,16 +2,16 @@
+ 
+ /// Close a validated `LinkInputs` value using the pinned reader's wave without starting producers.
+ priv fn close_link_inputs(mut r: PinnedQuery, link: blood_core.Product, inputs: LinkInputs) -> ClosedBundle needs { std.sys.Fs } fails { QueryFault } {
+-    let (program, _) = close_link_inputs_cached(mut r, link, inputs, "", false, .BranchGreen, .None)?
++    let (program, _) = close_link_inputs_cached(mut r, link, inputs, "", false, .BranchGreen, .None, .None)?
+     program
+ }
+ 
+-priv fn close_link_inputs_cached(mut r: PinnedQuery, link: blood_core.Product, inputs: LinkInputs, disk_dir: str, writable: bool, index_kind: IndexKind, replayed_from: Option<CacheStamp>) -> (ClosedBundle, Option<PendingCloseWrite>) needs { std.sys.Fs } fails { QueryFault } {
++priv fn close_link_inputs_cached(mut r: PinnedQuery, link: blood_core.Product, inputs: LinkInputs, disk_dir: str, writable: bool, index_kind: IndexKind, replayed_from: Option<CacheStamp>, move prior_hold: Option<ClosedBundle>) -> (ClosedBundle, Option<PendingCloseWrite>) needs { std.sys.Fs } fails { QueryFault } {
+     let pin = r.cache.pin.fence
+     // The wave travels as its own value for this pass, so an admission can extend the input memo it
+     // carries without borrowing the pinned reader twice; every exit puts it back.
+     let wave = r.wave
+-    let closed = try close_link_cached(mut r.owner, mut r.cache, pin, mut wave, link, inputs, disk_dir, writable, index_kind, replayed_from)
++    let closed = try close_link_cached(mut r.owner, mut r.cache, pin, mut wave, link, inputs, disk_dir, writable, index_kind, replayed_from, move prior_hold)
+     r.wave = wave
+     match closed {
+         .Ok(value) => value
+@@ -19,13 +19,13 @@
+     }
+ }
+ 
+-priv fn closed_at_cached(mut r: PinnedQuery, link: blood_core.Product, disk_dir: str, writable: bool, index_kind: IndexKind, replayed_from: Option<CacheStamp>) -> (ClosedBundle, Option<PendingCloseWrite>) needs { std.sys.Fs } fails { QueryFault } {
++priv fn closed_at_cached(mut r: PinnedQuery, link: blood_core.Product, disk_dir: str, writable: bool, index_kind: IndexKind, replayed_from: Option<CacheStamp>, move prior_hold: Option<ClosedBundle>) -> (ClosedBundle, Option<PendingCloseWrite>) needs { std.sys.Fs } fails { QueryFault } {
+     ensure_dev_link(mut r, link)?
+     // Lend the cached directory instead of copying all of it: the bundle copies only the graph and
+     // test tables it keeps. Every exit puts it back.
+     let links = move r.links
+     r.links = Map.new()
+-    let closed = try close_cached_link(mut r, link, links, disk_dir, writable, index_kind, replayed_from)
++    let closed = try close_cached_link(mut r, link, links, disk_dir, writable, index_kind, replayed_from, move prior_hold)
+     r.links = move links
+     match closed {
+         .Ok(value) => value
+@@ -33,9 +33,9 @@
+     }
+ }
+ 
+-priv fn close_cached_link(mut r: PinnedQuery, link: blood_core.Product, links: Map<blood_core.Product, LinkInputs>, disk_dir: str, writable: bool, index_kind: IndexKind, replayed_from: Option<CacheStamp>) -> (ClosedBundle, Option<PendingCloseWrite>) needs { std.sys.Fs } fails { QueryFault } {
++priv fn close_cached_link(mut r: PinnedQuery, link: blood_core.Product, links: Map<blood_core.Product, LinkInputs>, disk_dir: str, writable: bool, index_kind: IndexKind, replayed_from: Option<CacheStamp>, move prior_hold: Option<ClosedBundle>) -> (ClosedBundle, Option<PendingCloseWrite>) needs { std.sys.Fs } fails { QueryFault } {
+     let .Some(inputs) = links.get_view(link) else { fail QueryFault.MissingFacet }
+-    close_link_inputs_cached(mut r, link, inputs, disk_dir, writable, index_kind, replayed_from)?
++    close_link_inputs_cached(mut r, link, inputs, disk_dir, writable, index_kind, replayed_from, move prior_hold)?
+ }
+ 
+ /// A full close can open a verified facet on this pin. It cannot start a producer.
+@@ -610,12 +610,12 @@
+     known
+ }
+ 
+-priv fn close_link_cached(mut owner: blood.store_v2.Session, mut cache: Cache, pin: blood_core.PublishFence, mut wave: Wave, link: blood_core.Product, inputs: LinkInputs, disk_dir: str, writable: bool, index_kind: IndexKind, replayed_from: Option<CacheStamp>) -> (ClosedBundle, Option<PendingCloseWrite>) needs { std.sys.Fs } fails { QueryFault } {
++priv fn close_link_cached(mut owner: blood.store_v2.Session, mut cache: Cache, pin: blood_core.PublishFence, mut wave: Wave, link: blood_core.Product, inputs: LinkInputs, disk_dir: str, writable: bool, index_kind: IndexKind, replayed_from: Option<CacheStamp>, move prior_hold: Option<ClosedBundle>) -> (ClosedBundle, Option<PendingCloseWrite>) needs { std.sys.Fs } fails { QueryFault } {
+     wave_sync_admitted_fence(mut wave, pin)
+     let saw_corrupt = false
+     let prior_units: Vec<CloseUnitMeta> = []
+     if disk_dir != "" {
+-        if close_try_delta_snapshot_with_prior(mut owner, mut cache, mut wave, inputs, DeltaSnapshotEnv { pin, link, disk_dir, writable, index_kind, replayed_from }, mut saw_corrupt, mut prior_units) is .Some(reused) {
++        if close_try_delta_snapshot_with_prior(mut owner, mut cache, mut wave, inputs, DeltaSnapshotEnv { pin, link, disk_dir, writable, index_kind, replayed_from }, mut saw_corrupt, mut prior_units, move prior_hold) is .Some(reused) {
+             return reused
+         }
+         if saw_corrupt { prior_units = [] }
+@@ -755,6 +755,10 @@
+     }
+ }
+ 
++priv fn close_link_inputs_digest(inputs: LinkInputs) -> blood.Hash {
++    blood.digest("k2.query.close-hold.v1", blood_core.packed(inputs).view_of())
++}
++
+ pub fn QuerySession.closed(mut cs: QuerySession, root: blood_core.Product) -> ClosedBundle needs { std.sys.Fs } fails { QueryFault } {
+     let link = selected_root(cs, root)?
+     let bypass = close_cache_env_bypass() || cs.reader.cache.mode is .Cold
+@@ -763,17 +767,35 @@
+             live_fence(cs)?
+             return cached
+         }
++        ensure_dev_link(mut cs.reader, link)?
++        if cs.close_hold_link is .Some(held_link) && held_link == link && cs.close_hold_bundle is .Some(_) {
++            if cs.reader.links.get_view(link) is .Some(inputs) {
++                let digest = close_link_inputs_digest(inputs)
++                if digest.eq(cs.close_hold_digest) {
++                    live_fence(cs)?
++                    let .Some(cached) = cs.close_hold_bundle.clone() else { fail QueryFault.MissingFacet }
++                    return cached
++                }
++            }
++        }
+     }
+     let disk_dir = if !bypass { cs.cache_dir.clone() } else { "" }
+     let writable = !bypass && cs.close_cache_writable
+-    let (program, pending) = closed_at_cached(mut cs.reader, link, disk_dir, writable, cs.index_kind, cs.result.replayed_from)?
++    let prior_hold = std.mem.replace<Option<ClosedBundle>>(mut cs.close_hold_bundle, .None)
++    let (program, pending) = closed_at_cached(mut cs.reader, link, disk_dir, writable, cs.index_kind, cs.result.replayed_from, move prior_hold)?
+     live_fence(cs)?
+     if move pending is .Some(write) {
+         let guard = CloseLiveGuard { expected_owner: cs.result.owner, pin: cs.result.evaluated }
+         close_commit_pending_write(move write, cs.reader.owner, cs.reader.cache.pin, guard)
+     }
+-    if !bypass && program.units.len() <= CLOSE_MEMO_MAX_UNITS && cs.closed_full.len() < CLOSE_MEMO_MAX_ENTRIES {
+-        cs.closed_full.insert(link, program.clone())
++    if !bypass {
++        if cs.reader.links.get_view(link) is .Some(inputs) {
++            cs.close_hold_link = .Some(link)
++            cs.close_hold_digest = close_link_inputs_digest(inputs)
++            cs.close_hold_bundle = .Some(program.clone())
++        } else if program.units.len() <= CLOSE_MEMO_MAX_UNITS && cs.closed_full.len() < CLOSE_MEMO_MAX_ENTRIES {
++            cs.closed_full.insert(link, program.clone())
++        }
+     }
+     program
+ }
+diff -ruN a/compiler/query/session/delta.blood b/compiler/query/session/delta.blood
+--- a/compiler/query/session/delta.blood
++++ b/compiler/query/session/delta.blood
+@@ -12,7 +12,57 @@
+     .None
+ }
+ 
+-priv fn close_try_delta_snapshot_body(mut owner: blood.store_v2.Session, mut cache: Cache, mut wave: Wave, inputs: LinkInputs, env: DeltaSnapshotEnv, move header: DeltaSnapshotHeader, mut manifest: CloseManifest, mut saw_corrupt: bool) -> Option<(ClosedBundle, Option<PendingCloseWrite>)> needs { std.sys.Fs } {
++priv fn close_hold_unit_ok(fu: FinalUnit, id: blood.link.UnitId, content: blood.Hash, content_digest: blood.Hash) -> bool {
++    fu.id == id && fu.content.eq(content) && fu.content_digest.eq(content_digest) && fu.content_digest.eq(raw_unit_content_digest(fu.unit.unit)) && fu.id == blood.link.unit_id_of(fu.unit)
++}
++
++priv fn close_hold_can_fill_clean(prior: ClosedBundle, manifest: CloseManifest, dirty_final: Map<u64, FinalUnit>, dispatch_unit_opt: Option<u64>, slots: Vec<Option<FinalUnit>>) -> bool {
++    for mi in 0..manifest.units.len() {
++        let uidx = manifest.units[mi].unit_index
++        if dirty_final.contains(uidx) || slots[uidx] is .Some(_) { continue }
++        let .Some(pi) = prior.unit_by_hash.get_cloned(manifest.units[mi].content) else { return false }
++        if pi >= prior.units.len() { return false }
++        if prior.units[pi].id != manifest.units[mi].id || !prior.units[pi].content.eq(manifest.units[mi].content) || !prior.units[pi].content_digest.eq(manifest.units[mi].content_digest) { return false }
++    }
++    if dispatch_unit_opt is .Some(di) && slots[di] is .None {
++        let .Some(want_dh) = manifest.dispatch_hash else { return false }
++        let .Some(pi) = prior.unit_by_hash.get_cloned(want_dh) else { return false }
++        if pi >= prior.units.len() { return false }
++        if !prior.units[pi].content.eq(want_dh) { return false }
++    }
++    true
++}
++
++priv fn close_hold_take_unit(mut held: Vec<Option<FinalUnit>>, pi: u64) -> Option<FinalUnit> {
++    if pi >= held.len() { return .None }
++    std.mem.take<Option<FinalUnit>>(mut held[pi])
++}
++
++priv fn close_try_fill_clean_from_hold(move prior: ClosedBundle, manifest: CloseManifest, dirty_final: Map<u64, FinalUnit>, dispatch_unit_opt: Option<u64>, mut slots: Vec<Option<FinalUnit>>, mut filled: u64) -> bool {
++    if !close_hold_can_fill_clean(prior, manifest, dirty_final, dispatch_unit_opt, slots) { return false }
++    let held: Vec<Option<FinalUnit>> = Vec.with_capacity(prior.units.len())
++    for u in move prior.units {
++        held.push(.Some(move u))
++    }
++    for mi in 0..manifest.units.len() {
++        let uidx = manifest.units[mi].unit_index
++        if dirty_final.contains(uidx) || slots[uidx] is .Some(_) { continue }
++        let .Some(pi) = prior.unit_by_hash.get_cloned(manifest.units[mi].content) else { return false }
++        let .Some(fu) = close_hold_take_unit(mut held, pi) else { return false }
++        slots[uidx] = .Some(move fu)
++        filled += 1
++    }
++    if dispatch_unit_opt is .Some(di) && slots[di] is .None {
++        let .Some(want_dh) = manifest.dispatch_hash else { return false }
++        let .Some(pi) = prior.unit_by_hash.get_cloned(want_dh) else { return false }
++        let .Some(fu) = close_hold_take_unit(mut held, pi) else { return false }
++        slots[di] = .Some(move fu)
++        filled += 1
++    }
++    true
++}
++
++priv fn close_try_delta_snapshot_body(mut owner: blood.store_v2.Session, mut cache: Cache, mut wave: Wave, inputs: LinkInputs, env: DeltaSnapshotEnv, move header: DeltaSnapshotHeader, mut manifest: CloseManifest, mut saw_corrupt: bool, move prior_hold: Option<ClosedBundle>) -> Option<(ClosedBundle, Option<PendingCloseWrite>)> needs { std.sys.Fs } {
+     let cur_seal = header.seal
+     let dispatch_unit_opt = header.dispatch_unit
+     if inputs.units.len() != manifest.units.len() { return .None }
+@@ -179,27 +229,6 @@
+         saw_corrupt = true
+         return .None
+     }
+-    let decode_jobs: Vec<CloseBucketDecodeJob> = []
+-    for b in 0..CLOSE_BUCKETS {
+-        if clean_in_bucket[b] == 0 { continue }
+-        let bref = manifest.buckets[b]
+-        if bref.count == 0u32 { saw_corrupt = true; return .None }
+-        let .Some(raw) = close_read_file(close_bucket_path(env.disk_dir, header.key, b, bref.digest)) else {
+-            saw_corrupt = true
+-            return .None
+-        }
+-        decode_jobs.push(CloseBucketDecodeJob { bucket: b, expected: bref.digest, raw: move raw })
+-    }
+-    let decoded_buckets: Vec<Option<(u64, Vec<CloseBucketItem>)>> = if decode_jobs.len() >= CLOSE_PAR_BUCKETS_MIN && manifest.total_units >= CLOSE_PAR_UNITS_MIN {
+-        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+-            std.tasks.par_map_dynamic(decode_jobs.view_of(), 1u64, close_decode_bucket_job)
+-        }
+-    } else {
+-        let out: Vec<Option<(u64, Vec<CloseBucketItem>)>> = Vec.with_capacity(decode_jobs.len())
+-        for job in decode_jobs { out.push(close_decode_bucket_job(job)) }
+-        out
+-    }
+-    decode_jobs = []
+     let slots: Vec<Option<FinalUnit>> = [Option<FinalUnit>.None for _ in 0..manifest.total_units]
+     let filled = 0u64
+     match (dispatch_unit_opt, manifest.dispatch_hash, move tail.dispatch_unit) {
+@@ -226,35 +255,62 @@
+             return .None
+         }
+     }
+-    let seen_bucket_item = Vec.filled<bool>(manifest.total_units, false)
+-    for maybe_bucket in move decoded_buckets {
+-        let .Some((want_bucket, items)) = move maybe_bucket else { saw_corrupt = true; return .None }
+-        if want_bucket >= CLOSE_BUCKETS || items.len().to_u32() != manifest.buckets[want_bucket].count {
+-            saw_corrupt = true
+-            return .None
+-        }
+-        for item in move items {
+-            let CloseBucketItem { unit_index, unit } = move item
+-            if unit_index >= manifest.total_units || seen_bucket_item[unit_index] {
++    let held_clean = match move prior_hold {
++        .Some(prior) => close_try_fill_clean_from_hold(move prior, manifest, dirty_final, dispatch_unit_opt, mut slots, mut filled)
++        .None => false
++    }
++    if !held_clean {
++        let decode_jobs: Vec<CloseBucketDecodeJob> = []
++        for b in 0..CLOSE_BUCKETS {
++            if clean_in_bucket[b] == 0 { continue }
++            let bref = manifest.buckets[b]
++            if bref.count == 0u32 { saw_corrupt = true; return .None }
++            let .Some(raw) = close_read_file(close_bucket_path(env.disk_dir, header.key, b, bref.digest)) else {
+                 saw_corrupt = true
+                 return .None
+             }
+-            let mi = uidx_to_meta[unit_index]
+-            if mi == std.u64.MAX || manifest.units[mi].bucket.to_u64() != want_bucket {
+-                saw_corrupt = true
+-                return .None
++            decode_jobs.push(CloseBucketDecodeJob { bucket: b, expected: bref.digest, raw: move raw })
++        }
++        let decoded_buckets: Vec<Option<(u64, Vec<CloseBucketItem>)>> = if decode_jobs.len() >= CLOSE_PAR_BUCKETS_MIN && manifest.total_units >= CLOSE_PAR_UNITS_MIN {
++            provide { std.tasks.Tasks = std.tasks.PoolTasks } {
++                std.tasks.par_map_dynamic(decode_jobs.view_of(), 1u64, close_decode_bucket_job)
+             }
+-            seen_bucket_item[unit_index] = true
+-            if dirty_final.contains(unit_index) { continue }
+-            if unit.id != manifest.units[mi].id ||
+-                !unit.content.eq(manifest.units[mi].content) ||
+-                !unit.content_digest.eq(manifest.units[mi].content_digest) {
++        } else {
++            let out: Vec<Option<(u64, Vec<CloseBucketItem>)>> = Vec.with_capacity(decode_jobs.len())
++            for job in decode_jobs { out.push(close_decode_bucket_job(job)) }
++            out
++        }
++        decode_jobs = []
++        let seen_bucket_item = Vec.filled<bool>(manifest.total_units, false)
++        for maybe_bucket in move decoded_buckets {
++            let .Some((want_bucket, items)) = move maybe_bucket else { saw_corrupt = true; return .None }
++            if want_bucket >= CLOSE_BUCKETS || items.len().to_u32() != manifest.buckets[want_bucket].count {
+                 saw_corrupt = true
+                 return .None
+             }
+-            if slots[unit_index] is .Some(_) { saw_corrupt = true; return .None }
+-            slots[unit_index] = .Some(close_unit_from_wire(move unit))
+-            filled += 1
++            for item in move items {
++                let CloseBucketItem { unit_index, unit } = move item
++                if unit_index >= manifest.total_units || seen_bucket_item[unit_index] {
++                    saw_corrupt = true
++                    return .None
++                }
++                let mi = uidx_to_meta[unit_index]
++                if mi == std.u64.MAX || manifest.units[mi].bucket.to_u64() != want_bucket {
++                    saw_corrupt = true
++                    return .None
++                }
++                seen_bucket_item[unit_index] = true
++                if dirty_final.contains(unit_index) { continue }
++                if unit.id != manifest.units[mi].id ||
++                    !unit.content.eq(manifest.units[mi].content) ||
++                    !unit.content_digest.eq(manifest.units[mi].content_digest) {
++                    saw_corrupt = true
++                    return .None
++                }
++                if slots[unit_index] is .Some(_) { continue }
++                slots[unit_index] = .Some(close_unit_from_wire(move unit))
++                filled += 1
++            }
+         }
+     }
+     for entry in move dirty_final.into_entries() {
+diff -ruN a/compiler/query/session/release_tests.blood b/compiler/query/session/release_tests.blood
+--- a/compiler/query/session/release_tests.blood
++++ b/compiler/query/session/release_tests.blood
+@@ -704,7 +704,7 @@
+             let saw = false
+             let prior: Vec<CloseUnitMeta> = []
+             let w1 = cs1.reader.wave
+-            let hit = close_try_delta_snapshot_with_prior(mut cs1.reader.owner, mut cs1.reader.cache, mut w1, link1, DeltaSnapshotEnv { pin: cs1.reader.cache.pin.fence, link: root, disk_dir: cs1.cache_dir, writable: false, index_kind: cs1.index_kind, replayed_from: cs1.result.replayed_from }, mut saw, mut prior)
++            let hit = close_try_delta_snapshot_with_prior(mut cs1.reader.owner, mut cs1.reader.cache, mut w1, link1, DeltaSnapshotEnv { pin: cs1.reader.cache.pin.fence, link: root, disk_dir: cs1.cache_dir, writable: false, index_kind: cs1.index_kind, replayed_from: cs1.result.replayed_from }, mut saw, mut prior, .None)
+             assert hit is .None && !saw && prior.len() == 4u64
+             let seeds1: Vec<blood_core.DefId> = []
+             let (pre1, reads1) = prepare_close_predecoded(mut cs1.reader.cache, mut w1, link1.units.view_of(), mut seeds1, true)?
+diff -ruN a/compiler/query/session/snapshot_io.blood b/compiler/query/session/snapshot_io.blood
+--- a/compiler/query/session/snapshot_io.blood
++++ b/compiler/query/session/snapshot_io.blood
+@@ -168,7 +168,7 @@
+ /// Try to reuse a persisted delta close snapshot for `link`, exporting the validated manifest's
+ /// unit metadata in `prior_units` on a non-corrupt miss so a fallback full close can carry forward
+ /// verified `content_digest` values for units whose `.CheckedUnit` digest is unchanged.
+-priv fn close_try_delta_snapshot_with_prior(mut owner: blood.store_v2.Session, mut cache: Cache, mut wave: Wave, inputs: LinkInputs, env: DeltaSnapshotEnv, mut saw_corrupt: bool, mut prior_units: Vec<CloseUnitMeta>) -> Option<(ClosedBundle, Option<PendingCloseWrite>)> needs { std.sys.Fs } {
++priv fn close_try_delta_snapshot_with_prior(mut owner: blood.store_v2.Session, mut cache: Cache, mut wave: Wave, inputs: LinkInputs, env: DeltaSnapshotEnv, mut saw_corrupt: bool, mut prior_units: Vec<CloseUnitMeta>, move prior_hold: Option<ClosedBundle>) -> Option<(ClosedBundle, Option<PendingCloseWrite>)> needs { std.sys.Fs } {
+     if env.disk_dir == "" || env.link.subject is .Group(_) || cache.seed is .Some(_) { return .None }
+     let .Some(cur_seal) = cache.parent else { return .None }
+     if cur_seal.domains != wave.domains || !(cur_seal.opened.state is .Clean) { return .None }
+@@ -233,7 +233,7 @@
+         return .None
+     }
+     let header = DeltaSnapshotHeader { seal: cur_seal, std_trusted, key: move key, dispatch_unit: dispatch_unit_opt }
+-    let res = close_try_delta_snapshot_body(mut owner, mut cache, mut wave, inputs, env, move header, mut manifest, mut saw_corrupt)
++    let res = close_try_delta_snapshot_body(mut owner, mut cache, mut wave, inputs, env, move header, mut manifest, mut saw_corrupt, move prior_hold)
+     if res is .None && !saw_corrupt {
+         prior_units = std.mem.take(mut manifest.units)
+     }
+diff -ruN a/compiler/query/session/snapshot_wire.blood b/compiler/query/session/snapshot_wire.blood
+--- a/compiler/query/session/snapshot_wire.blood
++++ b/compiler/query/session/snapshot_wire.blood
+@@ -10,7 +10,7 @@
+ /// buckets into runs of two or three while keeping transient scratch modest.
+ priv const CLOSE_ENCODE_WORKERS_MAX: u64 = 24u64
+ priv const CLOSE_DECODE_BATCH: u64 = 512u64
+-priv const CLOSE_MEMO_MAX_UNITS: u64 = 4096u64
++priv const CLOSE_MEMO_MAX_UNITS: u64 = 16384u64
+ priv const CLOSE_MEMO_MAX_ENTRIES: u64 = 8u64
+ priv const CLOSE_FRAME_HEADER: u64 = 9u64
+ priv const CLOSE_FRAME_TRAILER: u64 = 32u64
+diff -ruN a/compiler/query/wave.blood b/compiler/query/wave.blood
+--- a/compiler/query/wave.blood
++++ b/compiler/query/wave.blood
+@@ -1131,7 +1131,7 @@
+             facets.push(staged)
+         }
+         let (memo, sorted) = compact_memo(mut cache, mut wave.obs, entry, move facets, move pre)?
+-        if wave.selection && may_retain_operands(memo.probe.product) { retain_operands(mut cache, wave, prior, mut memo, entry.key.reads)? }
++        if (wave.selection || wave.ranked) && may_retain_operands(memo.probe.product) { retain_operands(mut cache, wave, prior, mut memo, entry.key.reads)? }
+         let t1 = cache.stats.prof.now()
+         if memo.operands.len() == 0 && !sorted { sort_u32_vec(mut memo.reads) }
+         cache.stats.prof.lap(PROF_SORT, t1)
+@@ -4110,6 +4110,121 @@
+     f.todo[n].readers.push(i)
+ }
+ 
++priv fn preload_one_signature(mut f: ReadyFrontier, mut cache: Cache, mut wave: Wave, id: blood_core.DefId) -> bool needs { std.sys.Fs } fails { QueryFault } {
++    if wave.removed.contains(id) { return false }
++    let contract = member_product(id, .Contract)
++    if wave.invalidated.contains(contract) || wave.computed.contains(contract) { return false }
++    frontier_facet(mut f, mut cache, mut wave, output_key(contract, .Signature))?
++}
++
++/// Serve clean `Contract.Signature` facets and admit owner bindings for every unit in the prior
++/// link plan. A frontier worker cannot serve those facets mid-walk, and a miss restarts `stage_link`.
++/// Serving them into `f.saved` before the first pass keeps the same reads and the same link bytes.
++priv fn preload_link_signatures(mut f: ReadyFrontier, mut cache: Cache, mut owner: blood.store_v2.Session, mut wave: Wave, p: blood_core.Product, row: u64, slot: u64) needs { std.sys.Fs } fails { QueryFault } {
++    if !wave.facets_only || cache.parent is .None { return }
++    let blob: Option<blood_core.Output> = .None
++    for out in cache.rows[row].memos[slot].outputs {
++        if out.facet is .LinkInputs {
++            blob = try { .Some(read_blob(mut cache, output_key(p, .LinkInputs), out.blob)?) } catch { fault => fail QueryFault.Cache(fault) }
++            break
++        }
++    }
++    let .Some(answer) = blob else { return }
++    let .Ready(bytes) = answer.answer else { return }
++    let .Ok(inputs) = (try unpack_link_inputs_within(bytes.view_of(), QUERY_UNPACK_LIMIT)) else { return }
++    let seen = Set.new<blood_core.DefId>()
++    let binds: Vec<blood_core.InputKey> = []
++    for unit in inputs.units {
++        let id = unit.key.id
++        if !seen.insert(id) { continue }
++        if preload_one_signature(mut f, mut cache, mut wave, id)? { binds.push(blood.store_v2.member(id, .Binding)) }
++    }
++    for j in 0..cache.rows[row].memos[slot].reads.len() {
++        let node = try { cache.ordinals.observation(cache.rows[row].memos[slot].reads[j])? } catch { fault => fail QueryFault.Cache(fault) }
++        match node {
++            .Library(_) => ()
++            .Input(k) => {
++                if k.kind is .Binding && k.subject is .Member(id) {
++                    if seen.insert(id) && preload_one_signature(mut f, mut cache, mut wave, id)? {
++                        binds.push(blood.store_v2.member(id, .Binding))
++                    }
++                }
++            }
++            .Output { task, facet, seen: _ } => {
++                if facet is .Signature {
++                    let dep = try { task_product(mut cache, task.to_u64())? } catch { fault => fail QueryFault.Cache(fault) }
++                    if dep.subject is .Member(id) && seen.insert(id) {
++                        let _ = preload_one_signature(mut f, mut cache, mut wave, id)?
++                    }
++                }
++            }
++        }
++    }
++    let cand_keys: Vec<blood_core.InputKey> = []
++    for j in 0..cache.rows[row].memos[slot].reads.len() {
++        let node = try { cache.ordinals.observation(cache.rows[row].memos[slot].reads[j])? } catch { fault => fail QueryFault.Cache(fault) }
++        if node is .Input(k) && k.kind is .Candidates { cand_keys.push(k) }
++    }
++    pre_admit_link_inputs(mut owner, mut wave, cand_keys.view_of())
++    for key in wave.admitted.keys_view() {
++        if !(key.kind is .Candidates) { continue }
++        let .Some(held) = wave.admitted.get_view(key) else { continue }
++        let .Some(raw) = held.value.bytes else { continue }
++        let .Ok(ids) = (try decode_answer<Vec<blood_core.DefId>>(raw.view_of())) else { continue }
++        for id in ids {
++            if !seen.insert(id) { continue }
++            if preload_one_signature(mut f, mut cache, mut wave, id)? {
++                binds.push(blood.store_v2.member(id, .Binding))
++            }
++        }
++    }
++    let grew = true
++    let rounds: u64 = 0
++    while grew && rounds < 8 {
++        grew = false
++        rounds += 1
++        let frontier: Vec<blood_core.DefId> = [id for id in seen.items_view()]
++        for id in frontier {
++            let key = output_key(member_product(id, .Contract), .Signature)
++            let .Some(held) = f.saved.get_view(key) else { continue }
++            let .Some(answer) = held else { continue }
++            let .Ready(bytes) = answer else { continue }
++            let .Ok(shell) = (try decode_answer<SigShellRow>(bytes.view_of())) else { continue }
++            let refs: Vec<blood_core.DefId> = []
++            for edge in shell.row.edges {
++                if edge is .Some(lin) { refs.push(as_id(lin)) }
++            }
++            if shell.derived_primary is .Some(pid) { refs.push(pid) }
++            let fields_key = output_key(member_product(id, .Contract), .Fields)
++            if f.saved.get_view(fields_key) is .Some(.Some(.Ready(field_bytes))) {
++                if (try decode_answer<FrontSigRow>(field_bytes.view_of())) is .Ok(field_row) {
++                    for edge in field_row.edges {
++                        if edge is .Some(lin) { refs.push(as_id(lin)) }
++                    }
++                }
++            }
++            for rid in refs {
++                if !seen.insert(rid) { continue }
++                if preload_one_signature(mut f, mut cache, mut wave, rid)? {
++                    binds.push(blood.store_v2.member(rid, .Binding))
++                    grew = true
++                }
++            }
++        }
++    }
++    for key in wave.admitted.keys_view() {
++        if !(key.kind is .Binding) { continue }
++        match key.subject {
++            .Member(id) => {
++                if !seen.insert(id) { continue }
++                if preload_one_signature(mut f, mut cache, mut wave, id)? { binds.push(key) }
++            }
++            .Bucket(_) | .Group(_) | .Root(_) | .Asset(_) => ()
++        }
++    }
++    pre_admit_link_inputs(mut owner, mut wave, binds.view_of())
++}
++
+ /// Restore unaffected retained operands (when `restore` is set) and pre-admit missing prior
+ /// `.Link` dependencies as speculative hints once before `stage_link`'s first attempt.
+ priv fn ReadyFrontier.pre_admit_link<S: blood_core.Stage<WaveRecorder>>(
+@@ -4134,7 +4249,10 @@
+     try { scan_link_prior(mut cache, mut wave, mut f.saved, row, slot, restore, mut missed_in, mut missed_out)? }
+         catch { fault => fail QueryFault.Cache(fault) }
+     pre_admit_link_inputs(mut owner, mut wave, missed_in.view_of())
+-    f.pre_admit_link_outputs(mut cache, owner, mut wave, stage, i, p, missed_out.view_of())?
++    preload_link_signatures(mut f, mut cache, mut owner, mut wave, p, row, slot)?
++    let waited = f.pre_admit_link_outputs(mut cache, owner, mut wave, stage, i, p, missed_out.view_of())?
++    if waited { f.todo[i].ahead = .Waiting }
++    waited
+ }
+ 
+ /// A recorded peer component is a unit of replay or a unit of solving.
+@@ -4248,11 +4366,11 @@
+                 }
+             }
+             if p.phase is .Link && f.todo[i].kind is .Demanded && f.todo[i].ahead is .Open | .Waiting && can_pre_admit_link(cache, wave) {
+-                if f.pre_admit_link(mut cache, mut owner, mut wave, stage, i, p, wave.selection)? {
++                if f.pre_admit_link(mut cache, mut owner, mut wave, stage, i, p, wave.selection || wave.ranked)? {
+                     f.at[band] += 1
+                     continue
+                 }
+-            } else if wave.selection && p.phase is .Instance | .Link && f.todo[i].ahead is .Open {
++            } else if (wave.selection || wave.ranked) && p.phase is .Instance | .Link && f.todo[i].ahead is .Open {
+                 try { f.restore(mut cache, mut wave, p)? } catch { fault => fail QueryFault.Cache(fault) }
+             }
+         }
+diff -ruN a/compiler/query/wave/engine.blood b/compiler/query/wave/engine.blood
+--- a/compiler/query/wave/engine.blood
++++ b/compiler/query/wave/engine.blood
 @@ -449,6 +449,7 @@
          }
          cache.opened = opened
@@ -2014,3 +3246,24 @@ diff -ruN compiler/query/wave/engine.blood compiler/query/wave/engine.blood
                  let repair = (cache.parent is .Some(_) || cache.seed is .Some(_)) && publication is .WhenClean
                  let lib_changed = cache.stats.library_changed
                  cache.close()
+diff -ruN a/compiler/query/wave/sig_decode_cache_tests.blood b/compiler/query/wave/sig_decode_cache_tests.blood
+--- a/compiler/query/wave/sig_decode_cache_tests.blood
++++ b/compiler/query/wave/sig_decode_cache_tests.blood
+@@ -1698,7 +1698,7 @@
+             let passes_before = cs.reader.cache.stats.work.close_passes
+             let reads_before = cs.reader.cache.stats.work.close_reads
+             let retries_before = cs.reader.cache.stats.work.close_retries
+-            let (bundle, pending) = close_link_cached(mut cs.reader.owner, mut cs.reader.cache, f3, mut cs.reader.wave, root, link.clone(), "/cache", true, cs.index_kind, .None)?
++            let (bundle, pending) = close_link_cached(mut cs.reader.owner, mut cs.reader.cache, f3, mut cs.reader.wave, root, link.clone(), "/cache", true, cs.index_kind, .None, .None)?
+             assert pending is .Some(write) && write.is_delta
+             assert cs.reader.cache.stats.work.close_passes == passes_before + 1
+             assert cs.reader.cache.stats.work.close_reads == reads_before
+@@ -1728,7 +1728,7 @@
+             cs.reader.wave.shared_front.buckets.insert(bucket.clone(), HotCandidates { read: stale_read, ids: [ghost_id] })
+             assert cs.reader.wave.admitted_fence == .Some(f3)
+             let full_passes_before = cs.reader.cache.stats.work.close_passes
+-            let (full_bundle, full_pending) = close_link_cached(mut cs.reader.owner, mut cs.reader.cache, f4, mut cs.reader.wave, root, link, "", false, cs.index_kind, .None)?
++            let (full_bundle, full_pending) = close_link_cached(mut cs.reader.owner, mut cs.reader.cache, f4, mut cs.reader.wave, root, link, "", false, cs.index_kind, .None, .None)?
+             assert full_pending is .None
+             assert cs.reader.cache.stats.work.close_passes == full_passes_before + 1
+             assert cs.reader.wave.admitted_fence == .Some(f4)
