@@ -2,7 +2,12 @@ Package {
     name: "vein_runtime"
     ffi: Ffi {}
     deps: [
+        Dep { name: "vein_core" }
+        Dep { name: "vein_sys", allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    test_deps: [
+        Dep { name: "vein_fixture" }
     ]
 }

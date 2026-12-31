@@ -16,7 +16,7 @@ priv fn check_exchange(method: http.Method, url: str, token: str, body: str) -> 
         _ => fail vein_runtime.RemoteError.BadToken,
     }
     let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    provide { http.DnsLookup, http.ClientFetch(config) } {
+    provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(config) } {
         try {
             http.Client.execute(request)?.status
         } catch {

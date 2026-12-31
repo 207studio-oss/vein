@@ -1,4 +1,7 @@
 Package {
     name: "vein_fixture"
     entry: "vein_fixture.main"
+    deps: [
+        Dep { name: "vein_sys", allow_ffi: true }
+    ]
 }

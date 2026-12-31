@@ -110,12 +110,18 @@ test "vein_runtime a toolchain pin is read however its field is laid out" {
 }
 
 test "vein_runtime every link field bypasses with space before its colon" {
-    for field in ["c_sources", "include_dirs", "lib_dirs", "ld_flags", "c_flags", "libs", "frameworks"] {
+    for field in ["c_sources", "include_dirs", "lib_dirs", "ld_flags", "c_flags", "libs", "frameworks", "archives"] {
         for gap in [" ", "\n    ", " // why\n    "] {
             let text = "Package { ffi: Ffi { common: Link { $field$gap: [\"x\"] } } }\n"
             assert objection_for(text, .Linux) == .Some("native link inputs are not traced ($field:)")
         }
     }
+    let archive_manifest = "Package {\n    ffi: Ffi { archives: [Archive { target: \"linux-x64\", url: \"https://example.invalid/a.tar.gz\", sha256: \"0\" }] }\n}\n"
+    assert objection_for(archive_manifest, .Linux) == .Some("native link inputs are not traced (archives:)")
+    let win_icon = "Package {\n    windows: Windows { icon: \"app.ico\", product: \"App\" }\n}\n"
+    assert objection_for(win_icon, .Linux) is .None
+    assert objection_for(win_icon, .MacOs) is .None
+    assert objection_for(win_icon, .Windows) == .Some("native link inputs are not traced (icon:)")
 }
 
 test "vein_runtime field names inside comments and strings are not fields" {

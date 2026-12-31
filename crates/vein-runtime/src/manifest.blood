@@ -1,6 +1,6 @@
 namespace vein_runtime
 
-priv const LINK_FIELDS: str = "c_sources include_dirs lib_dirs ld_flags c_flags libs frameworks"
+priv const LINK_FIELDS: str = "c_sources include_dirs lib_dirs ld_flags c_flags libs frameworks archives icon"
 
 pub struct Unmodelled {
     pub what: str
@@ -119,8 +119,11 @@ priv fn text_at(tokens: Vec<ManifestToken>, at: u64) -> Option<str> {
 }
 
 priv fn link_block_opened(tokens: Vec<ManifestToken>, brace: u64) -> Option<LinkOs> {
-    if brace < 3 || word_at(tokens, brace - 1) != .Some("Link") || !mark_at(tokens, brace - 2, ':') { return .None }
+    if brace < 3 || !mark_at(tokens, brace - 2, ':') { return .None }
+    let ty = word_at(tokens, brace - 1)
     let key = word_at(tokens, brace - 3)?
+    if ty == .Some("Windows") && key == "windows" { return .Some(.Windows) }
+    if ty != .Some("Link") { return .None }
     for os in [LinkOs.Linux, LinkOs.MacOs, LinkOs.Windows] {
         if key == os.key() { return .Some(os) }
     }

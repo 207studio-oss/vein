@@ -37,6 +37,7 @@ The store root is `$VEIN_HOME`, or `$HOME/.cache/vein` when it is unset (`%LOCAL
 | `lib/` | Sealed library bundles (mode 0700) |
 | `bin/` | On-demand Unix shim (`bin/vein-clang`) created when `VEIN_WORKERS` is active |
 | `shards/` | On-demand worker shard cache index mapping shard keys to compiled object blobs |
+| `worktrees/` | On-demand managed compiler DB directories (`worktrees/<hash>/store-main`) used via `BLOOD_DB` when `VEIN_FORK` is enabled |
 
 A file-identity record is written only once the file has been still for 100 ms. When both its modification and change times have no sub-second part, as on a file system with whole-second stamps, it must be at least 2 s old.
 
@@ -82,7 +83,7 @@ A bypass runs the compiler with the original arguments and environment, inheriti
 
 ### Native link inputs and target OSes
 
-Blood's `Ffi` manifest block has four `Link` blocks: `common`, `linux`, `macos` and `windows`. For a given target Blood merges `common` with the target OS's block and never reads the paths in the others; it only validates them as text. VEIN does not trace C sources, libraries or linker flags, so any of `c_sources`, `include_dirs`, `lib_dirs`, `ld_flags`, `c_flags`, `libs` or `frameworks` in a block the compile reads makes the run a bypass (`manifest.blood`).
+Blood's `Ffi` manifest block has four `Link` blocks: `common`, `linux`, `macos` and `windows`, plus `Ffi.archives`, and `Package` may declare `windows: Windows { icon: … }`. For a given target Blood merges `common` with the target OS's block and never reads the paths in the others; it only validates them as text. VEIN does not trace C sources, libraries, prebuilt archives, Windows icons or linker flags, so any of `c_sources`, `include_dirs`, `lib_dirs`, `ld_flags`, `c_flags`, `libs`, `frameworks`, `archives` or (on Windows) `icon` in a block the compile reads makes the run a bypass (`manifest.blood`).
 
 The target OS is the `--target` spelling's OS component when one is given (`linux`, `windows`, or a `darwin`/`macos` prefix, as in Blood's own target parser), otherwise the host OS. A run reaches the manifest checks only when that is the host's OS, so only `common` and the host's block count. The manifest's bytes are part of the snapshot, so editing an inactive block still changes the key.
 
@@ -152,7 +153,7 @@ Host memory comes from `/proc/meminfo` and `/proc/pressure/memory` (PSI) on Linu
 
 ## Sessions and forking
 
-The Blood compiler keeps incremental state in `.blood/store-main` inside each worktree. VEIN can snapshot that directory into `sessions/` and restore it into a worktree that has none, so a new worktree's first miss starts from another worktree's compiler state instead of from nothing (`session.blood`).
+When `VEIN_FORK` is enabled (`1` or `auto`), VEIN passes a per-worktree managed database directory outside the checkout (`$VEIN_HOME/worktrees/<hash>/store-main`) via `BLOOD_DB` (falling back to `.blood/store-main` for older compilers or in-checkout stores), snapshots it into `sessions/`, and restores it into a worktree that has none so a new worktree's first miss starts from another worktree's compiler state instead of from nothing (`session.blood`).
 
 - A session belongs to a session unit: the package names, the digests of all manifests and `package.lock`, and the compiler role. VEIN keeps the 3 newest per unit.
 - Restoring picks the kept session that shares the most source files with the worktree, and needs at least 2 (`select_fork_base` in `validate.blood`). It never touches a worktree that already has a live `.blood/store-main`.

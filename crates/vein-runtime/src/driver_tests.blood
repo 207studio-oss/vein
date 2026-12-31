@@ -262,10 +262,10 @@ test "vein_runtime driver replays the first run of a worktree hydrated with verd
         check_fixture(commented)?
         check_shared_sources(commented)?
         check_write(std.path.join(commented, "src/main.blood"), "${FIXTURE_MAIN}// note\n")?
-        check_that(!has_live_store(commented), "!has_live_store(commented)")?
+        check_that(!has_live_store_in(store, commented), "!has_live_store_in(store, commented)")?
         let reused = check_run_with_policy(store, commented, "test", "auto")?
         check_that(reused.forked && reused.disposition == .Miss && reused.note == "", "reused.forked && reused.disposition == .Miss && reused.note == ")?
-        check_that(has_live_store(commented), "has_live_store(commented)")?
+        check_that(has_live_store_in(store, commented), "has_live_store_in(store, commented)")?
         check_that(reused.timings.snapshot_ms == 0 && measured(store, .Sessions)?.count == 1, "a cheap forked run does not snapshot again")?
         check_that(check_text(reused.stdout.clone()).contains("cached=1"), "check_text(reused.stdout.clone()).contains(cached=1)")?
         check_that(check_run(store, commented, "test")?.disposition == .Hit, "check_run(store, commented, test)?.disposition == .Hit")?

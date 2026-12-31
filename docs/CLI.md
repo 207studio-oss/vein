@@ -211,7 +211,7 @@ The note on a `bypass` line is one of:
 | `environment entry <name> is not valid UTF-8` | VEIN cannot key it. The compiler still receives it byte for byte |
 | `not inside a Blood package`, `working directory is outside the workspace` | No `workspace.blood` or `package.blood` above the directory |
 | `operand is outside the workspace: <arg>`, `operand is another workspace: <arg>`, `output is outside the workspace: <path>` | Paths VEIN cannot trace or would write outside the checkout |
-| `native link inputs are not traced (<field>:)` | A manifest declares `c_sources`, `include_dirs`, `lib_dirs`, `ld_flags`, `c_flags`, `libs` or `frameworks` in `common` or in the target OS's `Link` block. Blocks for other OSes are ignored. On Windows, a `libs` list of standard OS/SDK import libraries such as `ntdll` is traced with the Windows SDK toolchain digest and does not bypass |
+| `native link inputs are not traced (<field>:)` | A manifest declares `c_sources`, `include_dirs`, `lib_dirs`, `ld_flags`, `c_flags`, `libs`, `frameworks`, `archives` or (on Windows) `windows: Windows { icon: … }` in `common` or in the target OS's block. Blocks for other OSes are ignored. On Windows, a `libs` list of standard OS/SDK import libraries such as `ntdll` is traced with the Windows SDK toolchain digest and does not bypass |
 | `manifest refers outside the workspace: <value>` | A manifest string with `..` or an absolute path that leaves the workspace |
 | `manifest pins another toolchain (<pin>, the compiler reports <version>)` | A `toolchain:` pin differs from the compiler's own `--version`; Blood would run a different compiler |
 | `BLOOD_TOOLCHAIN names another version` | `BLOOD_TOOLCHAIN=X.Y.Z` differs from the compiler's version |

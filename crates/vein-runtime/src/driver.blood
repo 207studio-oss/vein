@@ -861,9 +861,16 @@ priv fn push_remote(store: CasStore, prepared: Prepared, mut remote: Remote, dig
 priv fn hydrate_quietly(store: CasStore, prepared: Prepared, sources: Vec<vein_core.SourceFile>) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if prepared.invocation.kind == .Lint { return false }
     try {
-        store.hydrate_worktree(prepared.checkout.root, prepared.session_unit, sources.view_of())? == .Hydrated
+        store.hydrate_worktree_managed(prepared.checkout.root, prepared.session_unit, sources.view_of())? == .Hydrated
     } catch {
         StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => false,
+    }
+}
+
+priv fn apply_managed_db(mut cmd: vein_sys.CommandSpec, store: CasStore, ws: str, policy: ForkPolicy) {
+    if policy == .Never { return }
+    if managed_db_dir(store, ws) is .Some(dir) {
+        cmd.env("BLOOD_DB", dir)
     }
 }
 
@@ -978,7 +985,7 @@ priv fn planned_outputs(prepared: Prepared) -> Option<Vec<str>> {
 
 priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locked: bool, mut index: DigestIndex, mut remote: Remote, mut timings: Timings) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, Declined } {
     let store = job.store
-    let had_store = has_live_store(prepared.checkout.root)
+    let had_store = has_live_store_in(store, prepared.checkout.root)
     let held = hold_worktree(store, prepared.checkout.root, WORKTREE_LOCK_WAIT_MS)
     defer release_worktree(move held)
     let hydrating = std.sys.Clock.now()
@@ -1007,6 +1014,7 @@ priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locke
     let watch = start_compile_watch(prepared.checkout.root, stamp_rules(job, prepared))
     defer stop_compile_watch(move watch)
     let cmd = compiler_command(job.exec, staging.args.view_of(), job.cwd, blood_jobs, resolve_obj_cache(store))
+    apply_managed_db(mut cmd, store, prepared.checkout.root, policy)
     apply_shard_workers(mut cmd, store, blood_jobs)
     let running = start_compile(cmd, .Some(move guard))?
     let out = finish_compile(move running, mut timings, mut watch, output_names(staging))?
@@ -1266,7 +1274,9 @@ priv fn bootstrap(job: Job, invocation: Invocation, mut index: DigestIndex) -> B
     let watch = start_compile_watch(prepared.checkout.root, stamp_rules(job, prepared))
     defer stop_compile_watch(move watch)
     let blood_jobs = resolve_auto_jobs(host_cpu_slots(), 1)
-    let running = start_compile(compiler_command(job.exec, staging.args.view_of(), job.cwd, blood_jobs, resolve_obj_cache(job.store)), move lease)?
+    let cmd = compiler_command(job.exec, staging.args.view_of(), job.cwd, blood_jobs, resolve_obj_cache(job.store))
+    apply_managed_db(mut cmd, job.store, prepared.checkout.root, fork_policy())
+    let running = start_compile(cmd, move lease)?
     .Ran(overlap_miss(job, mut prepared, move cold, move running, mut staging, baseline, locks, locked, mut index, mut timings, mut watch)?)
 }
 

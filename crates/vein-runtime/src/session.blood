@@ -23,6 +23,17 @@ struct StoreFile {
 
 priv fn live_store_dir(ws: str) -> str { std.path.join(ws, ".blood/store-main") }
 
+pub fn managed_store_dir(store: CasStore, ws: str) -> str {
+    let key = digest_of_text(vein_sys.normalize_path(ws)).to_hex()
+    std.path.join(store.path("worktrees"), "$key/store-main")
+}
+
+pub fn managed_db_dir(store: CasStore, ws: str) -> Option<str> {
+    let managed = managed_store_dir(store, ws)
+    if below(vein_sys.normalize_path(ws), vein_sys.normalize_path(managed)).is_some() { return .None }
+    .Some(managed)
+}
+
 priv fn is_marker(name: str) -> bool { name == "owner" || name.ends_with(".lock") }
 
 priv fn is_transient(name: str) -> bool { name == "owner.info" || name.contains(".blood-tmp") || name == "test-runs" }
@@ -201,7 +212,9 @@ pub fn CasStore.snapshot_session(
     unit: vein_core.UnitId,
     sources: [vein_core.SourceFile],
 ) -> SnapshotOutcome needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
-    store.snapshot_captured(live_store_dir(ws), unit, sources)?
+    let managed = managed_store_dir(store, ws)
+    let dir: str = if path_exists(managed) { managed } else { live_store_dir(ws) }
+    store.snapshot_captured(dir, unit, sources)?
 }
 
 pub fn CasStore.snapshot_captured(
@@ -236,12 +249,13 @@ priv fn materialize_session(store: CasStore, session: vein_core.Session, staging
     true
 }
 
-priv fn install_session(store: CasStore, ws: str, session: vein_core.Session) -> HydrateOutcome needs { std.sys.Fs, std.sys.Clock } {
-    let blood = std.path.join(ws, ".blood")
-    let staging = vein_sys.unique_staging_path(blood, "vein-hydrate")
+priv fn install_session_at(store: CasStore, dest: str, session: vein_core.Session) -> HydrateOutcome needs { std.sys.Fs, std.sys.Clock } {
+    let parent: str = vein_sys.parent_dir(dest) ?? dest
+    let staging = vein_sys.unique_staging_path(parent, "vein-hydrate")
     let outcome = try {
+        std.sys.Fs.make_dir_all(parent)?
         if materialize_session(store, session, staging)? {
-            std.sys.Fs.rename(staging, live_store_dir(ws))?
+            std.sys.Fs.rename(staging, dest)?
             HydrateOutcome.Hydrated
         } else {
             HydrateOutcome.Failed
@@ -257,6 +271,10 @@ pub fn has_live_store(ws: str) -> bool needs { std.sys.Fs } {
     path_exists(live_store_dir(ws)) || path_exists(std.path.join(ws, ".blood/store"))
 }
 
+pub fn has_live_store_in(store: CasStore, ws: str) -> bool needs { std.sys.Fs } {
+    has_live_store(ws) || path_exists(managed_store_dir(store, ws))
+}
+
 pub fn CasStore.has_session(store: CasStore, unit: vein_core.UnitId) -> bool needs { std.sys.Fs } {
     try {
         !store.list_sessions(unit)?.is_empty()
@@ -265,18 +283,38 @@ pub fn CasStore.has_session(store: CasStore, unit: vein_core.UnitId) -> bool nee
     }
 }
 
+priv fn hydrate_into(
+    store: CasStore,
+    ws: str,
+    dest: str,
+    unit: vein_core.UnitId,
+    sources: [vein_core.SourceFile],
+) -> HydrateOutcome needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if has_live_store_in(store, ws) { return .ExistingStore }
+    let sessions = kept_sessions(store, unit)?
+    let candidates = [vein_core.SessionForkCandidate.from_session(s) for s in sessions]
+    let .Some(chosen) = vein_core.select_fork_base(unit, sources, candidates.view_of()) else { return .NoCandidate }
+    for session in sessions {
+        if session.id() == chosen { return install_session_at(store, dest, session) }
+    }
+    .NoCandidate
+}
+
 pub fn CasStore.hydrate_worktree(
     store: CasStore,
     ws: str,
     unit: vein_core.UnitId,
     sources: [vein_core.SourceFile],
 ) -> HydrateOutcome needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
-    if has_live_store(ws) { return .ExistingStore }
-    let sessions = kept_sessions(store, unit)?
-    let candidates = [vein_core.SessionForkCandidate.from_session(s) for s in sessions]
-    let .Some(chosen) = vein_core.select_fork_base(unit, sources, candidates.view_of()) else { return .NoCandidate }
-    for session in sessions {
-        if session.id() == chosen { return install_session(store, ws, session) }
-    }
-    .NoCandidate
+    hydrate_into(store, ws, live_store_dir(ws), unit, sources)?
+}
+
+pub fn CasStore.hydrate_worktree_managed(
+    store: CasStore,
+    ws: str,
+    unit: vein_core.UnitId,
+    sources: [vein_core.SourceFile],
+) -> HydrateOutcome needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let dest: str = managed_db_dir(store, ws) ?? live_store_dir(ws)
+    hydrate_into(store, ws, dest, unit, sources)?
 }

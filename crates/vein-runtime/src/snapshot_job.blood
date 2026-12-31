@@ -218,7 +218,8 @@ pub fn run_snapshot_ticket(path: str) -> u8 needs { std.sys.Fs, std.sys.Clock, s
         remove_quiet(path)
         return 0
     }
-    let live = std.path.join(ticket.ws, ".blood/store-main")
+    let managed = managed_store_dir(store, ticket.ws)
+    let live: str = if path_exists(managed) { managed } else { live_store_dir(ticket.ws) }
     if !path_exists(live) {
         release_worktree(move held)
         remove_quiet(path)
