@@ -156,16 +156,21 @@ jobs:
       - name: Type and ownership check
         run: blood check
 
-      - name: Tests
-        run: python3 .github/scripts/blood_test.py
-
-      - name: Release build & byte-identicality gate
+      - name: Release build
         shell: bash
         run: |
           set -euo pipefail
           blood build --release vein_cli.main -o vein
           ./vein --version
           ./vein --help > /dev/null
+
+      - name: Tests
+        run: python3 .github/scripts/blood_test.py
+
+      - name: Byte-identicality gate
+        shell: bash
+        run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/id-ws/src" "$RUNNER_TEMP/id-home" "$RUNNER_TEMP/id-out"
           printf 'Workspace {\n    members: ["."]\n}\n' > "$RUNNER_TEMP/id-ws/workspace.blood"
           printf 'Package {\n    name: "parity"\n}\n' > "$RUNNER_TEMP/id-ws/package.blood"
@@ -213,13 +218,16 @@ jobs:
           if (-not $bloodExe) { throw "blood.exe not found in archive" }
           $bloodExe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Fetch locked packages & check
+      - name: Fetch locked packages, check & release build
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           blood --version
           blood pkg fetch
           blood check
+          blood build --release vein_cli.main -o vein.exe
+          .\vein.exe --version
+          .\vein.exe doctor
 
       - name: Windows unit and integration tests
         shell: bash
@@ -230,13 +238,10 @@ jobs:
           blood build vein_fixture.main -o vein-fixture.exe
           python .github/scripts/blood_test.py --timeout=60
 
-      - name: Release build & native Windows execution + SHA-256 parity
+      - name: Native Windows execution + SHA-256 parity
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          blood build --release vein_cli.main -o vein.exe
-          .\vein.exe --version
-          .\vein.exe doctor
           $veinBin = (Resolve-Path ".\vein.exe").Path
           $ws = Join-Path $env:RUNNER_TEMP "win space ws"
           $homeDir = Join-Path $env:RUNNER_TEMP "win-vein-home"

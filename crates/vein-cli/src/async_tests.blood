@@ -14,8 +14,11 @@ priv fn async_workspace_root() -> str needs { std.sys.Fs } fails { std.sys.IoErr
 
 priv fn async_build_vein() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, vein_sys.ProcessError } {
     let root = async_workspace_root()?
+    let exe_name = vein_sys.exe_candidates("vein")[0]
+    let built_root = std.path.join(root, exe_name)
+    if std.sys.Fs.exists(built_root)? { return built_root.clone() }
     let dir = std.path.join(root, ".blood")
-    let out = std.path.join(dir, vein_sys.exe_candidates("vein")[0])
+    let out = std.path.join(dir, exe_name)
     if std.sys.Fs.exists(out)? { return out.clone() }
     std.sys.Fs.make_dir_all(dir)?
     let held = try {
@@ -30,6 +33,7 @@ priv fn async_build_vein() -> str needs { std.sys.Process, std.sys.Env, std.sys.
     spec.arg("vein_cli.main")
     spec.arg("-o")
     spec.arg(out.clone())
+    spec.env("BLOOD_DB", std.path.join(vein_sys.temp_dir(), "vein-async-test-db"))
     spec.cwd = root
     let built = vein_sys.run_command(spec)?
     if built.exit_code != 0 { fail std.sys.io(.Invalid, out) }
