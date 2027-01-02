@@ -1,0 +1,88 @@
+stock base hashes: ['a66334bca3cc01de4c5d16a1aa1e1a035547827b9f682852a461d8aa47162e1b']
+stock edited hashes: ['615380075bb69e07a4b5469379b910ffceb665b66c52467a7fa5f0e1ba48a5db']
+rows: 100; exit codes: {'0': 100}
+
+| # | Scenario | n | Stock median (min–max) s | VEIN median (min–max) s | Stock ÷ VEIN | VEIN vs stock | VEIN dispositions | Byte-identical to stock |
+| :-- | :--- | ---: | ---: | ---: | ---: | ---: | :--- | :--- |
+| 1 | First build (no cache, no compiler DB, fresh worktree) | 5 | 19.857 (19.527–20.242) | 19.990 (19.824–20.654) | 0.99 | +0.7% | miss ×5 | yes (5/5) |
+| 2 | Same worktree, 1-line edit rebuild | 5 | 3.341 (3.158–3.423) | 3.318 (3.251–3.376) | 1.01 | -0.7% | miss ×5 | yes (5/5) |
+| 3 | Same worktree, no-change rebuild | 5 | 0.058 (0.057–0.059) | 0.017 (0.016–0.017) | 3.41 | -70.7% | hit ×5 | yes (5/5) |
+| 4 | Fresh worktree release build (VEIN store populated by another worktree) | 5 | 5.232 (4.951–5.307) | 0.010 (0.010–0.013) | 523 | -99.8% | hit ×5 | yes (5/5) |
+| 5 | Fresh worktree `blood check` (VEIN store populated by another worktree) | 5 | 4.237 (4.049–4.340) | 0.006 (0.006–0.006) | 706 | -99.9% | hit ×5 | no artifact |
+| 6 | 4 fresh worktrees building at once, wall time | 3 | 72.146 (71.929–72.423) | 20.011 (19.901–20.080) | 3.61 | -72.3% | coalesced ×9, miss ×3 (12 jobs) | yes (12/12 jobs) |
+| 7 | Remote cache pull over loopback, empty local store, vs stock first build (scenario 1 stock runs) | 5 | 19.857 (19.527–20.242) | 0.277 (0.273–0.291) | 71.69 | -98.6% | remote-hit ×5 | yes (5/5) |
+| 7 | Remote cache pull over loopback, empty local store, vs stock fresh-worktree build (scenario 4 stock runs) | 5 | 5.232 (4.951–5.307) | 0.277 (0.273–0.291) | 18.89 | -94.7% | remote-hit ×5 | yes (5/5) |
+
+Paired by round (each round ran stock and VEIN back to back, order alternating)
+
+| Scenario | Rounds | Per-round VEIN vs stock: median | min | max | Rounds where VEIN was faster |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `first_build` | 5 | +1.5% | +0.6% | +2.0% | 0/5 |
+| `edit_1line` | 5 | +0.3% | -5.0% | +4.6% | 2/5 |
+| `noop_rebuild` | 5 | -71.2% | -72.9% | -70.2% | 5/5 |
+| `fresh_wt_build` | 5 | -99.8% | -99.8% | -99.7% | 5/5 |
+| `check_populate` | 5 | -1.4% | -2.7% | +2.6% | 4/5 |
+| `fresh_wt_check` | 5 | -99.9% | -99.9% | -99.9% | 5/5 |
+| `parallel4_wall` | 3 | -72.4% | -72.4% | -72.1% | 3/3 |
+
+Auxiliary rows
+
+| Scenario | Config | n | Median (min–max) s | Dispositions | Byte-identical to stock |
+| :--- | :--- | ---: | ---: | :--- | :--- |
+| `check_populate` | stock | 5 | 4.273 (4.246–4.316) | — | — |
+| `check_populate` | vein | 5 | 4.214 (4.198–4.379) | miss ×5 | no artifact |
+| `remote_push_first_build` | vein | 5 | 20.138 (20.097–20.428) | miss ×5 | yes (5/5) |
+
+remote_push_first_build vs stock first_build: stock÷vein 0.99, vein vs stock +1.4%
+check_populate: stock÷vein 1.01, vein vs stock -1.4%
+
+Every scenario, every config
+
+| Scenario | Config | n | Median | Min | Max | Dispositions | SHA-256 (first 16) | max pre-run CPU busy % | max steal % | load1 range |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- | :--- | ---: | ---: | :--- |
+| `first_build` | stock | 5 | 19.857 | 19.527 | 20.242 | — | `a66334bca3cc01de` | 0.6 | 0.01 | 1.20–1.75 |
+| `first_build` | vein | 5 | 19.990 | 19.824 | 20.654 | miss ×5 | `a66334bca3cc01de` | 0.1 | 0.27 | 1.38–1.75 |
+| `noop_rebuild` | stock | 5 | 0.058 | 0.057 | 0.059 | — | `a66334bca3cc01de` | 0.3 | 0.00 | 1.68–1.92 |
+| `noop_rebuild` | vein | 5 | 0.017 | 0.016 | 0.017 | hit ×5 | `a66334bca3cc01de` | 0.1 | 0.00 | 1.87–2.15 |
+| `edit_1line` | stock | 5 | 3.341 | 3.158 | 3.423 | — | `615380075bb69e07` | 0.7 | 0.59 | 1.54–1.77 |
+| `edit_1line` | vein | 5 | 3.318 | 3.251 | 3.376 | miss ×5 | `615380075bb69e07` | 0.3 | 0.07 | 1.72–1.97 |
+| `fresh_wt_build` | stock | 5 | 5.232 | 4.951 | 5.307 | — | `a66334bca3cc01de` | 0.4 | 0.14 | 1.38–1.57 |
+| `fresh_wt_build` | vein | 5 | 0.010 | 0.010 | 0.013 | hit ×5 | `a66334bca3cc01de` | 0.4 | 0.00 | 1.58–1.75 |
+| `check_populate` | stock | 5 | 4.273 | 4.246 | 4.316 | — | — | 0.3 | 0.59 | 1.27–1.57 |
+| `check_populate` | vein | 5 | 4.214 | 4.198 | 4.379 | miss ×5 | — | 0.3 | 0.69 | 1.46–1.61 |
+| `fresh_wt_check` | stock | 5 | 4.237 | 4.049 | 4.340 | — | — | 0.8 | 0.00 | 1.33–1.54 |
+| `fresh_wt_check` | vein | 5 | 0.006 | 0.006 | 0.006 | hit ×5 | — | 0.2 | 0.00 | 1.31–1.90 |
+| `parallel4_job1` | stock | 3 | 55.643 | 40.152 | 71.929 | — | `a66334bca3cc01de` | 0.1 | 0.00 | 1.29–4.90 |
+| `parallel4_job1` | vein | 3 | 19.967 | 19.890 | 20.080 | coalesced ×2, miss ×1 | `a66334bca3cc01de` | 0.1 | 0.00 | 3.84–5.34 |
+| `parallel4_job2` | stock | 3 | 56.011 | 55.907 | 71.896 | — | `a66334bca3cc01de` | 0.1 | 0.00 | 1.29–4.90 |
+| `parallel4_job2` | vein | 3 | 19.995 | 19.885 | 20.080 | coalesced ×3 | `a66334bca3cc01de` | 0.1 | 0.00 | 3.84–5.34 |
+| `parallel4_job3` | stock | 3 | 39.197 | 39.043 | 66.573 | — | `a66334bca3cc01de` | 0.1 | 0.00 | 1.29–4.90 |
+| `parallel4_job3` | vein | 3 | 20.011 | 19.876 | 20.050 | coalesced ×1, miss ×2 | `a66334bca3cc01de` | 0.1 | 0.00 | 3.84–5.34 |
+| `parallel4_job4` | stock | 3 | 72.146 | 66.012 | 72.423 | — | `a66334bca3cc01de` | 0.1 | 0.00 | 1.29–4.90 |
+| `parallel4_job4` | vein | 3 | 19.987 | 19.901 | 20.074 | coalesced ×3 | `a66334bca3cc01de` | 0.1 | 0.00 | 3.84–5.34 |
+| `parallel4_wall` | stock | 3 | 72.146 | 71.929 | 72.423 | — | `a66334bca3cc01de` | 0.1 | 0.08 | 1.29–4.90 |
+| `parallel4_wall` | vein | 3 | 20.011 | 19.901 | 20.080 | coalesced+coalesced+miss+coalesced ×2, miss+coalesced+coalesced+coalesced ×1 | `a66334bca3cc01de` | 0.1 | 0.01 | 3.84–5.34 |
+| `remote_push_first_build` | vein | 5 | 20.138 | 20.097 | 20.428 | miss ×5 | `a66334bca3cc01de` | 0.1 | 0.05 | 2.57–4.62 |
+| `remote_pull` | vein | 5 | 0.277 | 0.273 | 0.291 | remote-hit ×5 | `a66334bca3cc01de` | 0.3 | 0.00 | 2.56–3.91 |
+
+background tail after each run: max 0.008 s over 76 measurements
+MemAvailable at run start: 14681–15220 MiB; balloon inflated: 0–0 MiB
+
+| Scenario | Config | median child CPU s (user+sys) | median CPU/wall |
+| :--- | :--- | ---: | ---: |
+| `first_build` | stock | 69.71 | 3.52 |
+| `first_build` | vein | 70.17 | 3.51 |
+| `noop_rebuild` | stock | 0.06 | 1.02 |
+| `noop_rebuild` | vein | 0.01 | 0.62 |
+| `edit_1line` | stock | 4.17 | 1.24 |
+| `edit_1line` | vein | 4.15 | 1.24 |
+| `fresh_wt_build` | stock | 11.49 | 2.20 |
+| `fresh_wt_build` | vein | 0.01 | 1.00 |
+| `check_populate` | stock | 11.15 | 2.61 |
+| `check_populate` | vein | 11.05 | 2.62 |
+| `fresh_wt_check` | stock | 11.08 | 2.62 |
+| `fresh_wt_check` | vein | 0.01 | 1.67 |
+| `parallel4_wall` | stock | 286.54 | 3.97 |
+| `parallel4_wall` | vein | 70.21 | 3.51 |
+| `remote_push_first_build` | vein | 70.35 | 3.48 |
+| `remote_pull` | vein | 0.28 | 0.99 |
