@@ -1,8 +1,8 @@
 namespace vein_cli
 
-priv fn check_shape(args: [str]) -> str {
+priv fn check_shape(argv: [str]) -> str {
     try {
-        match parse(args)? {
+        match parse(argv)? {
             .Help => "help",
             .Version => "version",
             .Doctor => "doctor",

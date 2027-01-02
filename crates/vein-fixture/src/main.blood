@@ -3,11 +3,13 @@ namespace vein_fixture
 pub fn write_tool(path: str, body: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     if std.os.target() is .Windows {
         let launcher = "vein-fixture.exe"
-        let bytes = std.sys.Fs.read(launcher)?
+        let launcher_bytes = std.sys.Fs.read(launcher)?
         if body.len() > 65535 { fail std.sys.io(.Invalid, path) }
-        for b in std.bytes.of_str(body) { bytes.push(b) }
-        bytes.push((body.len() % 256).to_u8())
-        bytes.push((body.len() / 256).to_u8())
+        let bytes = std.bytes.Bytes.with_capacity(launcher_bytes.len() + body.len() + 2)
+        bytes.push_bytes(launcher_bytes.view_of())
+        bytes.push_bytes(std.bytes.of_str(body).view_of())
+        bytes.push_byte((body.len() % 256).to_u8())
+        bytes.push_byte((body.len() / 256).to_u8())
         vein_sys.atomic_write(path, bytes.view_of())?
         let cmd = std.sys.command(path)
         cmd.args = ["__vein_fixture_preflight"]

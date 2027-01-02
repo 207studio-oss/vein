@@ -129,7 +129,10 @@ priv fn prime(bench: Bench, home: str) needs { std.sys.Process, std.sys.Env, std
 }
 
 priv fn clear_output(project: str) needs { std.sys.Fs } {
-    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(std.path.join(project, bench_artifact()))
+    match (try std.sys.Fs.remove(std.path.join(project, bench_artifact()))) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }
 
 priv fn clear_state(project: str) needs { std.sys.Fs } {
@@ -278,7 +281,7 @@ priv fn primed_sample(bench: Bench, round: u64, mut pairs: Paired, mut problems:
     remove_tree_quietly(home)
 }
 
-priv fn measure_cold(bench: Bench, warm_home: str, file_remote: str, http_remote: str, mut problems: Vec<str>) -> Vec<(str, str, Paired)> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { BenchError, std.sys.IoError } {
+priv fn measure_cold(bench: Bench, warm_home: str, file_remote: str, http_remote: str, mut problems: Vec<str>) -> Vec<(str, str, Paired)> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { BenchError, std.sys.IoError } {
     let primary = std.path.join(bench.base, "primary")
     let second = std.path.join(bench.base, "second")
     let plain = std.path.join(bench.base, "plain")

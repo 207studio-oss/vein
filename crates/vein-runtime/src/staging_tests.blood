@@ -200,8 +200,8 @@ priv fn check_reads_unstaged(on: Bench, command: str, installed: str, leaf: str)
         check_that(check_read(path)? == "built\n" && vein_sys.is_executable_file(path)?, "$command: artifact or mode")?
         std.sys.Fs.remove(path)?
         let (stdout, stderr) = check_direct(on, args.view_of(), on.ws)?
-        check_that(outcome.stdout == stdout, "$command stdout: ${check_text(outcome.stdout.clone())} / ${check_text(stdout.clone())}")?
-        check_that(outcome.stderr == stderr, "$command stderr: ${check_text(outcome.stderr.clone())} / ${check_text(stderr.clone())}")?
+        check_that(outcome.stdout == stdout, "$command stdout: ${check_text(outcome.stdout)} / ${check_text(stdout)}")?
+        check_that(outcome.stderr == stderr, "$command stderr: ${check_text(outcome.stderr)} / ${check_text(stderr)}")?
         std.sys.Fs.remove(path)?
         check_that(run_blood(args.view_of(), on.ws, on.store.duplicate())?.disposition == .Hit, "$command does not replay")?
         check_that(check_read(path)? == "built\n", "$command: replayed artifact")?

@@ -80,8 +80,8 @@ pub fn WorkerIdentity.render(w: WorkerIdentity) -> str {
 
 priv fn safe_flag_value(value: str) -> bool {
     if value.is_empty() || value.len() > 128 { return false }
-    for i in 0..value.len() {
-        let b = value.byte(i)
+    let bytes = std.bytes.of_str(value)
+    for b in bytes.view_of() {
         let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-' || b == '+' || b == ','
         if !ok { return false }
     }
@@ -133,17 +133,18 @@ priv fn find_separator(body: [u8]) -> Option<u64> {
     let slen = sep.len()
     if body.len() < slen { return .None }
     let limit = body.len() - slen
-    for i in 0..=limit {
-        let matched = true
-        for j in 0..slen {
-            if body[i + j] != sep[j] {
-                matched = false
-                break
-            }
+    loop (from: u64 = 0) {
+        if from > limit { return .None }
+        let at = std.bytes.find_byte(body, from, limit + 1, '\n')
+        if at > limit { return .None }
+        let matched = loop (j: u64 = 1) {
+            if j == slen { break true }
+            if body[at + j] != sep[j] { break false }
+            continue(j + 1)
         }
-        if matched { return .Some(i) }
+        if matched { return .Some(at) }
+        continue(at + 1)
     }
-    .None
 }
 
 priv fn safe_ll_basename(name: str) -> str {
@@ -184,10 +185,18 @@ priv fn load_cached_shard(store: CasStore, key: vein_core.Digest) -> Option<Vec<
 }
 
 priv fn save_cached_shard(store: CasStore, key: vein_core.Digest, obj: [u8]) needs { std.sys.Fs, std.sys.Clock } {
-    let _: Result<(), StoreError> = try {
-        let obj_digest = store.put_bytes(obj)?
-        let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(store.path("shards"))
-        let _: Result<(), std.sys.IoError> = try vein_sys.atomic_write(shard_index_path(store, key), std.bytes.of_str(obj_digest.to_hex()).view_of())
+    match (try store.put_bytes(obj)) {
+        .Ok(obj_digest) => {
+            match (try std.sys.Fs.make_dir_all(store.path("shards"))) {
+                .Ok(_) => {},
+                .Err(_) => {},
+            }
+            match (try vein_sys.atomic_write(shard_index_path(store, key), std.bytes.of_str(obj_digest.to_hex()).view_of())) {
+                .Ok(_) => {},
+                .Err(_) => {},
+            }
+        }
+        .Err(_) => {},
     }
 }
 
@@ -195,11 +204,10 @@ pub fn encode_shard_request(ll_name: str, flags: [str], ir: [u8]) -> Vec<u8> {
     let safe_name = safe_ll_basename(ll_name)
     let joined: str = if flags.is_empty() { "" } else { std.text.join([f.clone() for f in flags], " ") }
     let header = "$SHARD_WIRE_MAGIC\n$safe_name\n$joined$SHARD_WIRE_SEP"
-    let hbytes = std.bytes.of_str(header)
-    let out: Vec<u8> = Vec.with_capacity(hbytes.len() + ir.len())
-    for i in 0..hbytes.len() { out.push(hbytes[i]) }
-    for i in 0..ir.len() { out.push(ir[i]) }
-    out
+    let out = std.bytes.Bytes.with_capacity(header.len() + ir.len())
+    out.push_str(header)
+    out.push_bytes(ir)
+    std.bytes.Bytes.into_vec(move out)
 }
 
 priv fn compile_shard_request(store: CasStore, worker: Option<WorkerIdentity>, body: [u8]) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
@@ -243,11 +251,8 @@ priv fn compile_shard_request(store: CasStore, worker: Option<WorkerIdentity>, b
     cmd.args.push("--")
     cmd.args.push(ll_path.clone())
     cmd.cwd = scratch.clone()
-    let ran = try {
-        std.sys.Process.run(cmd)?
-    } catch {
-        _ => return answer(500, "cannot start clang"),
-    }
+    let ran_opt: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(ran) = ran_opt else { return answer(500, "cannot start clang") }
     let ok = match ran.status {
         .Code { code } => code == 0,
         _ => false,

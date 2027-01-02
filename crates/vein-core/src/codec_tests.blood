@@ -204,10 +204,10 @@ test "a VEIN-GEN-1 record is rejected and its telemetry has no compatibility dec
 }
 
 priv fn passes_digest_check(bytes: [u8], expected: Digest) -> bool {
-    try {
-        decode_generation(bytes)?.digest() == expected
-    } catch {
-        _ => false,
+    let res = try { decode_generation(bytes)? }
+    match res {
+        .Ok(g) => g.digest() == expected,
+        .Err(_) => false,
     }
 }
 

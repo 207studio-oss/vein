@@ -79,6 +79,7 @@ pub fn VeinServer.port(server: VeinServer) -> u16 needs { std.sys.Net } fails { 
     }
 }
 
+@derive(Copy)
 priv enum Route {
     Health
     WorkerInfo
@@ -172,8 +173,7 @@ priv struct Answer {
 }
 
 priv fn answer(status: u16, text: str) -> Answer {
-    let body = [b for b in std.bytes.of_str(text)]
-    Answer { status, body }
+    Answer { status, body: std.bytes.of_str(text) }
 }
 
 priv fn oversized_blob(store: CasStore, digest: vein_core.Digest) -> bool needs { std.sys.Fs } {
@@ -244,7 +244,7 @@ priv fn names_probe(store: CasStore, digest: vein_core.Digest, probe: vein_core.
     }
 }
 
-priv fn commit_object(store: CasStore, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+priv fn commit_object(store: CasStore, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     match kind {
         .Blob => {
             if vein_core.Digest.hash_bytes(body) != digest { return answer(400, "blob does not match its name") }
@@ -270,7 +270,7 @@ priv fn commit_object(store: CasStore, kind: RemoteKind, digest: vein_core.Diges
     }
 }
 
-priv fn write_object(store: CasStore, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn write_object(store: CasStore, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) -> Answer needs { std.sys.Fs, std.sys.Clock } {
     try {
         let lease = store.lease_build_within(SERVER_LEASE_WAIT_MS)?
         defer StoreLease.release(move lease)
@@ -340,10 +340,10 @@ priv layer VeinHandler(move store: CasStore, move worker: Option<WorkerIdentity>
     }
 }
 
-priv fn serve_loop(listener: std.os.Fd) needs { http.ConnHandler, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn serve_loop(listener: std.os.Fd) needs { http.ConnHandler, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     std.sys.Net.set_nonblocking(listener, true)?
     let raw = listener.borrow().raw_fd()
-    let sockets = http.SocketTransport { listener: raw }
+    let sockets = http.SocketTransport { listener: listener.borrow() }
     let reactor = http.Reactor.open(http.Config { max_body: SERVER_BLOB_BYTES, queue_at_cap: true }, raw, SERVER_MAX_CONNS)?
     defer reactor.close_sockets(sockets)
     let date = http.DateCache.new()
@@ -356,7 +356,7 @@ priv fn serve_loop(listener: std.os.Fd) needs { http.ConnHandler, std.sys.Net, s
     }
 }
 
-pub fn VeinServer.run(server: VeinServer) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { ServerError } {
+pub fn VeinServer.run(server: VeinServer) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ServerError } {
     let store = server.store.duplicate()
     let worker = server.worker.clone()
     let token: str = server.token.clone()

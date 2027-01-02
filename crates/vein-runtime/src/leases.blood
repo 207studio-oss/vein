@@ -15,6 +15,7 @@ pub struct LeaseTable {
     priv dir: str
 }
 
+@derive(Copy)
 pub struct Admission {
     pub oversized: Option<bool>
     pub waited_ms: u64
@@ -66,7 +67,7 @@ priv struct Scanned {
     unreadable: u64 = 0
 }
 
-priv fn scan_leases(dir: str) -> Scanned needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, vein_sys.LockError } {
+priv fn scan_leases(dir: str) -> Scanned needs { std.sys.Fs } fails { std.sys.IoError, vein_sys.LockError } {
     let found = Scanned { live: [] }
     for entry in std.sys.Fs.list(dir)? {
         if !entry.name.ends_with(".lock") { continue }
@@ -91,19 +92,19 @@ priv fn scan_leases(dir: str) -> Scanned needs { std.sys.Fs, std.sys.Process } f
 
 priv fn coordination_path(dir: str) -> str { "$dir/coordination" }
 
-pub fn LeaseTable.live(table: LeaseTable) -> Vec<vein_core.Lease> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+pub fn LeaseTable.live(table: LeaseTable) -> Vec<vein_core.Lease> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     try {
         let held = vein_sys.FileLock.acquire(coordination_path(table.dir), COORDINATION_TIMEOUT_MS)?
         defer vein_sys.FileLock.release(move held)
         let found = scan_leases(table.dir)?
-        [lease.clone() for lease in found.live]
+        found.live
     } catch {
         std.sys.IoError { kind, path } => fail store_io(std.sys.io(kind, path)),
         e => fail store_lock_error(e),
     }
 }
 
-priv fn create_lease(stem: str, lease: vein_core.Lease) -> LeaseGuard needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, vein_sys.LockError } {
+priv fn create_lease(stem: str, lease: vein_core.Lease) -> LeaseGuard needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, vein_sys.LockError } {
     let lock = vein_sys.FileLock.acquire("$stem.lock", COORDINATION_TIMEOUT_MS)?
     let written = try std.sys.Fs.write_atomic("$stem.lease", std.bytes.of_str(encode_lease(lease)).view_of())
     match written {
@@ -115,7 +116,7 @@ priv fn create_lease(stem: str, lease: vein_core.Lease) -> LeaseGuard needs { st
     }
 }
 
-priv fn try_admit(dir: str, budget: vein_core.Budget, request: vein_core.AdmissionRequest) -> Option<(LeaseGuard, bool, u64)> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, vein_sys.LockError } {
+priv fn try_admit(dir: str, budget: vein_core.Budget, request: vein_core.AdmissionRequest) -> Option<(LeaseGuard, bool, u64)> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, vein_sys.LockError } {
     let held = vein_sys.FileLock.acquire(coordination_path(dir), COORDINATION_TIMEOUT_MS)?
     defer vein_sys.FileLock.release(move held)
     let found = scan_leases(dir)?
@@ -142,7 +143,7 @@ priv fn fresh_stem(dir: str) -> str needs { std.sys.Fs, std.sys.Clock } {
     "$dir/$pid-$nonce-${std.sys.Clock.now()}"
 }
 
-priv fn claim_solo(dir: str, request: vein_core.AdmissionRequest) -> Option<LeaseGuard> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, vein_sys.LockError } {
+priv fn claim_solo(dir: str, request: vein_core.AdmissionRequest) -> Option<LeaseGuard> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, vein_sys.LockError } {
     let held = vein_sys.FileLock.acquire(coordination_path(dir), COORDINATION_TIMEOUT_MS)?
     defer vein_sys.FileLock.release(move held)
     let found = scan_leases(dir)?
@@ -153,7 +154,7 @@ priv fn claim_solo(dir: str, request: vein_core.AdmissionRequest) -> Option<Leas
     }
 }
 
-pub fn LeaseTable.try_admit_solo(table: LeaseTable, request: vein_core.AdmissionRequest) -> SoloAdmission needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+pub fn LeaseTable.try_admit_solo(table: LeaseTable, request: vein_core.AdmissionRequest) -> SoloAdmission needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let claimed = try {
         claim_solo(table.dir, request)?
     } catch {
@@ -171,7 +172,7 @@ pub fn LeaseTable.admit_with(
     request: vein_core.AdmissionRequest,
     timeout_ms: u64,
     budget_now: () -> vein_core.Budget fails E,
-) -> (LeaseGuard, Admission) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError, E } {
+) -> (LeaseGuard, Admission) needs { std.sys.Fs, std.sys.Clock } fails { StoreError, E } {
     let started = std.sys.Clock.now()
     loop (nap: u64 = 10) {
         let budget = budget_now()?
@@ -197,7 +198,7 @@ pub fn LeaseTable.admit(
     request: vein_core.AdmissionRequest,
     timeout_ms: u64,
     budget_now: () -> vein_core.Budget fails E,
-) -> (LeaseGuard, Admission) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError, E } {
+) -> (LeaseGuard, Admission) needs { std.sys.Fs, std.sys.Clock } fails { StoreError, E } {
     match table.try_admit_solo(request)? {
         .Acquired(guard, admission) => (guard, admission),
         .Contended => table.admit_with(request, timeout_ms) { budget_now()? }?,
@@ -238,7 +239,7 @@ pub fn live_host_budget(cpu_slots: u64, limit_bytes: Option<u64>) -> vein_core.B
     budget_from(vein_sys.memory_snapshot(), cpu_slots, limit_bytes)
 }
 
-pub fn host_cpu_slots() -> u64 needs { std.os.Libc, std.sys.Process, std.sys.Env } {
+pub fn host_cpu_slots() -> u64 needs { std.os.Libc, std.sys.Env } {
     vein_sys.host_profile().cpu_count
 }
 
@@ -282,7 +283,7 @@ priv fn append_peak(path: str, peak_bytes: u64) needs { std.sys.Fs } fails { std
     vein_sys.atomic_write(path, std.bytes.of_str(out).view_of())?
 }
 
-pub fn RssStore.record(rss: RssStore, unit: vein_core.UnitId, peak_bytes: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+pub fn RssStore.record(rss: RssStore, unit: vein_core.UnitId, peak_bytes: u64) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let path = rss_file(rss, unit)
     try {
         let held = vein_sys.FileLock.acquire("$path.lock", COORDINATION_TIMEOUT_MS)?

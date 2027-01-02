@@ -58,6 +58,21 @@ pub struct ProbeSpec {
     pub toolchain: Digest,
 }
 
+priv fn is_sorted<T: std.Ord>(xs: [T]) -> bool {
+    for i in 1..xs.len() {
+        if xs[i - 1] > xs[i] { return false }
+    }
+    true
+}
+
+priv fn hash_env(env: [EnvInput], mut h: CanonicalHasher) {
+    h.count(env.len())
+    for input in env {
+        h.str(input.name)
+        h.opt_digest(input.value)
+    }
+}
+
 pub fn ProbeSpec.id(s: ProbeSpec) -> ProbeId {
     let h = CanonicalHasher.new("probe")
     h.digest(s.unit.digest)
@@ -65,12 +80,12 @@ pub fn ProbeSpec.id(s: ProbeSpec) -> ProbeId {
     for arg in s.args {
         arg.hash_into(mut h)
     }
-    let env = s.env.clone()
-    env.sort()
-    h.count(env.len())
-    for input in env {
-        h.str(input.name)
-        h.opt_digest(input.value)
+    if is_sorted(s.env.view_of()) {
+        hash_env(s.env.view_of(), mut h)
+    } else {
+        let env = s.env.clone()
+        env.sort()
+        hash_env(env.view_of(), mut h)
     }
     h.digest(s.toolchain)
     ProbeId { digest: h.finish() }
@@ -118,12 +133,27 @@ pub fn OutputArtifact.hash_into(o: OutputArtifact, mut h: CanonicalHasher) {
     h.bool(o.executable)
 }
 
-priv fn hash_outputs(outputs: Vec<OutputArtifact>, mut h: CanonicalHasher) {
-    let sorted = outputs.clone()
-    sorted.sort()
-    h.count(sorted.len())
-    for output in sorted {
+priv fn hash_outputs_sorted(outputs: [OutputArtifact], mut h: CanonicalHasher) {
+    h.count(outputs.len())
+    for output in outputs {
         output.hash_into(mut h)
+    }
+}
+
+priv fn hash_outputs(outputs: Vec<OutputArtifact>, mut h: CanonicalHasher) {
+    if is_sorted(outputs.view_of()) {
+        hash_outputs_sorted(outputs.view_of(), mut h)
+    } else {
+        let sorted = outputs.clone()
+        sorted.sort()
+        hash_outputs_sorted(sorted.view_of(), mut h)
+    }
+}
+
+priv fn hash_reads(reads: [Read], mut h: CanonicalHasher) {
+    h.count(reads.len())
+    for read in reads {
+        read.hash_into(mut h)
     }
 }
 
@@ -148,29 +178,35 @@ pub fn Generation.digest(g: Generation) -> Digest {
     let h = CanonicalHasher.new("generation")
     h.digest(g.unit.digest)
     h.digest(g.probe.digest)
-    let reads = g.reads.clone()
-    reads.sort()
-    h.count(reads.len())
-    for read in reads {
-        read.hash_into(mut h)
+    if is_sorted(g.reads.view_of()) {
+        hash_reads(g.reads.view_of(), mut h)
+    } else {
+        let reads = g.reads.clone()
+        reads.sort()
+        hash_reads(reads.view_of(), mut h)
     }
     hash_body(g, mut h)
     h.finish()
 }
 
 pub fn Generation.required_blobs(g: Generation) -> Vec<Digest> {
-    let all: Vec<Digest> = [g.stdout, g.stderr]
+    let all: Vec<Digest> = Vec.with_capacity(g.outputs.len() + 2)
+    all.push(g.stdout)
+    all.push(g.stderr)
     for output in g.outputs {
         all.push(output.blob)
     }
     all.sort()
-    let unique: Vec<Digest> = []
-    for blob in all {
-        if unique.len() == 0 || unique[unique.len() - 1] != blob {
-            unique.push(blob)
+    let write: u64 = 0
+    for i in 0..all.len() {
+        let blob = all[i]
+        if write == 0 || all[write - 1] != blob {
+            if write != i { all[write] = blob }
+            write += 1
         }
     }
-    unique
+    all.truncate(write)
+    all
 }
 
 @derive(Eq, Ord, Hash, Show)
@@ -229,6 +265,6 @@ pub fn Session.id(s: Session) -> SessionId {
         file.path.hash_into(mut h)
         h.digest(file.digest)
     }
-    hash_outputs(s.store_entries, mut h)
+    hash_outputs_sorted(s.store_entries.view_of(), mut h)
     SessionId { digest: h.finish() }
 }

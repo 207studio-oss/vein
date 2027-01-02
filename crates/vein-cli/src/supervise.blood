@@ -176,12 +176,18 @@ pub fn supervise(mut spec: vein_sys.CommandSpec, command: SupervisedCommand, sto
         }
         std.sys.Clock.sleep(std.time.millis(SUPERVISE_POLL_MS))
     }
-    let _ = try deliver(.Group(pid), std.sys.SIGKILL)
+    match (try deliver(.Group(pid), std.sys.SIGKILL)) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
     .Exited { code: reap(pid) }
 }
 
 pub fn remove_tree_quietly(path: str) needs { std.sys.Fs } {
-    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove_tree(path)
+    match (try std.sys.Fs.remove_tree(path)) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }
 
 priv fn signalled(watcher: std.sys.SignalWatcher) -> Option<std.sys.Signal> needs { std.sys.Signals } {
@@ -193,7 +199,10 @@ priv fn signalled(watcher: std.sys.SignalWatcher) -> Option<std.sys.Signal> need
 }
 
 priv fn close_quietly(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals } {
-    let _: Result<(), std.sys.IoError> = try std.sys.Signals.close(move watcher)
+    match (try std.sys.Signals.close(move watcher)) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }
 
 priv fn supervise_until_signal(command: SupervisedCommand, leading: [str]) -> Supervision needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Signals } fails { SuperviseError, std.sys.IoError } {

@@ -98,14 +98,19 @@ pub fn Compiler.locate() -> Compiler needs { std.sys.Env, std.sys.Fs, std.sys.Pr
 
 priv const VERSION_MAGIC: str = "VEIN-VERSION-1"
 
+priv fn is_version_part(bytes: [u8]) -> bool {
+    if bytes.is_empty() || (bytes.len() > 1 && bytes[0] == '0') { return false }
+    for b in bytes {
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
 priv fn release_version(text: str) -> bool {
     let parts = text.split(".")
     if text.len() > 64 || parts.len() != 3 { return false }
     for part in parts {
-        if part.is_empty() || (part.len() > 1 && part.byte(0) == '0') { return false }
-        for i in 0..part.len() {
-            if part.byte(i) < '0' || part.byte(i) > '9' { return false }
-        }
+        if !is_version_part(part) { return false }
     }
     true
 }
@@ -174,7 +179,10 @@ pub fn Compiler.version(c: Compiler, cache: DigestCache) -> Option<str> needs { 
         .None => false,
     }
     if unchanged && stamps_are_settled(before.modified_ns, before.changed_ns, started_ns, cache.window_ns) {
-        let _: Result<(), std.sys.IoError> = try vein_sys.atomic_write(record, std.bytes.of_str(sealed_version(c.path, key, version)).view_of())
+        match (try vein_sys.atomic_write(record, std.bytes.of_str(sealed_version(c.path, key, version)).view_of())) {
+            .Ok(_) => {},
+            .Err(_) => {},
+        }
     }
     .Some(version)
 }
@@ -207,21 +215,24 @@ priv fn exe_suffix(path: str) -> Option<str> {
     .Some(base[6..base.len()].clone())
 }
 
-priv fn valid_store_leaf(leaf: str) -> bool {
-    if leaf.len() < 11 || leaf.len() > 128 || !leaf.starts_with("std-store-") || leaf.contains("..") { return false }
-    for i in 0..leaf.len() {
-        let b = leaf.byte(i)
+priv fn valid_store_leaf_bytes(bytes: [u8]) -> bool {
+    for b in bytes {
         let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
         if !ok { return false }
     }
     true
 }
 
+priv fn valid_store_leaf(leaf: str) -> bool {
+    if leaf.len() < 11 || leaf.len() > 128 || !leaf.starts_with("std-store-") || leaf.contains("..") { return false }
+    valid_store_leaf_bytes(leaf)
+}
+
 priv fn pointed_leaf(pointer: str) -> Option<str> needs { std.sys.Fs } {
     try {
         let size = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(pointer))?.len
         if size == 0 || size > POINTER_LIMIT { return .None }
-        let leaf: str = std.sys.Fs.read_text(pointer)?.trim().clone()
+        let leaf: str = std.sys.Fs.read_text(pointer)?.trim()
         if valid_store_leaf(leaf) { .Some(leaf.clone()) } else { .None }
     } catch {
         std.sys.IoError { .. } => .None,
@@ -257,6 +268,7 @@ pub struct ToolchainState {
     pub saved: bool
 }
 
+@derive(Copy)
 pub struct ToolchainPriming {
     pub digest: vein_core.Digest
     pub entries: u64
@@ -339,7 +351,7 @@ priv fn measure_std_dir(mut index: DigestIndex, input: StdInput, mut measure: Me
     }
     let real = std.sys.Fs.resolve(input.path)?
     measure.marks.push("${input.label}|${input.path}|$real")
-    if walked.get_cloned(real) is .Some(first) {
+    if walked.get_view(real) is .Some(first) {
         measure.hasher.str("same")
         measure.hasher.str(first)
         return

@@ -1,6 +1,6 @@
 namespace vein_runtime
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct TestReceipt {
     listing: bool
     executed: u64

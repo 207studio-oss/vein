@@ -11,15 +11,24 @@ priv fn digest_of_text(text: str) -> vein_core.Digest {
 }
 
 priv fn remove_quiet(path: str) needs { std.sys.Fs } {
-    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(path)
+    match (try std.sys.Fs.remove(path)) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }
 
 priv fn remove_tree_quiet(path: str) needs { std.sys.Fs } {
-    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove_tree(path)
+    match (try std.sys.Fs.remove_tree(path)) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }
 
 priv fn touch_quiet(path: str) needs { std.sys.Fs } {
-    let _: Result<(), std.sys.IoError> = try vein_sys.touch(path)
+    match (try vein_sys.touch(path)) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }
 
 priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
@@ -72,37 +81,127 @@ priv fn contains_bytes(haystack: [u8], needle: [u8]) -> bool {
     }
 }
 
-priv fn scan_file(path: str, needles: [str]) -> (vein_core.Digest, u64, bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv struct NeedleScanner {
+    needles: Vec<Vec<u8>>
+    longest: u64
+    keep: u64
+    window: std.bytes.Bytes
+    carried: std.bytes.Bytes
+    found: bool = false
+}
+
+priv fn NeedleScanner.new(needles: [str]) -> NeedleScanner {
+    let encoded: Vec<Vec<u8>> = Vec.with_capacity(needles.len())
     let longest: u64 = 0
     for needle in needles {
-        if needle.len() > longest { longest = needle.len() }
+        if !needle.is_empty() {
+            if needle.len() > longest { longest = needle.len() }
+            encoded.push(std.bytes.of_str(needle))
+        }
     }
     let keep: u64 = if longest == 0 { 0 } else { longest - 1 }
+    NeedleScanner {
+        needles: encoded,
+        longest,
+        keep,
+        window: std.bytes.Bytes.with_capacity(keep * 2),
+        carried: std.bytes.Bytes.with_capacity(keep),
+    }
+}
+
+priv fn matches_any_needle(haystack: [u8], needles: Vec<Vec<u8>>) -> bool {
+    for needle in needles {
+        if contains_bytes(haystack, needle.view_of()) { return true }
+    }
+    false
+}
+
+priv fn NeedleScanner.feed(mut s: NeedleScanner, chunk: [u8]) {
+    if s.found || s.longest == 0 || chunk.is_empty() { return }
+    let clen = chunk.len()
+    let had_carried = !s.carried.is_empty()
+    if s.keep > 0 && had_carried {
+        let head = if clen < s.keep { clen } else { s.keep }
+        s.window.clear()
+        s.window.push_bytes(s.carried.view_of())
+        s.window.push_bytes(chunk[0..head])
+        if matches_any_needle(s.window.view_of(), s.needles) {
+            s.found = true
+            return
+        }
+    }
+    if matches_any_needle(chunk, s.needles) {
+        s.found = true
+        return
+    }
+    if s.keep == 0 { return }
+    if clen >= s.keep {
+        s.carried.clear()
+        s.carried.push_bytes(chunk[clen - s.keep..clen])
+    } else if had_carried {
+        let held = s.window.len()
+        let tail = if held > s.keep { s.keep } else { held }
+        s.carried.clear()
+        s.carried.push_bytes(s.window.view_of()[held - tail..held])
+    } else {
+        s.carried.clear()
+        s.carried.push_bytes(chunk)
+    }
+}
+
+priv fn copy_and_hash(from: str, to: str) -> vein_core.Digest needs { std.sys.Fs } fails { std.sys.IoError } {
+    let src = std.sys.Fs.open(from, .Read)?
+    defer std.sys.close_quiet(move src)
+    let dst = std.sys.Fs.open(to, .CreateNew)?
+    defer std.sys.close_quiet(move dst)
+    let hasher = std.hash.Blake3.new()
+    let chunk = std.bytes.Bytes.with_capacity(IO_CHUNK)
+    loop (at: u64 = 0) {
+        let got = read_chunk(src, at, mut chunk)?
+        if got == 0 { break }
+        let slice = chunk.view_of()
+        hasher.update(slice)
+        std.sys.Fs.write_all(dst, slice)?
+        continue(at + got)
+    }
+    vein_core.Digest.from_bytes(hasher.finish())
+}
+
+priv fn copy_and_scan_file(from: str, to: str, needles: [str]) -> (vein_core.Digest, u64, bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let src = std.sys.Fs.open(from, .Read)?
+    defer std.sys.close_quiet(move src)
+    let dst = std.sys.Fs.open(to, .CreateNew)?
+    defer std.sys.close_quiet(move dst)
+    let hasher = std.hash.Blake3.new()
+    let scanner = NeedleScanner.new(needles)
+    let chunk = std.bytes.Bytes.with_capacity(IO_CHUNK)
+    let total: u64 = 0
+    loop {
+        let got = read_chunk(src, total, mut chunk)?
+        if got == 0 { break }
+        let slice = chunk.view_of()
+        hasher.update(slice)
+        scanner.feed(slice)
+        std.sys.Fs.write_all(dst, slice)?
+        total += got
+    }
+    (vein_core.Digest.from_bytes(hasher.finish()), total, scanner.found)
+}
+
+priv fn scan_file(path: str, needles: [str]) -> (vein_core.Digest, u64, bool) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Read)?
     defer std.sys.close_quiet(move fd)
     let hasher = std.hash.Blake3.new()
+    let scanner = NeedleScanner.new(needles)
     let chunk = std.bytes.Bytes.with_capacity(IO_CHUNK)
-    let window = std.bytes.Bytes.new()
-    let carried = std.bytes.Bytes.new()
-    let found = false
     let total: u64 = 0
     loop {
         let got = read_chunk(fd, total, mut chunk)?
         if got == 0 { break }
-        hasher.update(chunk.view_of())
+        let slice = chunk.view_of()
+        hasher.update(slice)
+        scanner.feed(slice)
         total += got
-        if longest > 0 && !found {
-            window.clear()
-            window.push_bytes(carried.view_of())
-            window.push_bytes(chunk.view_of())
-            for needle in needles {
-                if contains_bytes(window.view_of(), std.bytes.of_str(needle).view_of()) { found = true }
-            }
-            let held = window.len()
-            let tail = if held > keep { keep } else { held }
-            carried.clear()
-            carried.push_bytes(window.view_of()[held - tail..held])
-        }
     }
-    (vein_core.Digest.from_bytes(hasher.finish()), total, found)
+    (vein_core.Digest.from_bytes(hasher.finish()), total, scanner.found)
 }

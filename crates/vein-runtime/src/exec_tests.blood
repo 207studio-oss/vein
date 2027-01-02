@@ -86,7 +86,7 @@ priv fn check_child_environment(name: str, set: Vec<(str, str)>, expected: str, 
     let tools = std.path.join(t.path(), "tools")
     let compiler = check_env_compiler(tools, name)?
     let store = check_store(std.path.join(t.path(), "home"))?
-    let patch = check_clean_patch(set.clone())?.set("VEIN_BLOOD_BIN", compiler)?.set("VEIN_FORK", "0")?.set("DEVELOPER_DIR", std.path.join(tools, "developer"))?
+    let patch = check_clean_patch(set)?.set("VEIN_BLOOD_BIN", compiler)?.set("VEIN_FORK", "0")?.set("DEVELOPER_DIR", std.path.join(tools, "developer"))?
     let described: str = std.text.join(["$n=$v" for (n, v) in set], " ")
     provide { std.sys.Env.Overlay(patch) } {
         for command in ["check", "check --made-up-flag"] {
@@ -131,7 +131,7 @@ test "vein_runtime VEIN_DAEMON has one reading, unknown values included" {
     assert DaemonRequest.parse("sharde") is .Unknown(_)
 }
 
-priv fn check_probe(store: CasStore, ws: str, compiler: str, set: Vec<(str, str)>) -> vein_core.ProbeId needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, StoreError, Declined, CheckFailed } {
+priv fn check_probe(store: CasStore, ws: str, compiler: str, set: Vec<(str, str)>) -> vein_core.ProbeId needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError, std.Malformed, Declined } {
     let developer = std.path.join(parent_of(ws), "developer")
     std.sys.Fs.make_dir_all(developer)?
     let patch = check_clean_patch(set)?.set("DEVELOPER_DIR", developer)?.set("PATH", std.path.join(parent_of(ws), "no-bin"))?

@@ -29,7 +29,7 @@ priv fn check_reap(move child: std.sys.IoChild) needs { std.sys.Process } {
     std.sys.IoChild.abort(move child)
 }
 
-priv fn check_join(store: CasStore, probe: vein_core.ProbeId, timeout_ms: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn check_join(store: CasStore, probe: vein_core.ProbeId, timeout_ms: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
     try {
         let flight = store.join_flight(probe, timeout_ms)?
         let role: str = if flight.coalesced() { "follower" } else { "leader" }
@@ -62,7 +62,7 @@ priv fn check_request(name: str, bytes: u64) -> vein_core.AdmissionRequest {
     }
 }
 
-priv fn check_admit(table: LeaseTable, name: str, bytes: u64, timeout_ms: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn check_admit(table: LeaseTable, name: str, bytes: u64, timeout_ms: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
     try {
         let (guard, admission) = table.admit_with(check_request(name, bytes), timeout_ms) { check_budget(1000) }?
         LeaseGuard.release(move guard)
@@ -72,7 +72,7 @@ priv fn check_admit(table: LeaseTable, name: str, bytes: u64, timeout_ms: u64) -
     }
 }
 
-priv fn check_live(table: LeaseTable) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn check_live(table: LeaseTable) -> u64 needs { std.sys.Fs, std.sys.Clock } {
     try {
         table.live()?.len()
     } catch {
@@ -83,7 +83,7 @@ priv fn check_live(table: LeaseTable) -> u64 needs { std.sys.Fs, std.sys.Process
     }
 }
 
-priv fn check_second(table: LeaseTable) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn check_second(table: LeaseTable) -> str needs { std.sys.Fs, std.sys.Clock } {
     try {
         let (guard, admission) = table.admit_with(check_request("huge", 5000), 100) { check_budget(1000) }?
         let second = check_admit(table, "other", 600, 100)

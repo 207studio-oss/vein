@@ -40,7 +40,7 @@ priv fn check_health(config: RemoteConfig) -> str needs { std.sys.Fs, std.sys.Ne
     }
 }
 
-priv fn check_publish(store: CasStore, name: str) -> vein_core.Digest needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+priv fn check_publish(store: CasStore, name: str) -> vein_core.Digest needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let blob = store.put_bytes(std.bytes.of_str("artifact of $name").view_of())?
     let generation = check_generation(name, blob, 0)
     let digest = store.put_generation(generation)?
@@ -48,7 +48,7 @@ priv fn check_publish(store: CasStore, name: str) -> vein_core.Digest needs { st
     digest
 }
 
-priv fn check_push(store: CasStore, config: RemoteConfig, name: str, digest: vein_core.Digest) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+priv fn check_push(store: CasStore, config: RemoteConfig, name: str, digest: vein_core.Digest) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     try {
         store.push(config, vein_core.ProbeId { digest: digest_of_text(name) }, digest)?
         "pushed"
@@ -57,7 +57,7 @@ priv fn check_push(store: CasStore, config: RemoteConfig, name: str, digest: vei
     }
 }
 
-priv fn check_pull(store: CasStore, config: RemoteConfig, name: str, wanted: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+priv fn check_pull(store: CasStore, config: RemoteConfig, name: str, wanted: bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     try {
         let found = store.pull(config, vein_core.ProbeId { digest: digest_of_text(name) }) { _ => wanted }?
         if found { "pulled" } else { "nothing" }

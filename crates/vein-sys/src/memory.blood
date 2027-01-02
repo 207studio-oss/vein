@@ -3,6 +3,7 @@ namespace vein_sys
 const KIB: u64 = 1024
 const FALLBACK_TOTAL_BYTES: u64 = 4_294_967_296
 const FALLBACK_AVAILABLE_BYTES: u64 = 1_073_741_824
+const WINDOWS_MEMORY_SCRIPT: str = r#"$os = Get-CimInstance Win32_OperatingSystem; $pf = Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue | Measure-Object -Property CurrentUsage -Sum; $used = if ($null -ne $pf -and $null -ne $pf.Sum) { [uint64]$pf.Sum } else { 0 }; 'TotalVisibleMemorySize=' + [uint64]$os.TotalVisibleMemorySize; 'FreePhysicalMemory=' + [uint64]$os.FreePhysicalMemory; 'PageFileUsageMB=' + $used"#
 
 @derive(Copy, Eq, Show)
 pub enum MemoryPressure {
@@ -34,13 +35,20 @@ priv fn smaller(a: u64, b: u64) -> u64 {
     if a < b { a } else { b }
 }
 
-priv fn parse_u64(text: str) -> Option<u64> {
-    if text.is_empty() {
+priv fn mul_checked(a: u64, b: u64) -> Option<u64> {
+    if b != 0 && a > std.u64.MAX / b {
+        return .None
+    }
+    Option.Some(a * b)
+}
+
+priv fn parse_u64_bytes(bytes: [u8]) -> Option<u64> {
+    if bytes.len() == 0 {
         return .None
     }
     let value: u64 = 0
-    for i in 0..text.len() {
-        let b = text.byte(i)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
         if b < '0' || b > '9' {
             return .None
         }
@@ -53,6 +61,10 @@ priv fn parse_u64(text: str) -> Option<u64> {
     Option.Some(value)
 }
 
+priv fn parse_u64(text: str) -> Option<u64> {
+    parse_u64_bytes(text)
+}
+
 priv fn value_after(text: str, key: str) -> Option<str> {
     for line in text.lines() {
         if line.starts_with(key) {
@@ -62,33 +74,42 @@ priv fn value_after(text: str, key: str) -> Option<str> {
     .None
 }
 
-priv fn parse_scaled_size(text: str) -> Option<u64> {
-    if text.len() < 2 {
+priv fn parse_scaled_size_bytes(bytes: [u8]) -> Option<u64> {
+    if bytes.len() < 2 {
         return .None
     }
-    let unit: u64 = match text.byte(text.len() - 1) {
+    let number_end = bytes.len() - 1
+    let unit: u64 = match bytes[number_end] {
         'K' => KIB,
         'M' => KIB * KIB,
         'G' => KIB * KIB * KIB,
         _ => return .None,
     }
-    let number: str = text[0..text.len() - 1].clone()
-    let pieces = number.split(".")
-    if pieces.len() > 2 {
-        return .None
-    }
-    let whole = parse_u64(pieces[0])?
-    let total = whole * unit
-    if pieces.len() == 2 {
-        let digits: str = pieces[1].clone()
-        let fraction = parse_u64(digits)?
+    let dot = std.bytes.find_byte(bytes, 0, number_end, '.')
+    let whole = parse_u64_bytes(bytes[0..dot])?
+    let total = mul_checked(whole, unit)?
+    if dot < number_end {
+        let digits = bytes[dot + 1..number_end]
+        let fraction = parse_u64_bytes(digits)?
         let scale: u64 = 1
         for _ in 0..digits.len() {
+            if scale > std.u64.MAX / 10 {
+                return .None
+            }
             scale *= 10
         }
-        total += fraction * unit / scale
+        let scaled = mul_checked(fraction, unit)?
+        let part = scaled / scale
+        if total > std.u64.MAX - part {
+            return .None
+        }
+        total += part
     }
     Option.Some(total)
+}
+
+priv fn parse_scaled_size(text: str) -> Option<u64> {
+    parse_scaled_size_bytes(text)
 }
 
 priv fn swap_used(line: str) -> Option<u64> {
@@ -205,12 +226,42 @@ pub fn parse_linux_memory(meminfo: str, psi: str) -> Option<MemorySnapshot> {
     })
 }
 
-priv fn tool_output(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+priv fn pressure_from_available(total: u64, available: u64) -> MemoryPressure {
+    if available <= total / 20 {
+        .Critical
+    } else if available <= total / 10 {
+        .Warn
+    } else {
+        .Normal
+    }
+}
+
+pub fn parse_windows_memory(text: str) -> Option<MemorySnapshot> {
+    let total_kib = parse_u64(value_after(text, "TotalVisibleMemorySize=")?)?
+    if total_kib == 0 {
+        return .None
+    }
+    let free_kib = parse_u64(value_after(text, "FreePhysicalMemory=")?)?
+    let swap_mib = parse_u64(value_after(text, "PageFileUsageMB=")?)?
+    let total = mul_checked(total_kib, KIB)?
+    let free = mul_checked(free_kib, KIB)?
+    let swap = mul_checked(swap_mib, KIB * KIB)?
+    let available = smaller(free, total)
+    Option.Some(MemorySnapshot {
+        total_bytes: total,
+        available_bytes: available,
+        swap_used_bytes: swap,
+        pressure: pressure_from_available(total, available),
+        estimated: false,
+    })
+}
+
+priv fn run_tool(program: str, args: [str], move env: Option<Vec<str>>) -> Option<str> needs { std.sys.Process } {
     let cmd = std.sys.command(program)
     for a in args {
         std.sys.arg(mut cmd, a)
     }
-    cmd.env = .Some(["LC_ALL=C"])
+    cmd.env = move env
     try {
         let out = std.sys.Process.run_status(cmd)?
         match out.status {
@@ -220,6 +271,10 @@ priv fn tool_output(program: str, args: [str]) -> Option<str> needs { std.sys.Pr
     } catch {
         std.sys.IoError { .. } => Option.None,
     }
+}
+
+priv fn tool_output(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    run_tool(program, args, .Some(["LC_ALL=C"]))
 }
 
 priv fn proc_text(path: str) -> Option<str> needs { std.sys.Fs } {
@@ -242,10 +297,20 @@ priv fn linux_memory() -> Option<MemorySnapshot> needs { std.sys.Fs } {
     parse_linux_memory(meminfo, proc_text("/proc/pressure/memory") ?? "")
 }
 
+priv fn windows_memory() -> Option<MemorySnapshot> needs { std.sys.Process } {
+    let args: [str; 4] = ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_MEMORY_SCRIPT]
+    let out = match run_tool("powershell.exe", args, .None) {
+        .Some(text) => text,
+        .None => run_tool("pwsh.exe", args, .None)?,
+    }
+    parse_windows_memory(out)
+}
+
 pub fn memory_snapshot() -> MemorySnapshot needs { std.sys.Process, std.sys.Fs } {
     let measured: Option<MemorySnapshot> = match std.os.target() {
         .MacOs => macos_memory(),
         .Linux => linux_memory(),
+        .Windows => windows_memory(),
         _ => Option.None,
     }
     measured ?? conservative_snapshot()

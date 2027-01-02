@@ -37,7 +37,10 @@ priv fn restore_destination(dest: str, backup: str) needs { std.sys.Fs } {
     if backup.is_empty() {
         remove_quiet(dest)
     } else {
-        let _: Result<(), std.sys.IoError> = try std.sys.Fs.rename(backup, dest)
+        match (try std.sys.Fs.rename(backup, dest)) {
+            .Ok(_) => {},
+            .Err(_) => {},
+        }
     }
 }
 
@@ -105,13 +108,15 @@ priv fn discard_staging(root: str) needs { std.sys.Fs } {
 priv fn hold_outputs(move staging: Staging, store: CasStore) -> Staging needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
     if !staging.direct { return move staging }
     let held: Vec<str> = []
-    try {
-        std.sys.Fs.make_dir_all(store.path("tmp"))?
-    } catch {
-        std.sys.IoError { .. } => {}
+    match (try std.sys.Fs.make_dir_all(store.path("tmp"))) {
+        .Ok(_) => {},
+        .Err(_) => {},
     }
     for output in staging.outputs {
-        let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(parent_of(output.dest))
+        match (try std.sys.Fs.make_dir_all(parent_of(output.dest))) {
+            .Ok(_) => {},
+            .Err(_) => {},
+        }
         let present = try {
             match entry_kind(output.dest)? {
                 .Some(kind) => !(kind is .Dir),
@@ -129,7 +134,10 @@ priv fn hold_outputs(move staging: Staging, store: CasStore) -> Staging needs { 
                 std.sys.IoError { .. } => held.push(""),
             }
         } else {
-            let _: Result<(), std.sys.IoError> = try std.sys.write_text(output.dest, "")
+            match (try std.sys.write_text(output.dest, "")) {
+                .Ok(_) => {},
+                .Err(_) => {},
+            }
             held.push("")
         }
     }
@@ -143,7 +151,10 @@ priv fn restore_held(staging: Staging) needs { std.sys.Fs } {
         if i >= staging.held.len() || staging.held[i].is_empty() {
             restore_destination(staging.outputs[i].dest, "")
         } else {
-            let _: Result<u64, std.sys.IoError> = try std.sys.Fs.copy_file_with(staging.held[i], staging.outputs[i].dest, std.sys.CopyOptions { overwrite: .Replace, mode: .Preserve })
+            match (try std.sys.Fs.copy_file_with(staging.held[i], staging.outputs[i].dest, std.sys.CopyOptions { overwrite: .Replace, mode: .Preserve })) {
+                .Ok(_) => {},
+                .Err(_) => {},
+            }
             remove_quiet(staging.held[i])
         }
     }
@@ -185,7 +196,7 @@ priv fn staged_args(args: [str], outputs: Vec<StagedOutput>, redirected: bool) -
     rewritten
 }
 
-priv fn fresh_staging(root: str, shown: Vec<str>, dests: Vec<str>) -> Vec<StagedOutput> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+priv fn fresh_staging(root: str, shown: Vec<str>, dests: Vec<str>) -> Vec<StagedOutput> needs { std.os.Libc } fails { std.sys.IoError } {
     let outputs: Vec<StagedOutput> = []
     for i in 0..shown.len() {
         if file_name_of(shown[i]).is_none() { fail std.sys.io(.Invalid, shown[i]) }
@@ -223,14 +234,19 @@ priv fn shown_dir(shown: str) -> str {
     shown[0..shown.len() - name.len()].clone()
 }
 
+priv fn copy_slice_vec(data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    out.push_bytes(data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
 priv fn as_unstaged(text: [u8], staging: Staging) -> Vec<u8> {
-    let current: Vec<u8> = [b for b in text]
+    let current = copy_slice_vec(text)
     if staging.direct {
-        let rewritten: Vec<u8> = [b for b in current]
         for output in staging.outputs {
-            rewritten = replace_bytes(rewritten.view_of(), output.dest, output.shown)
+            current = replace_bytes(current.view_of(), output.dest, output.shown)
         }
-        return rewritten
+        return current
     }
     for output in staging.outputs {
         current = replace_bytes(current.view_of(), output.at, output.shown)

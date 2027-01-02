@@ -48,6 +48,22 @@ priv struct ToolHost {
     os: std.os.Os
     root: str
     developer: str
+    arch: vein_sys.Arch = .Unknown
+}
+
+priv fn oldest_llvm(host: ToolHost) -> u64 {
+    if host.os is .Linux && host.arch is .Aarch64 { 18 } else { OLDEST_LLVM }
+}
+
+priv fn current_host_arch() -> vein_sys.Arch needs { std.sys.Env } {
+    let cpu = if std.os.target() is .Windows { std.os.host_arch_raw() } else { std.os.host_arch() }
+    match cpu {
+        .Some(known) => match known {
+            .Aarch64 => .Aarch64,
+            .X86_64 => .X86_64,
+        },
+        .None => .Unknown,
+    }
 }
 
 priv fn program_path(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
@@ -57,32 +73,35 @@ priv fn program_path(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs }
     }
 }
 
-priv fn add_tool(mut tools: Vec<HostTool>, slot: str, path: str) {
-    for tool in tools {
-        if tool.path == path { return }
-    }
+priv fn add_tool(mut tools: Vec<HostTool>, mut seen: Set<str>, slot: str, path: str) {
+    if !seen.insert(path.clone()) { return }
     tools.push(HostTool { slot: slot.clone(), path: path.clone() })
 }
 
-priv fn add_fixed(mut tools: Vec<HostTool>, host: ToolHost, path: str) {
-    add_tool(mut tools, path, "${host.root}$path")
+priv fn add_fixed(mut tools: Vec<HostTool>, mut seen: Set<str>, host: ToolHost, path: str) {
+    add_tool(mut tools, mut seen, path, "${host.root}$path")
 }
 
-priv fn versioned(names: str) -> Vec<str> {
+priv fn versioned(names: str, oldest: u64) -> Vec<str> {
     let all: Vec<str> = []
     for name in names.split(" ") {
-        for version in OLDEST_LLVM..=NEWEST_LLVM {
+        for version in oldest..=NEWEST_LLVM {
             all.push("$name-$version")
         }
     }
     all
 }
 
-priv fn clang_major(name: str) -> Option<u64> {
-    if !name.starts_with("clang-") || name.len() == 6 { return .None }
-    for i in 6..name.len() {
-        if name.byte(i) < '0' || name.byte(i) > '9' { return .None }
+priv fn is_ascii_digits(bytes: [u8], from: u64) -> bool {
+    if from >= bytes.len() { return false }
+    for b in bytes[from..bytes.len()] {
+        if b < '0' || b > '9' { return false }
     }
+    true
+}
+
+priv fn clang_major(name: str) -> Option<u64> {
+    if !name.starts_with("clang-") || !is_ascii_digits(name, 6) { return .None }
     try {
         .Some(std.num.parse_u64(name[6..name.len()])?)
     } catch {
@@ -91,7 +110,8 @@ priv fn clang_major(name: str) -> Option<u64> {
     }
 }
 
-priv fn newest_versioned_clang() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+priv fn scan_path_tools(wanted: Set<str>, oldest: u64) -> (Map<str, str>, Option<str>) needs { std.sys.Env, std.sys.Fs } {
+    let found: Map<str, str> = Map.new()
     let major: u64 = 0
     let best: Option<str> = .None
     for dir in vein_sys.search_path_dirs() {
@@ -101,71 +121,92 @@ priv fn newest_versioned_clang() -> Option<str> needs { std.sys.Env, std.sys.Fs 
             std.sys.IoError { .. } => continue,
         }
         for entry in entries {
-            let .Some(found) = clang_major(entry.name) else { continue }
+            let want_tool = wanted.contains(entry.name) && !found.contains_str(entry.name)
+            let clang_ver = clang_major(entry.name)
+            let better_clang = match clang_ver {
+                .Some(ver) => ver >= oldest && ver > major,
+                .None => false,
+            }
+            if !want_tool && !better_clang { continue }
             let candidate = std.path.join(dir, entry.name)
-            if found > major && executable_at(candidate) {
-                major = found
+            if !executable_at(candidate) { continue }
+            if want_tool {
+                found.insert(entry.name.clone(), candidate.clone())
+            }
+            if clang_ver is .Some(ver) && ver >= oldest && ver > major {
+                major = ver
                 best = .Some(candidate.clone())
             }
         }
     }
-    best
+    (found, best)
 }
 
-priv fn add_chosen_tools(mut tools: Vec<HostTool>, mut compilers: Vec<str>) needs { std.sys.Env, std.sys.Fs } {
+priv fn newest_versioned_clang() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let empty: Set<str> = Set.new()
+    scan_path_tools(empty, oldest_llvm(live_tool_host())).1
+}
+
+priv fn add_chosen_tools(mut tools: Vec<HostTool>, mut seen: Set<str>, mut compilers: Vec<str>) needs { std.sys.Env, std.sys.Fs } {
     for name in ENV_COMPILERS.split(" ") {
         let .Some(chosen) = std.sys.Env.var(name) else { continue }
         let .Some(found) = program_path(chosen) else { continue }
-        add_tool(mut tools, "env:$name", found)
+        add_tool(mut tools, mut seen, "env:$name", found)
         compilers.push(found.clone())
     }
 }
 
-priv fn add_apple_tools(mut tools: Vec<HostTool>, developer: str) needs { std.sys.Env, std.sys.Fs } {
+priv fn add_apple_tools(mut tools: Vec<HostTool>, mut seen: Set<str>, developer: str) needs { std.sys.Env, std.sys.Fs } {
     for tool in APPLE_TOOLS.split(" ") {
-        add_tool(mut tools, "developer:$tool", std.path.join(developer, tool))
+        add_tool(mut tools, mut seen, "developer:$tool", std.path.join(developer, tool))
     }
     for name in ["clang", "ld"] {
-        if program_path(name) is .Some(found) { add_tool(mut tools, "path:$name", found) }
+        if program_path(name) is .Some(found) { add_tool(mut tools, mut seen, "path:$name", found) }
     }
 }
 
-priv fn add_unix_tools(mut tools: Vec<HostTool>, host: ToolHost, mut compilers: Vec<str>) needs { std.sys.Env, std.sys.Fs } {
+priv fn add_unix_tools(mut tools: Vec<HostTool>, mut seen: Set<str>, host: ToolHost, mut compilers: Vec<str>) needs { std.sys.Env, std.sys.Fs } {
+    let oldest = oldest_llvm(host)
     let names: Vec<str> = [n.clone() for n in LINKER_NAMES.split(" ")]
     for name in BINUTILS_NAMES.split(" ") {
         names.push(name.clone())
     }
-    for name in versioned(VERSIONED_NAMES) {
+    for name in versioned(VERSIONED_NAMES, oldest) {
         names.push(name.clone())
     }
+    let wanted: Set<str> = Set.new()
     for name in names {
-        if program_path(name) is .Some(found) {
-            add_tool(mut tools, "path:$name", found)
-            if name == "cc" || name == "clang" { compilers.push(found.clone()) }
+        let _ = wanted.insert(name.clone())
+    }
+    let (found, newest_clang) = scan_path_tools(wanted, oldest)
+    for name in names {
+        if found.lookup_str(name) is .Some(path) {
+            add_tool(mut tools, mut seen, "path:$name", path)
+            if name == "cc" || name == "clang" { compilers.push(path.clone()) }
         }
     }
-    if newest_versioned_clang() is .Some(clang) {
-        add_tool(mut tools, "path:newest-clang", clang)
+    if newest_clang is .Some(clang) {
+        add_tool(mut tools, mut seen, "path:newest-clang", clang)
         compilers.push(clang.clone())
     }
     for dir in ["/usr/bin", "/bin"] {
         for name in names {
-            add_fixed(mut tools, host, "$dir/$name")
+            add_fixed(mut tools, mut seen, host, "$dir/$name")
         }
     }
-    for version in OLDEST_LLVM..=NEWEST_LLVM {
+    for version in oldest..=NEWEST_LLVM {
         for name in KEG_NAMES.split(" ") {
-            add_fixed(mut tools, host, "/usr/lib/llvm-$version/bin/$name")
+            add_fixed(mut tools, mut seen, host, "/usr/lib/llvm-$version/bin/$name")
         }
     }
     let siblings: Vec<str> = [n.clone() for n in SIBLING_NAMES.split(" ")]
-    for name in versioned(SIBLING_NAMES) {
+    for name in versioned(SIBLING_NAMES, oldest) {
         siblings.push(name.clone())
     }
     for compiler in compilers {
         for name in siblings {
             let beside = std.path.join(parent_of(compiler), name)
-            if path_exists(beside) { add_tool(mut tools, "sibling:$name", beside) }
+            if path_exists(beside) { add_tool(mut tools, mut seen, "sibling:$name", beside) }
         }
     }
 }
@@ -187,16 +228,16 @@ priv fn windows_llvm_dirs(userprofile: str) -> Vec<str> {
     dirs
 }
 
-priv fn add_libllvm(mut tools: Vec<HostTool>, host: ToolHost, compiler_dir: str, compilers: Vec<str>) needs { std.sys.Env } {
+priv fn add_libllvm(mut tools: Vec<HostTool>, mut seen: Set<str>, host: ToolHost, compiler_dir: str, compilers: Vec<str>) needs { std.sys.Env } {
     match host.os {
         .Linux => {
             for path in LINUX_LIBLLVM {
-                add_fixed(mut tools, host, path)
+                add_fixed(mut tools, mut seen, host, path)
             }
         }
         .MacOs => {
             for path in MACOS_LIBLLVM {
-                add_fixed(mut tools, host, path)
+                add_fixed(mut tools, mut seen, host, path)
             }
         }
         .Windows => {
@@ -208,11 +249,11 @@ priv fn add_libllvm(mut tools: Vec<HostTool>, host: ToolHost, compiler_dir: str,
                 beside.push(dir.clone())
             }
             for dir in beside {
-                add_tool(mut tools, "beside:LLVM-C.dll", std.path.join(dir, "LLVM-C.dll"))
+                add_tool(mut tools, mut seen, "beside:LLVM-C.dll", std.path.join(dir, "LLVM-C.dll"))
             }
             for dir in windows_llvm_dirs(std.sys.Env.var("USERPROFILE") ?? "") {
                 for name in WINDOWS_LLVM_NAMES.split(" ") {
-                    add_fixed(mut tools, host, "$dir\\$name")
+                    add_fixed(mut tools, mut seen, host, "$dir\\$name")
                 }
             }
         }
@@ -222,15 +263,17 @@ priv fn add_libllvm(mut tools: Vec<HostTool>, host: ToolHost, compiler_dir: str,
 
 priv fn host_tools(host: ToolHost, compiler_dir: str) -> Vec<HostTool> needs { std.sys.Env, std.sys.Fs } {
     let tools: Vec<HostTool> = []
+    let seen: Set<str> = Set.new()
     let compilers: Vec<str> = []
-    add_chosen_tools(mut tools, mut compilers)
-    if path_exists(host.developer) {
-        add_apple_tools(mut tools, host.developer)
+    add_chosen_tools(mut tools, mut seen, mut compilers)
+    let developer_exists = path_exists(host.developer)
+    if developer_exists {
+        add_apple_tools(mut tools, mut seen, host.developer)
     } else {
-        add_unix_tools(mut tools, host, mut compilers)
+        add_unix_tools(mut tools, mut seen, host, mut compilers)
     }
-    if host.os is .MacOs || !path_exists(host.developer) {
-        add_libllvm(mut tools, host, compiler_dir, compilers)
+    if host.os is .MacOs || !developer_exists {
+        add_libllvm(mut tools, mut seen, host, compiler_dir, compilers)
     }
     tools
 }
@@ -238,5 +281,5 @@ priv fn host_tools(host: ToolHost, compiler_dir: str) -> Vec<HostTool> needs { s
 priv fn live_tool_host() -> ToolHost needs { std.sys.Env, std.sys.Fs } {
     let selected: str = std.sys.Env.var("DEVELOPER_DIR") ?? "/var/db/xcode_select_link"
     let developer: str = if path_exists(selected) { selected } else { "/Library/Developer/CommandLineTools" }
-    ToolHost { os: std.os.target(), root: "", developer }
+    ToolHost { os: std.os.target(), root: "", developer, arch: current_host_arch() }
 }

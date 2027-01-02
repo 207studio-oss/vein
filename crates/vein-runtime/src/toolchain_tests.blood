@@ -74,7 +74,7 @@ priv fn check_discovery(root: str) needs { std.os.Libc, std.sys.Fs, std.sys.Env,
         let local = check_exe(root, "home/.local/bin/vein-blood-driver")
         check_program(local, "exit 0")?
         let installed: Vec<(str, str)> = [("PATH", search.clone()), ("HOME", std.path.join(root, "home"))]
-        check_that(check_found(.None, installed.clone())? == std.sys.Fs.resolve(local)?, "the driver under an absolute HOME")?
+        check_that(check_found(.None, installed)? == std.sys.Fs.resolve(local)?, "the driver under an absolute HOME")?
         check_that(check_found(exe, installed)? == std.sys.Fs.resolve(beside)?, "beside the executable comes first")?
         check_that(check_origin(exe, [("PATH", search.clone())])? == .Installed, "installed origin")?
         check_that(check_origin(exe, [("PATH", search.clone()), ("VEIN_DRIVER", "0")])? == .PathDriverDisabled, "disabled origin")?
@@ -90,12 +90,8 @@ priv fn check_banner_compiler(path: str, log: str, version: str) needs { std.sys
 }
 
 priv fn check_probes(log: str) -> Vec<str> needs { std.sys.Fs } {
-    let text: str = try {
-        std.sys.Fs.read_text(log)?
-    } catch {
-        std.sys.IoError { .. } => "",
-        std.Malformed { .. } => "",
-    }
+    let text_opt: Option<str> = try std.sys.Fs.read_text(log)
+    let text: str = text_opt ?? ""
     [line.clone() for line in text.split("\n") if !line.is_empty()]
 }
 

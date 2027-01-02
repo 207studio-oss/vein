@@ -30,7 +30,7 @@ priv fn check_fake(home: str, ws: str, compiler: str, command: str, lock_ms: str
         provide { std.sys.Env.Overlay(patch) } {
             let args = command.split(" ")
             let outcome = run_blood(args.view_of(), ws, store)?
-            "${outcome.disposition.name()} exit=${outcome.exit_code} out=${check_text(outcome.stdout.clone()).trim()} err=${check_text(outcome.stderr.clone()).trim()} note=${outcome.note}"
+            "${outcome.disposition.name()} exit=${outcome.exit_code} out=${check_text(outcome.stdout).trim()} err=${check_text(outcome.stderr).trim()} note=${outcome.note}"
         }
     } catch {
         DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } | DriverError.Configuration { detail, .. } => "driver error: $detail",
@@ -79,13 +79,13 @@ priv fn check_take_ordinary_path(store: CasStore) needs { std.sys.Fs } fails { s
     std.sys.Fs.make_dir_all(store.path("generations/seed"))?
 }
 
-priv fn check_change_during_compile(change: str, expected: str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, CheckFailed } {
+priv fn check_change_during_compile(change: str, expected: str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, CheckFailed } {
     for ordinary in [false, true] {
         check_change_on_path(change, expected, ordinary)?
     }
 }
 
-priv fn check_change_on_path(change: str, expected: str, ordinary: bool) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, CheckFailed } {
+priv fn check_change_on_path(change: str, expected: str, ordinary: bool) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, CheckFailed } {
     let t = std.test.TempDir.with_prefix("vein-during")?
     defer std.test.TempDir.close_quiet(move t)
     let home = std.path.join(t.path(), "home")
@@ -389,7 +389,7 @@ test "vein_runtime output lock directory must be private and our own" {
 
 const BUILDING_COMPILER: str = "#!/bin/sh\ntools=$(cd \"$(dirname \"$0\")\" && pwd)\nmkdir -p .blood/store-main/k2\necho head > .blood/store-main/k2/HEAD\nif [ -e \"$$tools/during\" ]; then . \"$$tools/during\"; fi\necho ok\n"
 
-priv fn check_snapshots(command: str, during: str, ephemeral: str, ordinary: bool) -> (u64, str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, DriverError, vein_sys.ProcessError, CheckFailed } {
+priv fn check_snapshots(command: str, during: str, ephemeral: str, ordinary: bool) -> (u64, str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, DriverError, vein_sys.ProcessError } {
     let t = std.test.TempDir.with_prefix("vein-snapshot-policy")?
     defer std.test.TempDir.close_quiet(move t)
     let store = check_store(std.path.join(t.path(), "home"))?
@@ -448,7 +448,7 @@ test "vein_runtime an ephemeral run is not hydrated" {
     }
 }
 
-priv fn check_claim(table: LeaseTable, name: str, results: std.sync.Channel<str>, release: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn check_claim(table: LeaseTable, name: str, results: std.sync.Channel<str>, release: str) needs { std.sys.Fs, std.sys.Clock } {
     try {
         match table.try_admit_solo(check_request(name, 100))? {
             .Acquired(guard, _) => {
@@ -497,13 +497,14 @@ test "vein_runtime solo admission lets only one of two simultaneous arrivals thr
     }
 }
 
+@derive(Copy)
 priv struct Probed { times: u64 }
 
 priv fn check_forbidden_budget() -> vein_core.Budget fails { Probed } {
     fail Probed { times: 1 }
 }
 
-priv fn check_probe_use(table: LeaseTable, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn check_probe_use(table: LeaseTable, name: str) -> str needs { std.sys.Fs, std.sys.Clock } {
     try {
         let (guard, admission) = table.admit(check_request(name, 100), 1000) { check_forbidden_budget()? }?
         LeaseGuard.release(move guard)

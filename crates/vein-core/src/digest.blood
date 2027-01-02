@@ -33,7 +33,7 @@ pub fn Digest.to_hex(d: Digest) -> str {
         out.push_byte(hex_char(b >> 4))
         out.push_byte(hex_char(b & 15))
     }
-    std.text.from_utf8_slice(out.view_of()) ?? ""
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 priv fn nibble(b: u8) -> u8 fails { DigestError } {
@@ -43,11 +43,12 @@ priv fn nibble(b: u8) -> u8 fails { DigestError } {
 }
 
 pub fn Digest.from_hex(hex: str) -> Digest fails { DigestError } {
-    if hex.len() != 64 { fail DigestError.InvalidLength(hex.len()) }
+    let bytes: [u8] = hex
+    if bytes.len() != 64 { fail DigestError.InvalidLength(bytes.len()) }
     let out: [u8; 32] = [0; 32]
     for i in 0..32 {
-        let hi = nibble(hex.byte(i * 2))?
-        let lo = nibble(hex.byte(i * 2 + 1))?
+        let hi = nibble(bytes[i * 2])?
+        let lo = nibble(bytes[i * 2 + 1])?
         out[i] = (hi << 4) | lo
     }
     Digest { bytes: out }

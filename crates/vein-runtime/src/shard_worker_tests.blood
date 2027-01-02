@@ -49,7 +49,7 @@ priv fn check_get_text(url: str, token: str) -> (u64, str) needs { std.sys.Net, 
     }
 }
 
-priv fn check_serve_shard(roots: std.sync.Channel<(str, Option<WorkerIdentity>)>, ports: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+priv fn check_serve_shard(roots: std.sync.Channel<(str, Option<WorkerIdentity>)>, ports: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     try {
         let (root, worker) = roots.recv()?
         let store = CasStore.open(root)?
@@ -108,7 +108,7 @@ test "vein_runtime shard worker serves worker-info and compiles + caches identic
             let remote_o = std.path.join(t.path(), "remote.o")
             let local_o = std.path.join(t.path(), "local.o")
             check_write(ll_file, TINY_IR)?
-            let remote_patch = std.sys.EnvPatch.new().set("VEIN_MATCHED_WORKERS", base.clone())?.set("VEIN_WORKERS_TOKEN", "sesame")?.set("VEIN_LOCAL_CC", "clang")?
+            let remote_patch = std.sys.EnvPatch.new().set("VEIN_MATCHED_WORKERS", base)?.set("VEIN_WORKERS_TOKEN", "sesame")?.set("VEIN_LOCAL_CC", "clang")?
             provide { std.sys.Env.Overlay(remote_patch) } {
                 let args: [str; 7] = ["-c", "-O2", target.clone(), "-o", remote_o.clone(), "--", ll_file.clone()]
                 let out = run_shard_cc(args)?
@@ -129,7 +129,7 @@ test "vein_runtime shard worker serves worker-info and compiles + caches identic
                 let blood_flags: [str; 10] = ["-O3", "-march=x86-64-v3", "-ffp-contract=off", "-Wno-override-module", "-ffunction-sections", "-fdata-sections", "-faddrsig", "-Werror=frame-larger-than", "-fPIC", "--target=x86_64-unknown-linux-gnu"]
                 let blood_remote = std.path.join(t.path(), "blood-remote.o")
                 let blood_local = std.path.join(t.path(), "blood-local.o")
-                let blood_patch = std.sys.EnvPatch.new().set("VEIN_MATCHED_WORKERS", base.clone())?.set("VEIN_WORKERS_TOKEN", "sesame")?.set("VEIN_LOCAL_CC", "clang")?.set("VEIN_LOCAL_WEIGHT", "0")?
+                let blood_patch = std.sys.EnvPatch.new().set("VEIN_MATCHED_WORKERS", base)?.set("VEIN_WORKERS_TOKEN", "sesame")?.set("VEIN_LOCAL_CC", "clang")?.set("VEIN_LOCAL_WEIGHT", "0")?
                 provide { std.sys.Env.Overlay(blood_patch) } {
                     let args: [str; 15] = ["-c", "-O3", "-march=x86-64-v3", "-ffp-contract=off", "-Wno-override-module", "-ffunction-sections", "-fdata-sections", "-faddrsig", "-Werror=frame-larger-than", "-fPIC", "--target=x86_64-unknown-linux-gnu", "-o", blood_remote.clone(), "--", ll_file.clone()]
                     let out = run_shard_cc(args)?
@@ -137,7 +137,7 @@ test "vein_runtime shard worker serves worker-info and compiles + caches identic
                 }
                 let local_cc = vein_sys.CommandSpec.new("clang")
                 local_cc.arg("-c")
-                for flag in blood_flags { local_cc.arg(flag.clone()) }
+                for flag in blood_flags { local_cc.arg(flag) }
                 local_cc.arg("-o")
                 local_cc.arg(blood_local.clone())
                 local_cc.arg("--")

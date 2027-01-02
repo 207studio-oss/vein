@@ -28,19 +28,19 @@ priv fn identity_objects(dir: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { 
 
 priv fn identity_build(program: str, args: [str], ws: str, home: str, obj_dir: str, workers: str, blood_cc: str) -> vein_sys.ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { vein_sys.ProcessError } {
     let spec = vein_sys.CommandSpec.new(program)
-    for arg in args { spec.arg(arg.clone()) }
+    for arg in args { spec.arg(arg) }
     spec.cwd = ws.clone()
     spec.env("VEIN_DRIVER", "0")
     spec.env("VEIN_DAEMON", "0")
     spec.env("VEIN_FORK", "0")
     spec.env("VEIN_LOG", "1")
-    spec.env("BLOOD_OBJ_CACHE", obj_dir.clone())
-    if !home.is_empty() { spec.env("VEIN_HOME", home.clone()) }
+    spec.env("BLOOD_OBJ_CACHE", obj_dir)
+    if !home.is_empty() { spec.env("VEIN_HOME", home) }
     if !workers.is_empty() {
-        spec.env("VEIN_WORKERS", workers.clone())
+        spec.env("VEIN_WORKERS", workers)
         spec.env("VEIN_WORKERS_TOKEN", "sesame")
     }
-    if !blood_cc.is_empty() { spec.env("BLOOD_CC", blood_cc.clone()) }
+    if !blood_cc.is_empty() { spec.env("BLOOD_CC", blood_cc) }
     vein_sys.run_command(spec)?
 }
 
@@ -53,7 +53,11 @@ priv fn identity_wait_health(port: u64) -> bool needs { std.sys.Process, std.sys
         let ok = try {
             vein_sys.run_command(spec)?.exit_code == 0
         } catch {
-            _ => false,
+            vein_sys.ProcessError.Io { .. }
+            | vein_sys.ProcessError.Spawn { .. }
+            | vein_sys.ProcessError.ProgramNotFound { .. }
+            | vein_sys.ProcessError.BadWorkingDirectory { .. }
+            | vein_sys.ProcessError.BadEnvironment { .. } => false,
         }
         if ok { return true }
         if std.sys.Clock.now() - started > 5_000_000_000 { return false }
@@ -73,7 +77,7 @@ test "vein_cli linux VEIN_WORKERS keeps stock blood objects and binary byte-iden
         let stock_ws = std.path.join(t.path(), "stock")
         let stock_obj_dir = std.path.join(t.path(), "objs-stock")
         identity_workspace(stock_ws)?
-        let stock = identity_build(blood.clone(), ["build", "--release", "parity.main", "-o", "parity-bin"], stock_ws.clone(), "", stock_obj_dir.clone(), "", "")?
+        let stock = identity_build(blood, ["build", "--release", "parity.main", "-o", "parity-bin"], stock_ws, "", stock_obj_dir, "", "")?
         assert stock.exit_code == 0
         let stock_bin = std.sys.Fs.read(std.path.join(stock_ws, "parity-bin"))?
         let stock_objs = identity_objects(stock_obj_dir)?
@@ -82,7 +86,7 @@ test "vein_cli linux VEIN_WORKERS keeps stock blood objects and binary byte-iden
         let serve_dir = std.path.join(t.path(), "serve")
         std.sys.Fs.make_dir_all(serve_dir)?
         let port: u64 = 17991
-        let cmd = std.sys.command(vein.clone())
+        let cmd = std.sys.command(vein)
         cmd.args = ["serve", "--bind", "127.0.0.1:$port", "--dir", serve_dir, "--token", "sesame"]
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
             stdin: .Null,
@@ -98,7 +102,7 @@ test "vein_cli linux VEIN_WORKERS keeps stock blood objects and binary byte-iden
         let worker_ws = std.path.join(t.path(), "workers")
         let worker_obj_dir = std.path.join(t.path(), "objs-workers")
         identity_workspace(worker_ws)?
-        let remote = identity_build(vein.clone(), ["blood", "build", "--release", "parity.main", "-o", "parity-bin"], worker_ws.clone(), std.path.join(t.path(), "home"), worker_obj_dir.clone(), workers.clone(), "")?
+        let remote = identity_build(vein, ["blood", "build", "--release", "parity.main", "-o", "parity-bin"], worker_ws, std.path.join(t.path(), "home"), worker_obj_dir, workers, "")?
         assert remote.exit_code == 0
         assert std.sys.Fs.read(std.path.join(worker_ws, "parity-bin"))? == stock_bin
         assert identity_objects(worker_obj_dir)? == stock_objs
@@ -106,7 +110,7 @@ test "vein_cli linux VEIN_WORKERS keeps stock blood objects and binary byte-iden
         let clang_ws = std.path.join(t.path(), "clang-stock")
         let clang_obj_dir = std.path.join(t.path(), "objs-clang-stock")
         identity_workspace(clang_ws)?
-        let clang_stock = identity_build(blood, ["build", "--release", "parity.main", "-o", "parity-bin"], clang_ws.clone(), "", clang_obj_dir.clone(), "", clang.clone())?
+        let clang_stock = identity_build(blood, ["build", "--release", "parity.main", "-o", "parity-bin"], clang_ws, "", clang_obj_dir, "", clang)?
         assert clang_stock.exit_code == 0
         let clang_bin = std.sys.Fs.read(std.path.join(clang_ws, "parity-bin"))?
         let clang_objs = identity_objects(clang_obj_dir)?
@@ -115,7 +119,7 @@ test "vein_cli linux VEIN_WORKERS keeps stock blood objects and binary byte-iden
         let clang_worker_ws = std.path.join(t.path(), "clang-workers")
         let clang_worker_obj_dir = std.path.join(t.path(), "objs-clang-workers")
         identity_workspace(clang_worker_ws)?
-        let clang_remote = identity_build(vein, ["blood", "build", "--release", "parity.main", "-o", "parity-bin"], clang_worker_ws.clone(), std.path.join(t.path(), "home-clang"), clang_worker_obj_dir.clone(), workers, clang)?
+        let clang_remote = identity_build(vein, ["blood", "build", "--release", "parity.main", "-o", "parity-bin"], clang_worker_ws, std.path.join(t.path(), "home-clang"), clang_worker_obj_dir, workers, clang)?
         assert clang_remote.exit_code == 0
         assert std.sys.Fs.read(std.path.join(clang_worker_ws, "parity-bin"))? == clang_bin
         assert identity_objects(clang_worker_obj_dir)? == clang_objs

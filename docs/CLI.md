@@ -164,14 +164,14 @@ Generates a 41-file, 361-function Blood project in a temporary directory and mea
 
 ### What is cached
 
-Only these subcommands are cacheable. Global flags may come before the subcommand: `--color V`, `--format V`, `--json`, `--no-color`, `--all-errors`.
+Only these subcommands are cacheable. Global flags may come before the subcommand: `--color V`, `--format V`, `--json`, `--no-color`, `--all-errors`, `--frozen`, `--offline`.
 
 | Subcommand | Flags that take a value | Switches |
 | :--- | :--- | :--- |
-| `build` | `-o`, `--emit` (`exe`, `dylib`, `cdylib`, `staticlib`), `--opt`, `--lto`, `--pgo` (only `off`), `--emit-header`, `--rt-prefix`, `--state-type`, `--target` (the host's OS only) | `--dev`, `--release`, `--asan`, `--tsan`, `--ubsan` |
-| `check` | none | none |
-| `test` | `-k`, `--tag`, `--skip-tag`, `--engine`, `--timeout`, `--slowest`, `--trials`, `--shrink-probes` | `--exact`, `-x`, `--fail-fast`, `--all-reaching`, `--list`, `--dev`, `--release`, `--guard` (also `--guard=…`), `--asan`, `--tsan`, `--ubsan`, `--show-output` |
-| `lint` | `--entry` | `--dead`, `--dry-run` |
+| `build` | `-o`, `--emit` (`exe`, `dylib`, `cdylib`, `staticlib`), `--opt`, `--lto`, `--pgo` (only `off`), `--emit-header`, `--rt-prefix`, `--state-type`, `--symbols`, `--wasm-stack-size`, `--target` (the host's OS only) | `--dev`, `--release`, `--asan`, `--tsan`, `--ubsan`, `--export-rt`, `--frozen`, `--offline` |
+| `check` | none | `--frozen`, `--offline` |
+| `test` | `-k`, `--tag`, `--skip-tag`, `--engine`, `--timeout`, `--slowest`, `--trials`, `--shrink-probes` | `--exact`, `-x`, `--fail-fast`, `--all-reaching`, `--list`, `--dev`, `--release`, `--guard` (also `--guard=…`), `--asan`, `--tsan`, `--ubsan`, `--show-output`, `--frozen`, `--offline` |
+| `lint` | `--entry` | `--dead`, `--dry-run`, `--frozen`, `--offline` |
 
 Positional arguments are allowed (one entry at most for `build`) and must stay inside the workspace. `build --json` needs `-o`, because the output name cannot be recovered from JSON output. Everything else, including `blood run`, `blood lint --fix`, `blood pkg …` and any unlisted flag, is a bypass.
 
@@ -204,14 +204,14 @@ The note on a `bypass` line is one of:
 | `not a cacheable subcommand` | Not `build`, `check`, `test` or `lint` |
 | `unsupported flag: <flag>`, `unsupported value for <flag>`, `flag is missing its value: <flag>` | See [What is cached](#what-is-cached) |
 | `more than one entry`, `output name is not recoverable from --json` | `build` restrictions |
-| `<NAME> points at inputs VEIN cannot trace` | One of `BLOOD_DB`, `BLOOD_STD_STORE`, `BLOOD_SYSROOT`, `BLOOD_STD_SNAPSHOT`, `BLOOD_REPO_ROOT`, `BLOOD_PGO_GENERATE`, `BLOOD_PGO_USE`, `BLOOD_MUSL_SYSROOT`, `BLOOD_UPDATE_TEST_CTRL`, `BLOOD_LIBLLVM`, `BLOOD_LLVM_BIN`, `BLOOD_LLVM_DLL` is set |
+| `<NAME> points at inputs VEIN cannot trace` | One of `BLOOD_DB`, `BLOOD_STD_STORE`, `BLOOD_SYSROOT`, `BLOOD_STD_SNAPSHOT`, `BLOOD_REPO_ROOT`, `BLOOD_PGO_GENERATE`, `BLOOD_PGO_USE`, `BLOOD_MUSL_SYSROOT`, `BLOOD_UPDATE_TEST_CTRL`, `BLOOD_LIBLLVM`, `BLOOD_LLVM_BIN`, `BLOOD_LLVM_DLL`, `BLOOD_TOOLCHAIN_REPO`, or any `BLOOD_PKG_*` variable is set |
 | `the target is not this host's operating system: <target>` | See [What is cached](#what-is-cached) |
 | `BLOOD_NATIVE_TARGET retargets the host build` | A host build with `BLOOD_NATIVE_TARGET` set |
 | `BLOOD_CC does not name an executable file` | `BLOOD_CC` is a relative path, or resolves to no executable |
 | `environment entry <name> is not valid UTF-8` | VEIN cannot key it. The compiler still receives it byte for byte |
 | `not inside a Blood package`, `working directory is outside the workspace` | No `workspace.blood` or `package.blood` above the directory |
 | `operand is outside the workspace: <arg>`, `operand is another workspace: <arg>`, `output is outside the workspace: <path>` | Paths VEIN cannot trace or would write outside the checkout |
-| `native link inputs are not traced (<field>:)` | A manifest declares `c_sources`, `include_dirs`, `lib_dirs`, `ld_flags`, `c_flags`, `libs`, `frameworks`, `archives` or (on Windows) `windows: Windows { icon: … }` in `common` or in the target OS's block. Blocks for other OSes are ignored. On Windows, a `libs` list of standard OS/SDK import libraries such as `ntdll` is traced with the Windows SDK toolchain digest and does not bypass |
+| `native link inputs are not traced (<field>:)` | A manifest declares `c_sources`, `include_dirs`, `lib_dirs`, `ld_flags`, `c_flags`, `libs`, `frameworks`, `archives` or (on Windows) `windows: Windows { icon: … }` in `common`, in the target OS's block, or in an `Ffi.links` entry (`Link { target: ..., ... }`) matching the target OS (or without a recognized non-host `target`). Blocks and `Ffi.links` entries for other OSes are ignored. On Windows, a `libs` list of standard OS/SDK import libraries such as `ntdll` is traced with the Windows SDK toolchain digest and does not bypass |
 | `manifest refers outside the workspace: <value>` | A manifest string with `..` or an absolute path that leaves the workspace |
 | `manifest pins another toolchain (<pin>, the compiler reports <version>)` | A `toolchain:` pin differs from the compiler's own `--version`; Blood would run a different compiler |
 | `BLOOD_TOOLCHAIN names another version` | `BLOOD_TOOLCHAIN=X.Y.Z` differs from the compiler's version |

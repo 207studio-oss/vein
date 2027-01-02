@@ -176,7 +176,7 @@ priv fn ignored_watch_event(root: str, name: str, allowed: Vec<str>) -> bool {
     ignored_watch_name(watch_relative(root, name), allowed)
 }
 
-priv fn start_linux_watch(root: str, rules: WalkRules) -> CompileWatch needs { std.sys.Fs } {
+priv fn start_linux_watch(root: str, rules: WalkRules) -> CompileWatch needs { std.os.Libc, std.sys.Fs } {
     let handles = try {
         std.sys.pal_watch_linux_open()?
     } catch {
@@ -307,7 +307,7 @@ priv fn listed_names(root: str, rules: WalkRules) -> Vec<str> needs { std.sys.Fs
     found
 }
 
-priv fn start_compile_watch(root: str, rules: WalkRules) -> CompileWatch needs { std.sys.Fs } {
+priv fn start_compile_watch(root: str, rules: WalkRules) -> CompileWatch needs { std.os.Libc, std.sys.Fs } {
     let watch = if std.os.target() is .Linux {
         start_linux_watch(root, rules)
     } else if std.os.target() is .MacOs {
@@ -348,13 +348,9 @@ priv fn listed_marks(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
     let marks: Vec<str> = []
     for path in paths {
         let key = watch_norm(path)
-        try {
-            match follow_mark(path)? {
-                .Some(mark) => marks.push("$key|${mark_key(mark)}"),
-                .None => {},
-            }
-        } catch {
-            std.sys.IoError { .. } => {},
+        match (try follow_mark(path)) {
+            .Ok(.Some(mark)) => marks.push("$key|${mark_key(mark)}"),
+            .Ok(.None) | .Err(_) => {},
         }
     }
     marks
@@ -387,14 +383,13 @@ priv fn linux_event_name(buf: [u8], off: u64, name_len: u64) -> str {
         chars.push(buf[at])
         continue(at + 1)
     }
-    try {
-        std.text.from_utf8_slice(chars.view_of())?
-    } catch {
-        std.Malformed { .. } => "",
+    match (try std.text.from_utf8_slice(chars.view_of())) {
+        .Ok(text) => text,
+        .Err(_) => "",
     }
 }
 
-priv fn linux_watch_drain(mut watch: CompileWatch, allowed: Vec<str>) needs { std.sys.Fs } {
+priv fn linux_watch_drain(mut watch: CompileWatch, allowed: Vec<str>) needs { std.os.Libc, std.sys.Fs } {
     if watch.linux_ifd < 0 {
         watch.seen = true
         return
@@ -410,7 +405,7 @@ priv fn linux_watch_drain(mut watch: CompileWatch, allowed: Vec<str>) needs { st
             let name_len = (buf[off + 12].to_u32() | (buf[off + 13].to_u32() << 8) | (buf[off + 14].to_u32() << 16) | (buf[off + 15].to_u32() << 24)).to_u64()
             if (mask & 0x0000_4000) != 0 { watch.overflow = true }
             let name = linux_event_name(buf, off, name_len)
-            if !ignored_watch_event(watch.root, name, allowed) && !watch_event_stale(watch.root.clone(), watch.before_marks.clone(), name) { watch.seen = true }
+            if !ignored_watch_event(watch.root, name, allowed) && !watch_event_stale(watch.root, watch.before_marks, name) { watch.seen = true }
             let step = 16 + name_len
             if step == 0 || off + step > total { break }
             continue(off + step)
@@ -454,12 +449,11 @@ priv fn darwin_watch_drain(mut watch: CompileWatch, allowed: Vec<str>, wait: boo
             watch.overflow = true
             continue
         }
-        let name = try {
-            path.to_str()?
-        } catch {
-            std.Malformed { .. } => "",
+        let name = match (try path.to_str()) {
+            .Ok(text) => text,
+            .Err(_) => "",
         }
-        if !ignored_watch_event(watch.root, name, allowed) && !watch_event_stale(watch.root.clone(), watch.before_marks.clone(), name) { watch.seen = true }
+        if !ignored_watch_event(watch.root, name, allowed) && !watch_event_stale(watch.root, watch.before_marks, name) { watch.seen = true }
     }
 }
 
@@ -493,7 +487,7 @@ priv fn win_parse_disturbed(buf: [u8], basic: bool, root: str, before_marks: Vec
         if (name_bytes & 1) != 0 || off + header + name_bytes > buf.len() { return true }
         let directory_update = !basic && action == 3 && (win_u32(buf, off + 56) & 0x0000_0010) != 0
         let name = win_utf16_name(buf, off + header, name_bytes)
-        if !directory_update && !win_name_has_ads(name) && !ignored_watch_event(root, name, allowed) && !watch_event_stale(root.clone(), before_marks.clone(), name) { disturbed = true }
+        if !directory_update && !win_name_has_ads(name) && !ignored_watch_event(root, name, allowed) && !watch_event_stale(root, before_marks, name) { disturbed = true }
         if next == 0 { break }
         if (next & 3) != 0 || next < header || off + next > buf.len() { return true }
         continue(off + next)
@@ -543,7 +537,7 @@ priv fn windows_watch_drain(mut watch: CompileWatch, allowed: Vec<str>) needs { 
             } else {
                 let filled = std.bytes.Bytes.new()
                 std.sys.pal_watch_win_cell_copy(cell, result.transferred.to_u64(), mut filled)
-                if win_parse_disturbed(filled.view_of(), watch.win_basic, watch.root.clone(), watch.before_marks.clone(), allowed) { watch.seen = true }
+                if win_parse_disturbed(filled.view_of(), watch.win_basic, watch.root, watch.before_marks, allowed) { watch.seen = true }
             }
             let mode: std.sys.WinWatchInfoClass = if watch.win_basic { .Basic } else { .Extended }
             let armed = std.sys.pal_watch_win_arm(dir, cell, std.sys.PAL_WATCH_WIN_BUF_CAP, mode)
@@ -570,7 +564,7 @@ priv fn listing_disturbed(watch: CompileWatch, allowed: Vec<str>) -> bool needs 
     false
 }
 
-priv fn drain_compile_watch(mut watch: CompileWatch, allowed: Vec<str>) needs { std.sys.Fs, std.sys.Clock } {
+priv fn drain_compile_watch(mut watch: CompileWatch, allowed: Vec<str>) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
     if !watch.active { return }
     if std.os.target() is .Linux {
         linux_watch_drain(mut watch, allowed)
@@ -585,7 +579,7 @@ priv fn drain_compile_watch(mut watch: CompileWatch, allowed: Vec<str>) needs { 
     }
 }
 
-priv fn compile_watch_disturbed(mut watch: CompileWatch, staging: Staging) -> Option<bool> needs { std.sys.Fs, std.sys.Clock } {
+priv fn compile_watch_disturbed(mut watch: CompileWatch, staging: Staging) -> Option<bool> needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
     if !watch.active { return .None }
     let allowed = output_names(staging)
     if std.os.target() is .MacOs {
@@ -600,7 +594,7 @@ priv fn compile_watch_disturbed(mut watch: CompileWatch, staging: Staging) -> Op
     .Some(false)
 }
 
-priv fn stop_compile_watch(move watch: CompileWatch) needs { std.sys.Fs } {
+priv fn stop_compile_watch(move watch: CompileWatch) needs { std.os.Libc, std.sys.Fs } {
     if watch.linux_ifd >= 0 || watch.linux_ep >= 0 {
         std.sys.pal_watch_linux_close(watch.linux_ifd, watch.linux_ep)
     }

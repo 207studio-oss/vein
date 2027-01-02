@@ -32,9 +32,18 @@ priv enum ManifestToken {
     Mark(u8)
 }
 
+@derive(Copy, Eq)
+priv enum BlockTarget {
+    All
+    Os(LinkOs)
+    Inactive
+}
+
+@derive(Copy)
 priv struct Scope {
     closer: u8
-    block: Option<LinkOs>
+    target: BlockTarget
+    in_links: bool
 }
 
 priv fn is_word_byte(b: u8) -> bool {
@@ -118,16 +127,87 @@ priv fn text_at(tokens: Vec<ManifestToken>, at: u64) -> Option<str> {
     }
 }
 
-priv fn link_block_opened(tokens: Vec<ManifestToken>, brace: u64) -> Option<LinkOs> {
-    if brace < 3 || !mark_at(tokens, brace - 2, ':') { return .None }
-    let ty = word_at(tokens, brace - 1)
-    let key = word_at(tokens, brace - 3)?
-    if ty == .Some("Windows") && key == "windows" { return .Some(.Windows) }
-    if ty != .Some("Link") { return .None }
-    for os in [LinkOs.Linux, LinkOs.MacOs, LinkOs.Windows] {
-        if key == os.key() { return .Some(os) }
+priv fn is_non_desktop_part(part: str) -> bool {
+    part.starts_with("android")
+        || part.starts_with("ios")
+        || part.starts_with("tvos")
+        || part.starts_with("watchos")
+        || part.starts_with("visionos")
+        || part.starts_with("xros")
+        || part.starts_with("maccatalyst")
+        || part == "macabi"
+        || part.starts_with("wasm")
+        || part.starts_with("wasi")
+}
+
+priv fn link_target_for(spelling: str) -> BlockTarget {
+    let clean = spelling.trim()
+    if clean.is_empty() { return .All }
+    if clean == "apple" { return .Os(.MacOs) }
+    let found: Option<LinkOs> = .None
+    for part in clean.split("-") {
+        if is_non_desktop_part(part) { return .Inactive }
+        let named: Option<LinkOs> = if part == "linux" {
+            .Some(.Linux)
+        } else if part == "windows" {
+            .Some(.Windows)
+        } else if part.starts_with("darwin") || part.starts_with("macos") || part.starts_with("macosx") {
+            .Some(.MacOs)
+        } else {
+            .None
+        }
+        if named.is_some() {
+            if found.is_some() && found != named { return .All }
+            found = named
+        }
     }
-    .None
+    match found {
+        .Some(os) => .Os(os),
+        .None => .All,
+    }
+}
+
+priv fn read_link_target(tokens: Vec<ManifestToken>, open_brace: u64) -> BlockTarget fails { Unmodelled } {
+    let depth: u64 = 1
+    let found: Option<BlockTarget> = .None
+    let at = open_brace + 1
+    while at < tokens.len() {
+        match tokens[at] {
+            .Mark(mark) => {
+                if mark == '{' || mark == '[' {
+                    depth += 1
+                } else if mark == '}' || mark == ']' {
+                    depth -= 1
+                    if depth == 0 {
+                        if mark != '}' { fail Unmodelled { what: "unbalanced braces" } }
+                        return found ?? .All
+                    }
+                }
+            }
+            .Word(key) => {
+                if depth == 1 && key == "target" && mark_at(tokens, at + 1, ':') {
+                    if found.is_some() { fail Unmodelled { what: "a duplicate link target" } }
+                    let .Some(value) = text_at(tokens, at + 2) else { fail Unmodelled { what: "a link target that is not a plain string" } }
+                    found = .Some(link_target_for(value))
+                }
+            }
+            .Text(_) => {}
+        }
+        at += 1
+    }
+    fail Unmodelled { what: "unbalanced braces" }
+}
+
+priv fn link_block_opened(tokens: Vec<ManifestToken>, brace: u64) -> BlockTarget {
+    if brace < 3 || !mark_at(tokens, brace - 2, ':') { return .All }
+    let ty = word_at(tokens, brace - 1)
+    let .Some(key) = word_at(tokens, brace - 3) else { return .All }
+    if ty == .Some("Windows") && key == "windows" { return .Os(.Windows) }
+    if ty != .Some("Link") { return .All }
+    for os in [LinkOs.Linux, LinkOs.MacOs, LinkOs.Windows] {
+        if key == os.key() { return .Os(os) }
+    }
+    .All
 }
 
 priv const WINDOWS_SYSTEM_LIBS: str = "ntdll kernel32 user32 gdi32 advapi32 ws2_32 bcrypt crypt32 secur32 shell32 ole32 oleaut32 uuid shlwapi iphlpapi winhttp wininet version psapi dbghelp userenv netapi32 rpcrt4 ncrypt schannel comctl32 comdlg32 imm32 winmm dwmapi dxgi d3d11 d3d12 opengl32 ucrt msvcrt vcruntime"
@@ -169,16 +249,18 @@ priv fn traced_windows_libs(field: LinkField, active: LinkOs) -> bool {
     true
 }
 
-priv fn read_field(tokens: Vec<ManifestToken>, at: u64, key: str, depth: u64, block: Option<LinkOs>, mut facts: ManifestFacts) fails { Unmodelled } {
+priv fn read_field(tokens: Vec<ManifestToken>, at: u64, key: str, depth: u64, block: Option<LinkOs>, inactive: bool, mut facts: ManifestFacts) fails { Unmodelled } {
     let value = text_at(tokens, at + 2)
     if key == "toolchain" {
         if facts.toolchain.is_some() { fail Unmodelled { what: "a duplicate toolchain pin" } }
         let .Some(pin) = value else { fail Unmodelled { what: "a toolchain pin that is not a plain string" } }
         facts.toolchain = .Some(pin.clone())
     } else if LINK_FIELDS.split(" ").contains(key) {
-        let empty_libs: Vec<str> = []
-        let (libs, libs_modelled) = if key == "libs" { read_lib_names(tokens, at) } else { (empty_libs, true) }
-        facts.link_fields.push(LinkField { name: key.clone(), block, libs, libs_modelled })
+        if !inactive {
+            let empty_libs: Vec<str> = []
+            let (libs, libs_modelled) = if key == "libs" { read_lib_names(tokens, at) } else { (empty_libs, true) }
+            facts.link_fields.push(LinkField { name: key.clone(), block, libs, libs_modelled })
+        }
     } else if depth == 1 && key == "name" && facts.name.is_none() {
         facts.name = value
     } else if depth == 1 && key == "entry" && facts.entry.is_none() {
@@ -191,17 +273,34 @@ pub fn ManifestFacts.read(text: str) -> ManifestFacts fails { Unmodelled } {
     let facts = ManifestFacts { toolchain: .None, link_fields: [], strings: [], name: .None, entry: .None }
     let scopes: Vec<Scope> = []
     for at in 0..tokens.len() {
-        let block: Option<LinkOs> = if scopes.is_empty() { .None } else { scopes[scopes.len() - 1].block }
+        let target: BlockTarget = if scopes.is_empty() { .All } else { scopes[scopes.len() - 1].target }
+        let parent_in_links = !scopes.is_empty() && scopes[scopes.len() - 1].in_links
+        let block: Option<LinkOs> = match target {
+            .All => .None,
+            .Os(os) => .Some(os),
+            .Inactive => .None,
+        }
+        let inactive = target is .Inactive
         match tokens[at] {
-            .Text(value) => facts.strings.push(ManifestString { value: value.clone(), block }),
+            .Text(value) => {
+                if !inactive { facts.strings.push(ManifestString { value: value.clone(), block }) }
+            }
             .Word(key) => {
-                if mark_at(tokens, at + 1, ':') { read_field(tokens, at, key, scopes.len(), block, mut facts)? }
+                if mark_at(tokens, at + 1, ':') { read_field(tokens, at, key, scopes.len(), block, inactive, mut facts)? }
             }
             .Mark(mark) => {
                 if mark == '{' {
-                    scopes.push(Scope { closer: '}', block: if block.is_some() { block } else { link_block_opened(tokens, at) } })
+                    let next_target: BlockTarget = if !(target is .All) {
+                        target
+                    } else if parent_in_links && at >= 1 && word_at(tokens, at - 1) == .Some("Link") {
+                        read_link_target(tokens, at)?
+                    } else {
+                        link_block_opened(tokens, at)
+                    }
+                    scopes.push(Scope { closer: '}', target: next_target, in_links: false })
                 } else if mark == '[' {
-                    scopes.push(Scope { closer: ']', block })
+                    let opens_links = at >= 2 && mark_at(tokens, at - 1, ':') && word_at(tokens, at - 2) == .Some("links")
+                    scopes.push(Scope { closer: ']', target, in_links: opens_links })
                 } else if mark == '}' || mark == ']' {
                     if scopes.is_empty() || scopes[scopes.len() - 1].closer != mark { fail Unmodelled { what: "unbalanced braces" } }
                     let _ = scopes.pop() catch { _ => fail Unmodelled { what: "unbalanced braces" } }

@@ -209,7 +209,7 @@ priv fn exclusion_paths(store: CasStore, checkout: Checkout, invocation: Invocat
     excluded_paths
 }
 
-priv fn gather_facts(job: Job, invocation: Invocation, excluded_paths: Vec<str>, mut index: DigestIndex) -> Gathered needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Declined, std.sys.IoError, PathError } {
+priv fn gather_facts(job: Job, invocation: Invocation, excluded_paths: Vec<str>, mut index: DigestIndex) -> Gathered needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Declined, std.sys.IoError } {
     let checkout = job.checkout
     let here = working_dir(checkout)
     let rules = walk_rules(job.store, invocation.kind, excluded_paths)
@@ -320,7 +320,7 @@ priv fn moved_since(job: Job, prepared: Prepared, mut index: DigestIndex) -> boo
     }
 }
 
-priv fn holds_against(store: CasStore, prepared: Prepared, snapshot: WorkspaceSnapshot, move generation: vein_core.Generation) -> Option<vein_core.Generation> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+priv fn holds_against(store: CasStore, prepared: Prepared, snapshot: WorkspaceSnapshot, move generation: vein_core.Generation) -> Option<vein_core.Generation> needs { std.sys.Fs, std.sys.Clock } {
     let files = snapshot.files.clone()
     provide { SnapshotOracle(store.duplicate(), roots_for(prepared), files, snapshot.tree) } {
         try {
@@ -398,7 +398,7 @@ priv fn replayed_destinations(prepared: Prepared, outputs: Vec<vein_core.OutputA
     .Some(found)
 }
 
-priv fn replay_generation(job: Job, prepared: Prepared, digest: vein_core.Digest, mut locks: OutputLocks, mut index: DigestIndex, verify_live: bool) -> Looked needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+priv fn replay_generation(job: Job, prepared: Prepared, digest: vein_core.Digest, mut locks: OutputLocks, mut index: DigestIndex, verify_live: bool) -> Looked needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let store = job.store
     let staged: Vec<(str, str)> = []
     let replayed: Looked = try {
@@ -435,7 +435,7 @@ priv fn replay_generation(job: Job, prepared: Prepared, digest: vein_core.Digest
     replayed
 }
 
-priv fn lookup(job: Job, prepared: Prepared, mut locks: OutputLocks, mut index: DigestIndex, verify_live: bool) -> Looked needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+priv fn lookup(job: Job, prepared: Prepared, mut locks: OutputLocks, mut index: DigestIndex, verify_live: bool) -> Looked needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     await_pending_publishes(job.store)
     for digest in job.store.probe_generations(prepared.probe) {
         match replay_generation(job, prepared, digest, mut locks, mut index, verify_live) {
@@ -588,9 +588,12 @@ priv fn capture_outputs(store: CasStore, prepared: Prepared, staging: Staging, n
     tainted
 }
 
-priv fn record_peak(job: Job, prepared: Prepared, measured: Option<u64>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+priv fn record_peak(job: Job, prepared: Prepared, measured: Option<u64>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if measured is .Some(peak) && !daemon_may_compile(job.exec, prepared.invocation.kind, job.args.view_of()) {
-        let _: Result<(), StoreError> = try RssStore.open(job.store).record(prepared.unit, peak)
+        match (try RssStore.open(job.store).record(prepared.unit, peak)) {
+            .Ok(_) => {},
+            .Err(_) => {},
+        }
     }
 }
 
@@ -605,7 +608,10 @@ priv fn stamp_rules(job: Job, prepared: Prepared) -> WalkRules {
 
 priv fn compile_baseline(job: Job, prepared: Prepared) -> Baseline needs { std.sys.Fs } {
     for dir in [job.checkout.root.clone(), working_dir(job.checkout)] {
-        let _: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(std.path.join(dir, ".blood"))
+        match (try std.sys.Fs.make_dir_all(std.path.join(dir, ".blood"))) {
+            .Ok(_) => {},
+            .Err(_) => {},
+        }
     }
     try {
         Baseline { stamps: directory_stamps(job.checkout.root, stamp_rules(job, prepared))?, fault: "" }
@@ -634,7 +640,7 @@ priv fn directory_disturbance(job: Job, prepared: Prepared, baseline: Baseline) 
     }
 }
 
-priv fn compile_disturbance(job: Job, prepared: Prepared, staging: Staging, baseline: Baseline, mut index: DigestIndex, mut watch: CompileWatch) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+priv fn compile_disturbance(job: Job, prepared: Prepared, staging: Staging, baseline: Baseline, mut index: DigestIndex, mut watch: CompileWatch) -> Option<str> needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     if bundles_moved(job.exec) { return .Some("the library bundles changed while the compiler ran") }
     match disturbance(job, prepared, mut index) {
         .Some(why) => .Some(why.clone()),
@@ -726,7 +732,7 @@ priv fn disturbance(job: Job, prepared: Prepared, mut index: DigestIndex) -> Opt
     }
 }
 
-priv fn publish(job: Job, prepared: Prepared, staging: Staging, out: vein_sys.ProcessOutput, locks: OutputLocks, disturbed: Option<str>) -> vein_core.Digest needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Declined, StoreError, std.sys.IoError, PathError } {
+priv fn publish(job: Job, prepared: Prepared, staging: Staging, out: vein_sys.ProcessOutput, locks: OutputLocks, disturbed: Option<str>) -> vein_core.Digest needs { std.sys.Fs, std.sys.Clock } fails { Declined, StoreError, std.sys.IoError } {
     let store = job.store
     if disturbed is .Some(why) { fail Declined { why: why.clone() } }
     if !staging.refusal.is_empty() { fail Declined { why: staging.refusal.clone() } }
@@ -815,7 +821,7 @@ priv fn configured_remote() -> Remote needs { std.sys.Env } {
     }
 }
 
-priv fn inputs_still_match(store: CasStore, prepared: Prepared, generation: vein_core.Generation) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+priv fn inputs_still_match(store: CasStore, prepared: Prepared, generation: vein_core.Generation) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let files = prepared.evidence.snapshot.files.clone()
     provide { SnapshotOracle(store.duplicate(), roots_for(prepared), files, prepared.evidence.snapshot.tree) } {
         try {
@@ -828,7 +834,7 @@ priv fn inputs_still_match(store: CasStore, prepared: Prepared, generation: vein
     }
 }
 
-priv fn pull_remote(store: CasStore, prepared: Prepared, mut remote: Remote) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+priv fn pull_remote(store: CasStore, prepared: Prepared, mut remote: Remote) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     match remote.config {
         .None => false,
         .Some(config) => {
@@ -844,7 +850,7 @@ priv fn pull_remote(store: CasStore, prepared: Prepared, mut remote: Remote) -> 
     }
 }
 
-priv fn push_remote(store: CasStore, prepared: Prepared, mut remote: Remote, digest: vein_core.Digest) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+priv fn push_remote(store: CasStore, prepared: Prepared, mut remote: Remote, digest: vein_core.Digest) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     match remote.config {
         .None => {}
         .Some(config) => {
@@ -875,7 +881,10 @@ priv fn apply_managed_db(mut cmd: vein_sys.CommandSpec, store: CasStore, ws: str
 }
 
 priv fn snapshot_quietly(store: CasStore, prepared: Prepared, sources: Vec<vein_core.SourceFile>) needs { std.sys.Fs, std.sys.Clock } {
-    let _: Result<SnapshotOutcome, StoreError> = try store.snapshot_session(prepared.checkout.root, prepared.session_unit, sources.view_of())
+    match (try store.snapshot_session(prepared.checkout.root, prepared.session_unit, sources.view_of())) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }
 
 priv fn snapshot_miss(store: CasStore, prepared: Prepared, sources: Vec<vein_core.SourceFile>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
@@ -1056,7 +1065,7 @@ priv fn execute_miss(job: Job, mut prepared: Prepared, locks: OutputLocks, locke
     }
 }
 
-priv fn join_or_none(store: CasStore, probe: vein_core.ProbeId) -> Option<Flight> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn join_or_none(store: CasStore, probe: vein_core.ProbeId) -> Option<Flight> needs { std.sys.Fs, std.sys.Clock } {
     try {
         Option.Some(store.join_flight(probe, DEFAULT_FLIGHT_TIMEOUT_MS)?)
     } catch {
@@ -1078,7 +1087,7 @@ priv fn followed(flight: Option<Flight>) -> bool {
     }
 }
 
-priv fn settled_lookup(job: Job, mut prepared: Prepared, mut locks: OutputLocks, mut index: DigestIndex, mut timings: Timings) -> Option<Replayed> needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { Declined, DriverError } {
+priv fn settled_lookup(job: Job, mut prepared: Prepared, mut locks: OutputLocks, mut index: DigestIndex, mut timings: Timings) -> Option<Replayed> needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Declined, DriverError } {
     loop {
         let searching = std.sys.Clock.now()
         let looked = lookup(job, prepared, mut locks, mut index, false)
@@ -1092,7 +1101,7 @@ priv fn settled_lookup(job: Job, mut prepared: Prepared, mut locks: OutputLocks,
     }
 }
 
-priv fn serve_pulled(job: Job, mut prepared: Prepared, mut locks: OutputLocks, mut index: DigestIndex, mut timings: Timings, pull: Prepared -> bool) -> Option<Replayed> needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { Declined, DriverError } {
+priv fn serve_pulled(job: Job, mut prepared: Prepared, mut locks: OutputLocks, mut index: DigestIndex, mut timings: Timings, pull: Prepared -> bool) -> Option<Replayed> needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Declined, DriverError } {
     if !pull(prepared) { return .None }
     if moved_since(job, prepared, mut index) {
         prepared = prepare(job, prepared.invocation, mut index, mut timings)?
@@ -1196,7 +1205,6 @@ priv fn cold_facts(job: Job, invocation: Invocation, mut index: DigestIndex) -> 
     } catch {
         Declined { why } => fail Declined { why: why.clone() },
         std.sys.IoError { kind, path } => fail Declined { why: "${std.sys.IoKind.message(kind)}: $path" },
-        PathError { path } => fail Declined { why: "unsupported file in inputs: $path" },
     }
 }
 
@@ -1204,7 +1212,7 @@ priv fn unmeasured(digest: vein_core.Digest) -> ToolchainState {
     ToolchainState { digest, marks: [], entries: 0, rehashed: 0, saved: false }
 }
 
-priv fn try_flight(store: CasStore, probe: vein_core.ProbeId) -> Option<Flight> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn try_flight(store: CasStore, probe: vein_core.ProbeId) -> Option<Flight> needs { std.sys.Fs, std.sys.Clock } {
     try {
         Option.Some(store.join_flight(probe, 0)?)
     } catch {
@@ -1212,7 +1220,7 @@ priv fn try_flight(store: CasStore, probe: vein_core.ProbeId) -> Option<Flight> 
     }
 }
 
-priv fn solo_lease(store: CasStore, prepared: Prepared) -> Option<LeaseGuard> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+priv fn solo_lease(store: CasStore, prepared: Prepared) -> Option<LeaseGuard> needs { std.sys.Fs, std.sys.Clock } {
     let request = admission_request(store, prepared)
     try {
         match LeaseTable.open(store).try_admit_solo(request)? {
@@ -1224,7 +1232,7 @@ priv fn solo_lease(store: CasStore, prepared: Prepared) -> Option<LeaseGuard> ne
     }
 }
 
-priv fn bootstrap(job: Job, invocation: Invocation, mut index: DigestIndex) -> Bootstrapped needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError, Declined } {
+priv fn bootstrap(job: Job, invocation: Invocation, mut index: DigestIndex) -> Bootstrapped needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError, Declined } {
     let stamping = std.sys.Clock.now()
     let .Some(stamps) = cold_stamps(job) else { return .Ordinary(false) }
     let stamped_ms = elapsed_ms(stamping)
@@ -1287,7 +1295,7 @@ struct Hashed {
 
 priv const HASH_GATE_WAIT_MS: u64 = 30_000
 
-priv fn wait_hash_gate(mut inputs: CompileWatch, allowed: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn wait_hash_gate(mut inputs: CompileWatch, allowed: Vec<str>) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let gate: str = std.sys.Env.var("VEIN_TEST_HASH_GATE") ?? ""
     if gate.is_empty() { return }
     for _ in 0..HASH_GATE_WAIT_MS / 10 {
@@ -1310,7 +1318,7 @@ priv fn hash_beside(job: Job, mut watch: ChildWatch, mut inputs: CompileWatch, a
     }
 }
 
-priv fn overlap_miss(job: Job, mut prepared: Prepared, move cold: Cold, move running: Compiling, mut staging: Staging, baseline: Baseline, locks: OutputLocks, locked: bool, mut index: DigestIndex, mut timings: Timings, mut inputs: CompileWatch) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { DriverError } {
+priv fn overlap_miss(job: Job, mut prepared: Prepared, move cold: Cold, move running: Compiling, mut staging: Staging, baseline: Baseline, locks: OutputLocks, locked: bool, mut index: DigestIndex, mut timings: Timings, mut inputs: CompileWatch) -> RunOutcome needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { DriverError } {
     let started_ns = running.command.started_ns()
     let watch = ChildWatch { pid: running.command.pid() }
     let hashing_ns = std.sys.Clock.now()
@@ -1368,7 +1376,7 @@ priv fn overlap_miss(job: Job, mut prepared: Prepared, move cold: Cold, move run
     }
 }
 
-priv fn claim_identity(job: Job, mut prepared: Prepared, move key: KeyFacts, move toolchain: Option<ToolchainState>) -> Option<Flight> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn claim_identity(job: Job, mut prepared: Prepared, move key: KeyFacts, move toolchain: Option<ToolchainState>) -> Option<Flight> needs { std.sys.Fs, std.sys.Clock } {
     let KeyFacts { env, tokens, family, lineage } = move key
     let .Some(measured) = toolchain else { return .None }
     let identity = identify(job, prepared.invocation, family, lineage, env, tokens, measured.digest)

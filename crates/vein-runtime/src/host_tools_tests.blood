@@ -116,3 +116,49 @@ test "vein_runtime the Windows table lists every LLVM library the compiler probe
         }
     }
 }
+
+test "vein_runtime Linux AArch64 starts LLVM probing at 18 and PATH scan keeps first dir" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-aarch64-tools")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        let first = std.path.join(root, "first")
+        let second = std.path.join(root, "second")
+        check_program_text(std.path.join(first, "clang-17"), TOOL_BODY)?
+        check_program_text(std.path.join(first, "llvm-ar-17"), TOOL_BODY)?
+        check_program_text(std.path.join(first, "llvm-ar-18"), TOOL_BODY)?
+        check_program_text(std.path.join(first, "ld"), TOOL_BODY)?
+        check_program_text(std.path.join(second, "ld"), TOOL_BODY)?
+        check_program_text(std.path.join(second, "clang-17"), TOOL_BODY)?
+        let sep = if vein_sys.is_windows() { ";" } else { ":" }
+        let patch = std.sys.EnvPatch.new().set("PATH", "$first$sep$second")?.unset("CC").unset("BLOOD_CC").unset("BLOOD_RELEASE_CC").unset("BLOOD_DEV_CC").unset("BLOOD_LD")
+        provide { std.sys.Env.Overlay(patch) } {
+            let arm_host = ToolHost { os: .Linux, root: std.path.join(root, "sys"), developer: std.path.join(root, "no-dev"), arch: .Aarch64 }
+            let arm_tools = host_tools(arm_host, std.path.join(root, "compiler"))
+            let arm_slots: Vec<str> = [tool.slot.clone() for tool in arm_tools]
+            assert !arm_slots.contains("path:newest-clang")
+            assert !arm_slots.contains("path:llvm-ar-17")
+            assert arm_slots.contains("path:llvm-ar-18")
+            assert !arm_slots.contains("/usr/lib/llvm-16/bin/clang")
+            assert !arm_slots.contains("/usr/lib/llvm-17/bin/clang")
+            assert arm_slots.contains("/usr/lib/llvm-18/bin/clang")
+            let saw_first_ld = false
+            for tool in arm_tools {
+                if tool.slot == "path:ld" {
+                    assert tool.path == std.path.join(first, "ld")
+                    saw_first_ld = true
+                }
+            }
+            assert saw_first_ld
+
+            let x64_host = ToolHost { os: .Linux, root: std.path.join(root, "sys"), developer: std.path.join(root, "no-dev"), arch: .X86_64 }
+            let x64_tools = host_tools(x64_host, std.path.join(root, "compiler"))
+            let x64_slots: Vec<str> = [tool.slot.clone() for tool in x64_tools]
+            assert x64_slots.contains("path:newest-clang")
+            assert x64_slots.contains("path:llvm-ar-17")
+            assert x64_slots.contains("path:llvm-ar-18")
+            assert x64_slots.contains("/usr/lib/llvm-16/bin/clang")
+            assert x64_slots.contains("/usr/lib/llvm-17/bin/clang")
+        }
+    }
+}

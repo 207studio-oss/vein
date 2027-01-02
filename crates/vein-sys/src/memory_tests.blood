@@ -79,6 +79,35 @@ test "vein_sys memory keeps measured Linux values but flags unreadable pressure 
     }
 }
 
+const WINDOWS_MEMORY_SAMPLE: str = "TotalVisibleMemorySize=33554432\r\nFreePhysicalMemory=20480000\r\nPageFileUsageMB=256\r\n"
+
+test "vein_sys memory parses Windows memory output and pressure thresholds" {
+    let got = parse_windows_memory(WINDOWS_MEMORY_SAMPLE) ?? conservative_snapshot()
+    assert !got.estimated
+    assert got.total_bytes == 33_554_432 * 1024
+    assert got.available_bytes == 20_480_000 * 1024
+    assert got.swap_used_bytes == 256 * 1024 * 1024
+    assert got.pressure == MemoryPressure.Normal
+
+    let warn = parse_windows_memory("TotalVisibleMemorySize=1000\nFreePhysicalMemory=100\nPageFileUsageMB=0\n") ?? conservative_snapshot()
+    assert !warn.estimated
+    assert warn.swap_used_bytes == 0
+    assert warn.pressure == MemoryPressure.Warn
+
+    let critical = parse_windows_memory("TotalVisibleMemorySize=1000\nFreePhysicalMemory=50\nPageFileUsageMB=12\n") ?? conservative_snapshot()
+    assert !critical.estimated
+    assert critical.pressure == MemoryPressure.Critical
+
+    let clamped = parse_windows_memory("TotalVisibleMemorySize=1000\nFreePhysicalMemory=1500\nPageFileUsageMB=0\n") ?? conservative_snapshot()
+    assert clamped.available_bytes == clamped.total_bytes
+
+    assert parse_windows_memory("TotalVisibleMemorySize=0\nFreePhysicalMemory=0\nPageFileUsageMB=0\n") is .None
+    assert parse_windows_memory("TotalVisibleMemorySize=1000\nFreePhysicalMemory=100\n") is .None
+    assert parse_windows_memory("TotalVisibleMemorySize=1000\nPageFileUsageMB=0\n") is .None
+    assert parse_windows_memory("TotalVisibleMemorySize=1000\nFreePhysicalMemory=bad\nPageFileUsageMB=0\n") is .None
+    assert parse_windows_memory("TotalVisibleMemorySize=18446744073709551615\nFreePhysicalMemory=1\nPageFileUsageMB=0\n") is .None
+}
+
 test "vein_sys memory falls back to a flagged conservative snapshot" {
     let got = conservative_snapshot()
     assert got.estimated
@@ -89,8 +118,7 @@ test "vein_sys memory falls back to a flagged conservative snapshot" {
 test "vein_sys memory_snapshot measures the live host" {
     provide { std.sys.Host } {
         let got = memory_snapshot()
-        assert got.estimated == is_windows()
-        if got.estimated { assert got.pressure == MemoryPressure.Warn }
+        assert !got.estimated
         assert got.available_bytes > 0
         assert got.available_bytes <= got.total_bytes
         assert got.total_bytes >= 1_073_741_824
@@ -102,7 +130,7 @@ const CHECK_LOCALE_PROBE: str = "VEIN_SYS_LOCALE_PROBE"
 test "vein_sys memory_snapshot is measured under a comma-decimal locale" {
     provide { std.sys.Host } {
         if std.sys.Env.var(CHECK_LOCALE_PROBE) is .Some(_) {
-            assert memory_snapshot().estimated == is_windows()
+            assert !memory_snapshot().estimated
         } else {
             let spec = CommandSpec.new(std.sys.Process.self_path()?)
             spec.args = std.os.args()

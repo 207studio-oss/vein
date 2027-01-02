@@ -115,7 +115,8 @@ priv fn put_read(mut out: std.bytes.Bytes, r: Read) {
 }
 
 pub fn encode_generation(g: Generation) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
+    let cap = GENERATION_MAGIC.len() + 148 + g.reads.len() * MIN_READ_BYTES + g.outputs.len() * MIN_ARTIFACT_BYTES
+    let out = std.bytes.Bytes.with_capacity(cap)
     put_magic(mut out, GENERATION_MAGIC)
     put_digest(mut out, g.unit.digest)
     put_digest(mut out, g.probe.digest)
@@ -131,7 +132,8 @@ pub fn encode_generation(g: Generation) -> Vec<u8> {
 }
 
 pub fn encode_session(s: Session) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
+    let cap = SESSION_MAGIC.len() + 48 + s.files().len() * MIN_SOURCE_BYTES + s.store_entries().len() * MIN_ARTIFACT_BYTES
+    let out = std.bytes.Bytes.with_capacity(cap)
     put_magic(mut out, SESSION_MAGIC)
     put_digest(mut out, s.unit().digest)
     out.push_u64_le(s.files().len())
@@ -144,7 +146,7 @@ pub fn encode_session(s: Session) -> Vec<u8> {
 }
 
 pub fn encode_probe_index(i: ProbeIndex) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.with_capacity(INDEX_MAGIC.len() + 8 + i.generations().len() * 32)
     put_magic(mut out, INDEX_MAGIC)
     put_digests(mut out, i.generations())
     std.bytes.Bytes.into_vec(move out)
@@ -179,8 +181,9 @@ priv fn take_count(input: [u8], mut c: Cursor, min_item_bytes: u64) -> u64 fails
 }
 
 priv fn take_magic(input: [u8], mut c: Cursor, magic: str) fails { CodecError } {
-    for i in 0..magic.len() {
-        if take_u8(input, mut c)? != magic.byte(i) { fail CodecError.BadMagic }
+    let expected: [u8] = magic
+    for i in 0..expected.len() {
+        if take_u8(input, mut c)? != expected[i] { fail CodecError.BadMagic }
     }
 }
 
@@ -195,7 +198,7 @@ priv fn take_str(input: [u8], mut c: Cursor) -> str fails { CodecError } {
     let text = try {
         std.text.from_utf8_slice(input[c.at..c.at + n])?
     } catch {
-        _ => fail CodecError.InvalidUtf8
+        std.Malformed { .. } => fail CodecError.InvalidUtf8,
     }
     c.at += n
     text
@@ -229,7 +232,7 @@ priv const MIN_READ_BYTES: u64 = 34
 
 priv fn take_artifacts(input: [u8], mut c: Cursor) -> Vec<OutputArtifact> fails { CodecError } {
     let n = take_count(input, mut c, MIN_ARTIFACT_BYTES)?
-    let out: Vec<OutputArtifact> = []
+    let out: Vec<OutputArtifact> = Vec.with_capacity(n)
     for _i in 0..n {
         let path = take_path(input, mut c)?
         let blob = take_digest(input, mut c)?
@@ -242,7 +245,7 @@ priv fn take_artifacts(input: [u8], mut c: Cursor) -> Vec<OutputArtifact> fails 
 
 priv fn take_digests(input: [u8], mut c: Cursor) -> Vec<Digest> fails { CodecError } {
     let n = take_count(input, mut c, 32)?
-    let out: Vec<Digest> = []
+    let out: Vec<Digest> = Vec.with_capacity(n)
     for _i in 0..n {
         out.push(take_digest(input, mut c)?)
     }
@@ -279,7 +282,7 @@ pub fn decode_generation(input: [u8]) -> Generation fails { CodecError } {
     let unit = UnitId { digest: take_digest(input, mut c)? }
     let probe = ProbeId { digest: take_digest(input, mut c)? }
     let n = take_count(input, mut c, MIN_READ_BYTES)?
-    let reads: Vec<Read> = []
+    let reads: Vec<Read> = Vec.with_capacity(n)
     for _i in 0..n {
         reads.push(take_read(input, mut c)?)
     }
@@ -302,7 +305,7 @@ pub fn decode_session(input: [u8]) -> Session fails { CodecError } {
     take_magic(input, mut c, SESSION_MAGIC)?
     let unit = UnitId { digest: take_digest(input, mut c)? }
     let n = take_count(input, mut c, MIN_SOURCE_BYTES)?
-    let files: Vec<SourceFile> = []
+    let files: Vec<SourceFile> = Vec.with_capacity(n)
     for _i in 0..n {
         let path = take_path(input, mut c)?
         files.push(SourceFile { path, digest: take_digest(input, mut c)? })

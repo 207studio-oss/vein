@@ -286,3 +286,87 @@ test "vein_runtime the compiler version is read from its banner" {
         assert banner_version(refused) is .None
     }
 }
+
+test "vein_runtime Ffi.links matches targets before or after fields and preserves Windows whitelist" {
+    let before = "Package {\n    ffi: Ffi {\n        links: [\n            Link { target: \"linux\", libs: [\"dl\"] }\n            Link { target: \"apple\", frameworks: [\"Security\"] }\n            Link { target: \"windows\", libs: [\"ntdll\"] }\n        ]\n    }\n}\n"
+    assert objection_for(before, .Linux) == .Some(TRACED_LIBS)
+    assert objection_for(before, .MacOs) == .Some("native link inputs are not traced (frameworks:)")
+    assert objection_for(before, .Windows) is .None
+
+    let after = "Package {\n    ffi: Ffi {\n        links: [\n            Link { libs: [\"dl\"], target: \"linux-x64\" }\n            Link { frameworks: [\"Metal\"], target: \"macos-arm64\" }\n            Link { libs: [\"ntdll\", \"kernel32\"], target: \"x86_64-pc-windows-msvc\" }\n        ]\n    }\n}\n"
+    assert objection_for(after, .Linux) == .Some(TRACED_LIBS)
+    assert objection_for(after, .MacOs) == .Some("native link inputs are not traced (frameworks:)")
+    assert objection_for(after, .Windows) is .None
+
+    let win_custom = "Package {\n    ffi: Ffi {\n        links: [\n            Link { libs: [\"ntdll\", \"vendor_sdk\"], target: \"windows\" }\n        ]\n    }\n}\n"
+    assert objection_for(win_custom, .Linux) is .None
+    assert objection_for(win_custom, .MacOs) is .None
+    assert objection_for(win_custom, .Windows) == .Some(TRACED_LIBS)
+
+    let darwin_triple = "Package {\n    ffi: Ffi {\n        links: [\n            Link { target: \"aarch64-apple-darwin\", c_sources: [\"mac.m\"] }\n        ]\n    }\n}\n"
+    assert objection_for(darwin_triple, .MacOs) == .Some("native link inputs are not traced (c_sources:)")
+    assert objection_for(darwin_triple, .Linux) is .None
+    assert objection_for(darwin_triple, .Windows) is .None
+
+    let darwin_word = "Package {\n    ffi: Ffi {\n        links: [\n            Link { target: \"darwin\", c_sources: [\"mac.m\"] }\n        ]\n    }\n}\n"
+    assert objection_for(darwin_word, .MacOs) == .Some("native link inputs are not traced (c_sources:)")
+    assert objection_for(darwin_word, .Linux) is .None
+    assert objection_for(darwin_word, .Windows) is .None
+
+    let omitted = "Package {\n    ffi: Ffi {\n        links: [\n            Link { c_sources: [\"a.c\"] }\n        ]\n    }\n}\n"
+    for os in [LinkOs.Linux, LinkOs.MacOs, LinkOs.Windows] {
+        assert objection_for(omitted, os) == .Some("native link inputs are not traced (c_sources:)")
+    }
+
+    let omitted_win_lib = "Package {\n    ffi: Ffi {\n        links: [\n            Link { libs: [\"ntdll\"] }\n        ]\n    }\n}\n"
+    assert objection_for(omitted_win_lib, .Windows) is .None
+    assert objection_for(omitted_win_lib, .Linux) == .Some(TRACED_LIBS)
+    assert objection_for(omitted_win_lib, .MacOs) == .Some(TRACED_LIBS)
+}
+
+test "vein_runtime Ffi.links ignores known non-desktop targets and bypasses unknown or malformed targets" {
+    for target in ["ios", "ios-arm64", "arm64-apple-ios17.0", "tvos", "tvos-arm64", "watchos", "watchos-arm64", "visionos", "visionos-sim-arm64", "maccatalyst-arm64", "android", "android-arm64", "aarch64-unknown-linux-android28", "wasm", "wasi", "wasm32-wasip1"] {
+        let text = "Package {\n    ffi: Ffi {\n        links: [\n            Link { lib_dirs: [\"../sdk/lib\"], libs: [\"custom\"], target: \"$target\" }\n        ]\n    }\n}\n"
+        for os in [LinkOs.Linux, LinkOs.MacOs, LinkOs.Windows] {
+            assert objection_for(text, os) is .None
+        }
+    }
+
+    for unknown in ["", "freebsd", "linux-windows", "unknown-target"] {
+        let text = "Package {\n    ffi: Ffi {\n        links: [\n            Link { target: \"$unknown\", libs: [\"custom\"] }\n        ]\n    }\n}\n"
+        for os in [LinkOs.Linux, LinkOs.MacOs, LinkOs.Windows] {
+            assert objection_for(text, os) == .Some(TRACED_LIBS)
+        }
+    }
+
+    assert objection_for("Package { ffi: Ffi { links: [ Link { target: \"linux\", target: \"windows\", libs: [\"dl\"] } ] } }\n", .Linux) == .Some("unmodelled: a duplicate link target")
+    assert objection_for("Package { ffi: Ffi { links: [ Link { target: .Some { value: \"linux\" }, libs: [\"dl\"] } ] } }\n", .Linux) == .Some("unmodelled: a link target that is not a plain string")
+    assert objection_for("Package { ffi: Ffi { links: [ Link { target: [\"linux\"], libs: [\"dl\"] } ] } }\n", .Linux) == .Some("unmodelled: a link target that is not a plain string")
+    assert objection_for("Package { ffi: Ffi { links: [ Link { extra: Extra { target: \"windows\" }, libs: [\"dl\"] } ] } }\n", .Linux) == .Some(TRACED_LIBS)
+    assert objection_for("Package { ffi: Ffi { links: [ Link { target: \"linux\", libs: [\"dl\"]\n } }\n", .Linux) == .Some("unmodelled: unbalanced braces")
+
+    let win_outside = "Package {\n    ffi: Ffi {\n        links: [\n            Link { lib_dirs: [\"../sdk/lib\"], target: \"windows\" }\n        ]\n    }\n}\n"
+    assert objection_for(win_outside, .Linux) is .None
+    assert objection_for(win_outside, .MacOs) is .None
+    assert objection_for(win_outside, .Windows) == .Some("native link inputs are not traced (lib_dirs:)")
+}
+
+test "vein_runtime driver caches a workspace with a foreign Ffi.links entry" {
+    provide { std.os.Libc, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-foreign-ffi-links")?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = check_store(std.path.join(t.path(), "home"))?
+        let ws = std.path.join(t.path(), "a")
+        check_fixture(ws)?
+        let foreign: str = if check_host_key() == "windows" { "linux" } else { "windows" }
+        check_write(std.path.join(ws, "package.blood"), check_ffi_manifest("        links: [ Link { libs: [\"ntdll\"], target: \"$foreign\" } ]\n"))?
+        let cold = check_run(store, ws, "check")?
+        check_that(cold.disposition == .Miss && cold.exit_code == 0 && cold.note == "", "a foreign Ffi.links block is compiled through the cache")?
+        check_that(check_run(store, ws, "check")?.disposition == .Hit, "a foreign Ffi.links block is replayed")?
+
+        let host = check_host_key()
+        check_write(std.path.join(ws, "package.blood"), check_ffi_manifest("        links: [ Link { libs: [\"m\"], target: \"$host\" } ]\n"))?
+        let native = check_run(store, ws, "check")?
+        check_that(native.disposition == .Bypass && native.note == TRACED_LIBS, "an active Ffi.links block still bypasses")?
+    }
+}

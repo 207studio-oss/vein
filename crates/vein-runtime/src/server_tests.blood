@@ -13,7 +13,7 @@ priv fn check_status(method: http.Method, url: str, token: str, body: str) -> u6
     }
 }
 
-priv fn check_serve(roots: std.sync.Channel<str>, ports: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+priv fn check_serve(roots: std.sync.Channel<str>, ports: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     try {
         let store = CasStore.open(roots.recv()?)?
         let server = VeinServer.bind(store, "127.0.0.1", 0, "sesame")?
@@ -83,7 +83,7 @@ struct ServerRun {
     health: Vec<str>
 }
 
-priv fn check_against(port: u64, origin: CasStore, reader: CasStore, digest: vein_core.Digest) -> ServerRun needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+priv fn check_against(port: u64, origin: CasStore, reader: CasStore, digest: vein_core.Digest) -> ServerRun needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let base = "http://127.0.0.1:$port"
     let statuses = check_statuses(base)
     let config = check_config(base, "sesame")
@@ -180,7 +180,7 @@ priv fn check_head_only(port: u64, header: str, expected: str) -> bool needs { s
     }
 }
 
-priv fn check_serve_guarded(roots: std.sync.Channel<str>, ports: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+priv fn check_serve_guarded(roots: std.sync.Channel<str>, ports: std.sync.Channel<u64>) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     try {
         let store = CasStore.open(roots.recv()?)?
         let server = VeinServer.bind_with_write_token(store, "127.0.0.1", 0, "reader", "writer")?
@@ -485,7 +485,7 @@ priv fn check_half_sent(port: u64, served: CasStore, dir: str) -> str needs { st
     }
 }
 
-priv fn check_half_session(root: str, served: CasStore, dir: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+priv fn check_half_session(root: str, served: CasStore, dir: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
     let roots: std.sync.Channel<str> = std.sync.Channel.new(1)
     defer std.sync.Channel.release(move roots)
     let ports: std.sync.Channel<u64> = std.sync.Channel.new(2)

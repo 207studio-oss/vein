@@ -54,28 +54,29 @@ priv fn is_separator(b: u8) -> bool { b == '/' || b == '\\' }
 
 priv fn is_ascii_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
 
-priv fn check_segment(rel: str, start: u64, end: u64) fails { RPathError } {
+priv fn check_segment(bytes: [u8], start: u64, end: u64) fails { RPathError } {
     let len = end - start
     if len == 0 { fail RPathError.EmptySegment }
-    if len <= 2 && rel.byte(start) == '.' && rel.byte(end - 1) == '.' { fail RPathError.DotSegment }
+    if len <= 2 && bytes[start] == '.' && bytes[end - 1] == '.' { fail RPathError.DotSegment }
 }
 
 priv fn check_rel(rel: str) fails { RPathError } {
-    let n = rel.len()
+    let bytes: [u8] = rel
+    let n = bytes.len()
     for i in 0..n {
-        if rel.byte(i) == 0 { fail RPathError.InteriorNul }
+        if bytes[i] == 0 { fail RPathError.InteriorNul }
     }
     if n == 0 { return }
-    if is_separator(rel.byte(0)) { fail RPathError.AbsolutePath }
-    if n >= 2 && is_ascii_letter(rel.byte(0)) && rel.byte(1) == ':' { fail RPathError.DriveLetter }
+    if is_separator(bytes[0]) { fail RPathError.AbsolutePath }
+    if n >= 2 && is_ascii_letter(bytes[0]) && bytes[1] == ':' { fail RPathError.DriveLetter }
     let start: u64 = 0
     for i in 0..n {
-        if is_separator(rel.byte(i)) {
-            check_segment(rel, start, i)?
+        if is_separator(bytes[i]) {
+            check_segment(bytes, start, i)?
             start = i + 1
         }
     }
-    check_segment(rel, start, n)?
+    check_segment(bytes, start, n)?
 }
 
 pub fn RPath.new(root: Root, rel: str) -> RPath fails { RPathError } {
@@ -88,11 +89,13 @@ pub fn RPath.root(p: RPath) -> Root { p.root }
 pub fn RPath.rel(p: RPath) -> str { p.rel.clone() }
 
 pub fn RPath.leaf(p: RPath) -> str {
-    let start: u64 = 0
-    for i in 0..p.rel.len() {
-        if is_separator(p.rel.byte(i)) { start = i + 1 }
+    let bytes: [u8] = p.rel
+    let i = bytes.len()
+    while i > 0 {
+        i -= 1
+        if is_separator(bytes[i]) { return p.rel[i + 1..bytes.len()] }
     }
-    p.rel[start..p.rel.len()]
+    p.rel.clone()
 }
 
 pub fn RPath.render(p: RPath) -> str {

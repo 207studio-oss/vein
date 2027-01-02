@@ -19,6 +19,7 @@ pub struct DigestIndex {
     priv unsettled: u64 = 0
 }
 
+@derive(Copy)
 pub struct FileMark {
     pub size: u64
     pub modified_ns: i64
@@ -38,6 +39,61 @@ priv fn follow_mark(path: str) -> Option<FileMark> needs { std.sys.Fs } fails { 
     } catch {
         std.sys.IoError { kind, path: at } => if kind is .NotFound { Option<FileMark>.None } else { fail std.sys.io(kind, at) },
     }
+}
+
+priv fn same_mark_key(a: FileMark, b: FileMark) -> bool {
+    a.size == b.size && a.modified_ns == b.modified_ns && a.ino == b.ino && a.dev == b.dev && a.changed_ns == b.changed_ns
+}
+
+priv fn match_u64_str(s: str, mut at: u64, value: u64) -> bool {
+    let buf: [u8; 20] = [0; 20]
+    let len: u64 = 0
+    if value == 0 {
+        buf[0] = '0'
+        len = 1
+    } else {
+        let n = value
+        while n > 0 {
+            buf[len] = '0' + (n % 10).to_u8()
+            n /= 10
+            len += 1
+        }
+    }
+    if at + len > s.len() { return false }
+    for i in 0..len {
+        if s.byte(at + i) != buf[len - 1 - i] { return false }
+    }
+    at += len
+    true
+}
+
+priv fn match_i64_str(s: str, mut at: u64, value: i64) -> bool {
+    if value < 0 {
+        if at >= s.len() || s.byte(at) != '-' { return false }
+        at += 1
+        return match_u64_str(s, mut at, (0 - (value + 1)).to_u64() + 1)
+    }
+    match_u64_str(s, mut at, value.to_u64())
+}
+
+priv fn match_space_str(s: str, mut at: u64) -> bool {
+    if at >= s.len() || s.byte(at) != ' ' { return false }
+    at += 1
+    true
+}
+
+priv fn key_matches_mark(key: str, mark: FileMark) -> bool {
+    let at: u64 = 0
+    match_u64_str(key, mut at, mark.size)
+        && match_space_str(key, mut at)
+        && match_i64_str(key, mut at, mark.modified_ns)
+        && match_space_str(key, mut at)
+        && match_u64_str(key, mut at, mark.ino)
+        && match_space_str(key, mut at)
+        && match_u64_str(key, mut at, mark.dev)
+        && match_space_str(key, mut at)
+        && match_i64_str(key, mut at, mark.changed_ns)
+        && at == key.len()
 }
 
 priv fn mark_key(mark: FileMark) -> str {
@@ -82,10 +138,11 @@ priv fn take_digest(bytes: [u8], mut at: u64) -> vein_core.Digest fails { std.Ma
 }
 
 priv fn encode_index(index: DigestIndex, final_digest: vein_core.Digest) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.new()
+    let cap: u64 = 16 + INDEX_MAGIC.len() + 32 + 8 + index.entries.len() * 160 + 32
+    let out = std.bytes.Bytes.with_capacity(cap)
     push_field(mut out, INDEX_MAGIC)
     out.push_bytes(final_digest.as_bytes())
-    let paths: Vec<str> = []
+    let paths: Vec<str> = Vec.with_capacity(index.entries.len())
     index.entries.for_each { path, _entry => paths.push(path.clone()) }
     paths.sort()
     out.push_u64_le(paths.len())
@@ -157,15 +214,16 @@ priv fn known_digest(index: DigestIndex, path: str, key: str) -> Option<vein_cor
 }
 
 priv fn index_digest(mut index: DigestIndex, path: str, before: FileMark) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let key = mark_key(before)
-    let _ = index.touched.insert(path.clone())
-    if known_digest(index, path, key) is .Some(known) { return .Some(known) }
+    if !index.touched.contains(path) { let _ = index.touched.insert(path.clone()) }
+    if index.entries.get_view(path) is .Some(entry) && key_matches_mark(entry.key, before) {
+        return .Some(entry.digest)
+    }
     let started_ns = std.sys.Clock.wall().ns
     let digest = hash_file(path)?
     index.hashed += 1
     let .Some(after) = follow_mark(path)? else { return .None }
-    if mark_key(after) == key && stamps_are_settled(before.modified_ns, before.changed_ns, started_ns, index.window_ns) {
-        record_entry(mut index, path, key, digest)
+    if same_mark_key(after, before) && stamps_are_settled(before.modified_ns, before.changed_ns, started_ns, index.window_ns) {
+        record_entry(mut index, path, mark_key(before), digest)
     } else {
         index.unsettled += 1
         forget_entry(mut index, path)

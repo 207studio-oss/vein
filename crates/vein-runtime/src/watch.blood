@@ -20,6 +20,7 @@ pub struct WatchReport {
     pub refusal: str
 }
 
+@derive(Copy)
 pub struct WatchSummary {
     pub cycles: u64
     pub runs: u64
@@ -154,7 +155,7 @@ priv fn start_prewarm_child(exe: str, args: [str], cwd: str, store: CasStore) ->
     spec.arg("__prewarm")
     spec.arg("--")
     for arg in args {
-        spec.arg(arg.clone())
+        spec.arg(arg)
     }
     spec.cwd = cwd.clone()
     spec.env("VEIN_HOME", store.root())

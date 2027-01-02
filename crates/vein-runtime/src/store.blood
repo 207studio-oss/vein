@@ -28,6 +28,7 @@ pub fn StoreError.render(e: StoreError) -> str {
     }
 }
 
+@derive(Copy)
 pub struct PutResult {
     pub digest: vein_core.Digest
     pub size: u64
@@ -69,11 +70,13 @@ pub fn StoreCategory.name(category: StoreCategory) -> str {
 
 priv fn made_on_open(category: StoreCategory) -> bool { category != .Staging && category != .Lib }
 
+@derive(Copy)
 pub struct CategoryUsage {
     pub category: StoreCategory
     pub usage: Category
 }
 
+@derive(Copy)
 pub struct Category {
     pub count: u64 = 0
     pub bytes: u64 = 0
@@ -116,6 +119,9 @@ pub fn default_store_root() -> Option<str> needs { std.sys.Env } {
 
 pub fn CasStore.open(root: str) -> CasStore needs { std.sys.Fs } fails { StoreError } {
     try {
+        if path_exists(std.path.join(root, "objs")) && path_exists(std.path.join(root, "locks")) && path_exists(std.path.join(root, "blobs")) && path_exists(std.path.join(root, "tmp")) {
+            return CasStore { root: std.sys.Fs.resolve(root)? }
+        }
         for category in StoreCategory.all() {
             if made_on_open(category) { std.sys.Fs.make_dir_all(std.path.join(root, category.name()))? }
         }
@@ -169,8 +175,7 @@ pub fn CasStore.put_bytes(s: CasStore, bytes: [u8]) -> vein_core.Digest needs { 
 priv fn ingest(s: CasStore, path: str, staging: str, needles: [str]) -> PutResult needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let source = std.sys.Fs.resolve(path)?
     errdefer remove_quiet(staging)
-    let _ = std.sys.Fs.copy_file_with(source, staging, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default })?
-    let (digest, size, tainted) = scan_file(staging, needles)?
+    let (digest, size, tainted) = copy_and_scan_file(source, staging, needles)?
     if s.has_blob(digest) {
         std.sys.Fs.remove(staging)?
     } else {
@@ -205,9 +210,9 @@ pub fn CasStore.get_blob(s: CasStore, d: vein_core.Digest) -> Vec<u8> needs { st
 
 priv fn stage_copy(blob: str, staging: str, d: vein_core.Digest, executable: bool) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     errdefer remove_quiet(staging)
-    let _ = std.sys.Fs.copy_file_with(blob, staging, std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default })?
+    let digest = copy_and_hash(blob, staging)?
     vein_sys.set_file_executable(staging, executable)?
-    hash_file(staging)? == d
+    digest == d
 }
 
 pub fn CasStore.stage_blob(s: CasStore, d: vein_core.Digest, dest: str, executable: bool) -> str needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
@@ -295,7 +300,7 @@ priv fn prepend_generations(path: str, newest_last: [vein_core.Digest]) needs { 
     vein_sys.atomic_write(path, vein_core.encode_probe_index(index).view_of())?
 }
 
-pub fn CasStore.record_probes(s: CasStore, probe: vein_core.ProbeId, newest_last: [vein_core.Digest]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+pub fn CasStore.record_probes(s: CasStore, probe: vein_core.ProbeId, newest_last: [vein_core.Digest]) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let hex = probe.digest.to_hex()
     let lock_path = "${s.root}/locks/probe-$hex"
     try {
@@ -308,7 +313,7 @@ pub fn CasStore.record_probes(s: CasStore, probe: vein_core.ProbeId, newest_last
     }
 }
 
-pub fn CasStore.record_probe(s: CasStore, probe: vein_core.ProbeId, generation: vein_core.Digest) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+pub fn CasStore.record_probe(s: CasStore, probe: vein_core.ProbeId, generation: vein_core.Digest) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let one: [vein_core.Digest; 1] = [generation]
     s.record_probes(probe, one)?
 }
@@ -320,7 +325,6 @@ priv fn files_under(dir: str) -> Vec<str> needs { std.sys.Fs } fails { StoreErro
         for entry in vein_sys.walk_files(dir)? {
             if !(entry.kind is .Dir) { found.push(std.path.join(dir, entry.path)) }
         }
-        found.sort()
         found
     } catch {
         std.sys.IoError { kind, path } => fail store_io(std.sys.io(kind, path)),
@@ -400,6 +404,17 @@ priv fn modified_ns(path: str) -> i64 needs { std.sys.Fs } {
         }
     } catch {
         std.sys.IoError { .. } => 0,
+    }
+}
+
+priv fn size_and_modified_ns(path: str) -> (u64, i64) needs { std.sys.Fs } {
+    try {
+        match vein_sys.file_stamp(path)? {
+            .Some(stamp) => (stamp.size, stamp.mtime_secs * 1_000_000_000 + stamp.mtime_nanos.to_i64()),
+            .None => (0, 0),
+        }
+    } catch {
+        std.sys.IoError { .. } => (0, 0),
     }
 }
 
@@ -533,7 +548,7 @@ struct GcRecord {
     path: str
     size: u64
     modified: i64
-    blobs: Vec<str>
+    blobs: Vec<vein_core.Digest>
 }
 
 struct GcBlob {
@@ -550,8 +565,8 @@ priv fn generation_record(path: str, mut records: Vec<GcRecord>, mut garbage: Ve
     }
     try {
         let generation = decode_generation_file(path)?
-        let blobs = [d.to_hex() for d in generation.required_blobs()]
-        records.push(GcRecord { path: path.clone(), size: size_of_file(path), modified: modified_ns(path), blobs })
+        let (size, modified) = size_and_modified_ns(path)
+        records.push(GcRecord { path: path.clone(), size, modified, blobs: generation.required_blobs() })
     } catch {
         StoreError.BadRecord { .. } | StoreError.Corrupt { .. } | StoreError.Missing { .. } => garbage.push(path.clone()),
         e => fail e,
@@ -561,11 +576,9 @@ priv fn generation_record(path: str, mut records: Vec<GcRecord>, mut garbage: Ve
 priv fn session_record(path: str, mut records: Vec<GcRecord>, mut garbage: Vec<str>) needs { std.sys.Fs } fails { StoreError } {
     try {
         let session = decode_session_file(path)?
-        let blobs: Vec<str> = []
-        for entry in session.store_entries() {
-            blobs.push(entry.blob.to_hex())
-        }
-        records.push(GcRecord { path: path.clone(), size: size_of_file(path), modified: modified_ns(path), blobs })
+        let blobs = [entry.blob for entry in session.store_entries()]
+        let (size, modified) = size_and_modified_ns(path)
+        records.push(GcRecord { path: path.clone(), size, modified, blobs })
     } catch {
         StoreError.BadRecord { .. } | StoreError.Corrupt { .. } | StoreError.Missing { .. } => garbage.push(path.clone()),
         e => fail e,
@@ -587,38 +600,35 @@ priv fn gc_plan(s: CasStore, cap_bytes: u64) -> GcReport needs { std.sys.Fs, std
     let grace_start = std.sys.Clock.wall().ns - GC_UPLOAD_GRACE_SECS * 1_000_000_000
     let held_bytes: u64 = 0
     for path in files_under(s.dir(.Objs))? {
-        let size = size_of_file(path)
-        let modified = modified_ns(path)
+        let (size, modified) = size_and_modified_ns(path)
         if path.ends_with(".lock") || modified > grace_start {
             held_bytes += size
         } else {
-            let blobs: Vec<str> = []
-            records.push(GcRecord { path: path.clone(), size, modified, blobs })
+            records.push(GcRecord { path: path.clone(), size, modified, blobs: [] })
         }
     }
-    let blobs: Map<str, GcBlob> = Map.new()
-    let names: Vec<str> = []
+    let blob_vec: Vec<GcBlob> = []
+    let blob_idx: Map<vein_core.Digest, u64> = Map.new()
     let total: u64 = held_bytes
     let before: u64 = held_bytes
     for path in files_under(s.dir(.Blobs))? {
-        let size = size_of_file(path)
+        let (size, modified) = size_and_modified_ns(path)
         before += size
-        if leaf_digest(path).is_none() {
+        let .Some(digest) = leaf_digest(path) else {
             garbage.push(path.clone())
             continue
         }
-        let name = leaf_of(path)
         total += size
-        names.push(name.clone())
-        blobs.insert(name.clone(), GcBlob { path: path.clone(), size, recent: modified_ns(path) > grace_start })
+        let idx = blob_vec.len()
+        blob_vec.push(GcBlob { path: path.clone(), size, recent: modified > grace_start })
+        blob_idx.insert(digest, idx)
     }
     for record in records {
         total += record.size
         before += record.size
-        for name in record.blobs {
-            if blobs.remove(name) is .Some(blob) {
-                blob.refs += 1
-                blobs.insert(name.clone(), blob)
+        for digest in record.blobs {
+            if blob_idx.lookup(digest) is .Some(idx) {
+                blob_vec[idx].refs += 1
             }
         }
     }
@@ -630,8 +640,8 @@ priv fn gc_plan(s: CasStore, cap_bytes: u64) -> GcReport needs { std.sys.Fs, std
     for path in garbage {
         removed_records.push(path.clone())
     }
-    for name in names {
-        if blobs.get_view(name) is .Some(blob) && blob.refs == 0 && !blob.recent {
+    for blob in blob_vec {
+        if blob.refs == 0 && !blob.recent {
             removed_blobs.push(blob.path.clone())
             total -= blob.size
         }
@@ -646,14 +656,13 @@ priv fn gc_plan(s: CasStore, cap_bytes: u64) -> GcReport needs { std.sys.Fs, std
             if total <= target { break }
             removed_records.push(record.path.clone())
             total -= record.size
-            for name in record.blobs {
-                if blobs.remove(name) is .Some(blob) {
-                    blob.refs -= 1
-                    if blob.refs == 0 && !blob.recent {
-                        removed_blobs.push(blob.path.clone())
-                        total -= blob.size
+            for digest in record.blobs {
+                if blob_idx.lookup(digest) is .Some(idx) {
+                    blob_vec[idx].refs -= 1
+                    if blob_vec[idx].refs == 0 && !blob_vec[idx].recent {
+                        removed_blobs.push(blob_vec[idx].path.clone())
+                        total -= blob_vec[idx].size
                     }
-                    blobs.insert(name.clone(), blob)
                 }
             }
         }

@@ -129,14 +129,17 @@ priv fn priming_work(store: CasStore, compiler: Compiler, here: str) -> str need
 }
 
 priv fn seal_priming(path: str, stdout: [u8], stderr: [u8]) needs { std.sys.Fs, std.sys.Clock } {
-    let record = std.bytes.Bytes.new()
+    let record = std.bytes.Bytes.with_capacity(48 + stdout.len() + stderr.len())
     record.push_u64(std.sys.Clock.now())
     record.push_byte('\n')
     record.push_u64(stdout.len())
     record.push_byte('\n')
     record.push_bytes(stdout)
     record.push_bytes(stderr)
-    let _: Result<(), std.sys.IoError> = try vein_sys.atomic_write(path, record.view_of())
+    match (try vein_sys.atomic_write(path, record.view_of())) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }
 
 priv fn number_line(bytes: [u8], from: u64) -> Option<(u64, u64)> {
@@ -159,9 +162,12 @@ priv fn sealed_priming(path: str) -> Option<SealedPriming> needs { std.sys.Fs } 
         let (finished_ns, second) = number_line(bytes.view_of(), 0)?
         let (length, body) = number_line(bytes.view_of(), second)?
         if length > bytes.len() - body { return .None }
-        let stdout: Vec<u8> = [b for b in bytes.view_of()[body..body + length]]
-        let stderr: Vec<u8> = [b for b in bytes.view_of()[body + length..bytes.len()]]
-        .Some(SealedPriming { finished_ns, stdout, stderr })
+        let view = bytes.view_of()
+        let out_buf = std.bytes.Bytes.with_capacity(length)
+        out_buf.push_bytes(view[body..body + length])
+        let err_buf = std.bytes.Bytes.with_capacity(view.len() - (body + length))
+        err_buf.push_bytes(view[body + length..view.len()])
+        .Some(SealedPriming { finished_ns, stdout: std.bytes.Bytes.into_vec(move out_buf), stderr: std.bytes.Bytes.into_vec(move err_buf) })
     } catch {
         std.sys.IoError { .. } => .None,
     }

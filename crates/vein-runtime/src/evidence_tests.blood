@@ -263,7 +263,7 @@ test "vein_runtime digest index is written once and only when something changed"
     }
 }
 
-priv fn check_reference_probe(job: Job, found: Invocation) -> (vein_core.UnitId, vein_core.ProbeId) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, PathError, StoreError } {
+priv fn check_reference_probe(job: Job, found: Invocation) -> (vein_core.UnitId, vein_core.ProbeId) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, PathError } {
     let cache = DigestCache.open(std.path.join(job.store.root(), "reference"))
     let toolchain = measure_toolchain(cache, job.exec.compiler)?.digest
     let unit = vein_core.UnitSpec {

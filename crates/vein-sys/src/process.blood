@@ -126,8 +126,9 @@ priv fn locate(name: str, search: Vec<str>, cwd: str) -> str needs { std.sys.Fs 
             }
         }
     } else if !name.is_empty() {
+        let candidates = exe_candidates(name)
         for dir in search {
-            for probe in exe_candidates(name) {
+            for probe in candidates {
                 let full = std.path.join(dir, probe)
                 if runnable(full) {
                     return full
@@ -136,20 +137,6 @@ priv fn locate(name: str, search: Vec<str>, cwd: str) -> str needs { std.sys.Fs 
         }
     }
     fail ProcessError.ProgramNotFound { program: name.clone() }
-}
-
-priv fn overridden(spec: CommandSpec, name: str) -> bool {
-    for dropped in spec.env_remove {
-        if dropped == name {
-            return true
-        }
-    }
-    for set in spec.env_set {
-        if set.name == name {
-            return true
-        }
-    }
-    false
 }
 
 priv fn decoded(bytes: [u8]) -> Option<str> {
@@ -201,24 +188,31 @@ pub fn raw_child_environment(spec: CommandSpec) -> std.sys.EnvMap needs { std.sy
 }
 
 pub fn child_environment(spec: CommandSpec) -> Vec<str> needs { std.sys.Env } fails { ProcessError } {
+    let dropped: Set<str> = Set.with_capacity(spec.env_remove.len())
+    for name in spec.env_remove {
+        let _ = dropped.insert(name.clone())
+    }
+    let last_index: Map<str, u64> = Map.with_capacity(spec.env_set.len())
+    for i in 0..spec.env_set.len() {
+        let name: str = spec.env_set[i].name.clone()
+        if name.is_empty() || name.contains("=") {
+            fail ProcessError.BadEnvironment { name }
+        }
+        last_index.insert(move name, i)
+    }
     let entries: Vec<str> = []
     for entry in std.sys.Env.vars_bytes() {
         if decoded(entry.key.view_of()) is .Some(name) {
             if decoded(entry.value.view_of()) is .Some(value) {
-                if !overridden(spec, name) && !is_profiler_channel(name) {
+                if !dropped.contains_str(name) && !last_index.contains_str(name) && !is_profiler_channel(name) {
                     entries.push("$name=$value")
                 }
             }
         }
     }
     for i in 0..spec.env_set.len() {
-        let name: str = spec.env_set[i].name.clone()
-        if name.is_empty() || name.contains("=") {
-            fail ProcessError.BadEnvironment { name }
-        }
-        let superseded = (spec.env_set[i + 1..spec.env_set.len()]).any({ later => later.name == name })
-        if !superseded {
-            entries.push("$name=${spec.env_set[i].value}")
+        if last_index.lookup_str(spec.env_set[i].name) is .Some(last) && last == i {
+            entries.push("${spec.env_set[i].name}=${spec.env_set[i].value}")
         }
     }
     entries
@@ -254,7 +248,7 @@ priv fn search_path(spec: CommandSpec) -> Vec<str> needs { std.sys.Env } {
         }
     }
     if found is .Some(value) {
-        return absolute_dirs(std.bytes.of_str(value).view_of())
+        return absolute_dirs(value)
     }
     for dropped in spec.env_remove {
         if dropped == "PATH" {
@@ -433,8 +427,14 @@ pub fn RunningCommand.finish(move cmd: RunningCommand) -> ProcessOutput needs { 
 }
 
 priv fn kill_and_reap(pid: u32) needs { std.sys.Process } {
-    let _: Result<(), std.os.Errno> = try std.sys.Process.kill(pid.to_u64(), std.sys.SIGKILL)
-    let _: Result<(std.sys.Exit, std.perf.RusageDelta), std.os.Errno> = try std.perf.wait4_rusage(pid.to_i32())
+    match (try std.sys.Process.kill(pid.to_u64(), std.sys.SIGKILL)) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
+    match (try std.perf.wait4_rusage(pid.to_i32())) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }
 
 pub fn run_command(spec: CommandSpec) -> ProcessOutput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ProcessError } {
@@ -486,7 +486,10 @@ pub fn TrackedChild.exited(child: TrackedChild) -> bool needs { std.os.Libc, std
 }
 
 pub fn TrackedChild.abort(child: TrackedChild) needs { std.sys.Process, std.sys.Fs } {
-    let _: Result<(), std.os.Errno> = try std.sys.Process.kill(child.pid.to_u64(), std.sys.SIGKILL)
+    match (try std.sys.Process.kill(child.pid.to_u64(), std.sys.SIGKILL)) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
     if !is_windows() { kill_and_reap(child.pid) }
     remove_scratch(child.scratch)
 }
@@ -566,5 +569,8 @@ pub fn spawn_detached(spec: CommandSpec) -> u32 needs { std.sys.Process, std.sys
 }
 
 priv fn remove_scratch(path: str) needs { std.sys.Fs } {
-    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove_tree(path)
+    match (try std.sys.Fs.remove_tree(path)) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }

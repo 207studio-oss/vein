@@ -189,7 +189,7 @@ test "vein_runtime bootstrap reaps the compiler and keeps its exit code when has
         let store = CasStore.open(std.path.join(t.path(), "home"))?
         let outcome = provide { DeniedStoreFileFs(denied) } { check_outcome(store, ws, compiler, "build")? }
         check_that(outcome.disposition == .Miss && outcome.exit_code == 7, "exit code is the compiler's")?
-        check_that(check_text(outcome.stderr.clone()) == "error: broken\n", "output is the compiler's")?
+        check_that(check_text(outcome.stderr) == "error: broken\n", "output is the compiler's")?
         check_that(outcome.note.starts_with("not stored: cannot hash the toolchain"), outcome.note)?
         let pid = std.num.parse_u64(check_read(std.path.join(tools, "pid"))?.trim())?
         check_that(!check_alive(pid), "compiler was reaped")?
@@ -269,7 +269,7 @@ priv fn check_peer(root: str, action: str) -> std.sys.IoChild needs { std.sys.Pr
     })?
 }
 
-priv fn check_two_processes(mode: str, summary: str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, std.os.Errno, CheckFailed, DriverError } {
+priv fn check_two_processes(mode: str, summary: str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, StoreError, std.Malformed, CheckFailed, DriverError } {
     if std.sys.Env.var("VEIN_TEST_PEER") is .Some(root) {
         let store = CasStore.open(std.path.join(root, "home"))?
         let report = check_report_of(store, std.path.join(root, "ws"), check_exe(root, "tools/fake-blood"), mode)
@@ -298,7 +298,7 @@ priv fn check_two_processes(mode: str, summary: str) needs { std.os.Libc, std.sy
     defer check_reap(move releaser)
     let second = check_outcome(store, ws, compiler, "check")?
     check_that(second.disposition == .Coalesced, "second is ${second.disposition.name()} ${second.note}")?
-    check_that(check_text(second.stdout.clone()) == "ok: check\n", "second replays the first")?
+    check_that(check_text(second.stdout) == "ok: check\n", "second replays the first")?
     check_that(check_appears(said, 3000), "first process finished")?
     check_that(check_read(said)? == "miss exit=0 note=", check_read(said)?)?
     check_that(check_calls(tools) == 1 && check_generations(store)? == 1, "compiler ran ${check_calls(tools)} times")?

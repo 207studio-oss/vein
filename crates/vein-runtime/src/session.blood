@@ -8,6 +8,7 @@ pub enum SnapshotOutcome { Saved, Current, Busy, Absent }
 @derive(Copy, Eq, Show)
 pub enum HydrateOutcome { Hydrated, ExistingStore, NoCandidate, Failed }
 
+@derive(Copy)
 priv struct Captured {
     digest: vein_core.Digest
     at_ns: u64

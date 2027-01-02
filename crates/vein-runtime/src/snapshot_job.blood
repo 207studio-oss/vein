@@ -173,7 +173,7 @@ priv fn sources_match(wanted: Vec<vein_core.SourceFile>, current: Vec<vein_core.
     true
 }
 
-pub fn run_snapshot_ticket(path: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+pub fn run_snapshot_ticket(path: str) -> u8 needs { std.sys.Fs, std.sys.Clock } {
     let text = try {
         std.sys.Fs.read_text(path)?
     } catch {
@@ -234,7 +234,10 @@ pub fn run_snapshot_ticket(path: str) -> u8 needs { std.sys.Fs, std.sys.Clock, s
     }
     release_worktree(move held)
     if copied {
-        let _: Result<SnapshotOutcome, StoreError> = try store.snapshot_captured(captured, ticket.unit, ticket.sources.view_of())
+        match (try store.snapshot_captured(captured, ticket.unit, ticket.sources.view_of())) {
+            .Ok(_) => {},
+            .Err(_) => {},
+        }
     }
     remove_tree_quiet(captured)
     remove_quiet(path)
@@ -285,7 +288,7 @@ priv fn spawn_snapshot(store: CasStore, prepared: Prepared) -> bool needs { std.
     let .Some(ticket) = write_ticket(store, prepared) else { return false }
     let spec = vein_sys.CommandSpec.new(exe)
     spec.arg("__snapshot")
-    spec.arg(ticket.clone())
+    spec.arg(ticket)
     spec.cwd = prepared.checkout.root.clone()
     spec.env("VEIN_HOME", store.root())
     spec.env("VEIN_SYNC_SNAPSHOT", "1")

@@ -222,7 +222,9 @@ priv fn exchange(move request: http.ClientRequest) -> Exchange needs { std.sys.N
 priv fn call(config: RemoteConfig, base: str, method: http.Method, kind: RemoteKind, hex: str, body: [u8]) -> Exchange needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
     let request = http.ClientRequest.new(method, "$base/v1/${kind_route(kind)}/$hex")
     if method == .Put {
-        request = request.with_bytes_body([b for b in body])
+        let payload = std.bytes.Bytes.with_capacity(body.len())
+        payload.push_bytes(body)
+        request = request.with_bytes_body(std.bytes.Bytes.into_vec(move payload))
     }
     let timed = request.with_timeout(http.ClientTimeout { connect_ms: CONNECT_MS, headers_ms: EXCHANGE_MS, total_ms: EXCHANGE_MS, idle_ms: 30_000 })
         .with_max_response_bytes(kind_cap(kind))
@@ -279,7 +281,7 @@ priv fn holds_blob(config: RemoteConfig, digest: vein_core.Digest) -> bool needs
     }
 }
 
-priv fn upload_into(store: CasStore, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError, vein_core.CodecError } {
+priv fn upload_into(store: CasStore, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { StoreError, vein_core.CodecError } {
     match kind {
         .Blob => {
             let _ = store.put_bytes(body)?
@@ -294,7 +296,7 @@ priv fn upload_into(store: CasStore, kind: RemoteKind, digest: vein_core.Digest,
     }
 }
 
-priv fn directory_upload(path: str, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { RemoteError } {
+priv fn directory_upload(path: str, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { RemoteError } {
     let store = directory_store(path)?
     try {
         upload_into(store, kind, digest, body)?
@@ -315,7 +317,7 @@ priv fn oldest_first(index: vein_core.ProbeIndex) -> Vec<vein_core.Digest> {
     ordered
 }
 
-priv fn upload(config: RemoteConfig, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
+priv fn upload(config: RemoteConfig, kind: RemoteKind, digest: vein_core.Digest, body: [u8]) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
     if body.len() > kind_cap(kind) { fail RemoteError.Rejected { detail: "object exceeds the remote size limit" } }
     match config.backend {
         .Directory(path) => directory_upload(path, kind, digest, body)?,
@@ -345,7 +347,10 @@ pub fn remote_cooling_down(store: CasStore) -> bool needs { std.sys.Fs, std.sys.
 
 priv fn mark_unhealthy(store: CasStore) needs { std.sys.Fs, std.sys.Clock } {
     let stamp = "${vein_sys.now_unix()}\n"
-    let _: Result<(), std.sys.IoError> = try vein_sys.atomic_write(health_path(store), std.bytes.of_str(stamp).view_of())
+    match (try vein_sys.atomic_write(health_path(store), std.bytes.of_str(stamp).view_of())) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }
 
 priv fn decode_remote_index(bytes: Vec<u8>) -> vein_core.ProbeIndex fails { RemoteError } {
@@ -374,7 +379,7 @@ priv fn import_blob(store: CasStore, config: RemoteConfig, digest: vein_core.Dig
     true
 }
 
-priv fn import_candidate(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, digest: vein_core.Digest, accept: (vein_core.Generation) -> bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError, StoreError } {
+priv fn import_candidate(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, digest: vein_core.Digest, accept: (vein_core.Generation) -> bool) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError, StoreError } {
     let .Some(bytes) = fetch(config, .Generation, digest)? else { return false }
     let generation = decode_remote_generation(bytes, digest)?
     if generation.probe != probe || generation.exit_code != 0 || !accept(generation) { return false }
@@ -386,7 +391,7 @@ priv fn import_candidate(store: CasStore, config: RemoteConfig, probe: vein_core
     true
 }
 
-priv fn pull_generations(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, accept: (vein_core.Generation) -> bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError, StoreError } {
+priv fn pull_generations(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, accept: (vein_core.Generation) -> bool) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError, StoreError } {
     let .Some(bytes) = fetch(config, .Probe, probe.digest)? else { return false }
     let index = decode_remote_index(bytes)?
     let listed = index.generations()
@@ -397,7 +402,7 @@ priv fn pull_generations(store: CasStore, config: RemoteConfig, probe: vein_core
     false
 }
 
-pub fn CasStore.pull(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, accept: (vein_core.Generation) -> bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
+pub fn CasStore.pull(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, accept: (vein_core.Generation) -> bool) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
     if remote_cooling_down(store) { fail RemoteError.Unavailable { detail: "cooling down after a recent failure" } }
     try {
         pull_generations(store, config, probe, accept)?
@@ -417,7 +422,7 @@ pub fn CasStore.pull(store: CasStore, config: RemoteConfig, probe: vein_core.Pro
     }
 }
 
-priv fn push_generation(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, digest: vein_core.Digest) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError, StoreError } {
+priv fn push_generation(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, digest: vein_core.Digest) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError, StoreError } {
     let generation = store.load_generation(digest)?
     let lease: Option<StoreLease> = match config.backend {
         .Directory(path) => Option.Some(directory_store(path)?.lease_build()?),
@@ -435,7 +440,7 @@ priv fn push_generation(store: CasStore, config: RemoteConfig, probe: vein_core.
     upload(config, .Probe, probe.digest, vein_core.encode_probe_index(index).view_of())?
 }
 
-pub fn CasStore.push(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, digest: vein_core.Digest) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
+pub fn CasStore.push(store: CasStore, config: RemoteConfig, probe: vein_core.ProbeId, digest: vein_core.Digest) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { RemoteError } {
     if remote_cooling_down(store) { fail RemoteError.Unavailable { detail: "cooling down after a recent failure" } }
     try {
         push_generation(store, config, probe, digest)?

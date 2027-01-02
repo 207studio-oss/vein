@@ -10,14 +10,15 @@ priv fn publish_dir(store: CasStore) -> str {
 
 priv fn pending_tickets(store: CasStore) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
-    try {
-        for entry in std.sys.Fs.list(publish_dir(store))? {
-            if entry.kind is .Dir && entry.name.starts_with(".$PUBLISH_PREFIX.") {
-                found.push(std.path.join(publish_dir(store), entry.name))
+    match (try std.sys.Fs.list(publish_dir(store))) {
+        .Ok(entries) => {
+            for entry in entries {
+                if entry.kind is .Dir && entry.name.starts_with(".$PUBLISH_PREFIX.") {
+                    found.push(std.path.join(publish_dir(store), entry.name))
+                }
             }
         }
-    } catch {
-        std.sys.IoError { .. } => {}
+        .Err(_) => {},
     }
     found.sort()
     found
@@ -202,7 +203,7 @@ priv fn write_publish_ticket(store: CasStore, prepared: Prepared, staging: Stagi
     }
 }
 
-priv fn publish_from_ticket(ticket: PublishTicket) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+priv fn publish_from_ticket(ticket: PublishTicket) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let store = try {
         CasStore.open(ticket.store)?
     } catch {
@@ -247,7 +248,7 @@ priv fn publish_from_ticket(ticket: PublishTicket) -> bool needs { std.sys.Fs, s
     }
 }
 
-priv fn finish_publish_dir(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+priv fn finish_publish_dir(dir: str) needs { std.sys.Fs, std.sys.Clock } {
     let ticket_path = std.path.join(dir, "ticket")
     if !path_exists(ticket_path) {
         remove_tree_quiet(dir)
@@ -288,12 +289,12 @@ priv fn release_publish_lock(move held: Option<vein_sys.FileLock>) needs { std.s
     }
 }
 
-pub fn run_publish_ticket(dir: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+pub fn run_publish_ticket(dir: str) -> u8 needs { std.sys.Fs, std.sys.Clock } {
     finish_publish_dir(dir)
     0
 }
 
-pub fn await_pending_publishes(store: CasStore) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
+pub fn await_pending_publishes(store: CasStore) needs { std.sys.Fs, std.sys.Clock } {
     for dir in pending_tickets(store) {
         finish_publish_dir(dir)
     }
@@ -303,7 +304,7 @@ priv fn spawn_publish(store: CasStore, dir: str, cwd: str) -> bool needs { std.s
     let .Some(exe) = snapshot_exe() else { return false }
     let spec = vein_sys.CommandSpec.new(exe)
     spec.arg("__publish")
-    spec.arg(dir.clone())
+    spec.arg(dir)
     spec.cwd = cwd.clone()
     spec.env("VEIN_HOME", store.root())
     spec.env("VEIN_SYNC_SNAPSHOT", "1")

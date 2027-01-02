@@ -79,7 +79,7 @@ test "vein_runtime only priming creates the library bundle root" {
 
         let primed = check_primed(on, on.ws)?
         check_that(primed.exit_code == 0 && !primed.coalesced && primed.path == lib, "primed ${primed.path}")?
-        check_that(check_text(primed.stdout.clone()) == "lib-bundle: sealed\n" && check_text(primed.stderr.clone()) == "lib-bundle: detail\n", "captured output")?
+        check_that(check_text(primed.stdout) == "lib-bundle: sealed\n" && check_text(primed.stderr) == "lib-bundle: detail\n", "captured output")?
         check_that(private_dir(lib), "lib is not private")?
         check_that(check_last_call(on.tools) == "build --lib-bundle $lib root=$lib", check_last_call(on.tools))?
 
@@ -212,7 +212,7 @@ test "vein_runtime the compiler sees exactly the resolved library bundle root on
 priv fn check_priming_line(on: Rig, cwd: str) -> str needs { std.os.Libc, std.sys.Host } {
     try {
         let primed = check_primed(on, cwd)?
-        "${primed.exit_code} ${primed.coalesced} ${check_text(primed.stdout.clone()).trim()}"
+        "${primed.exit_code} ${primed.coalesced} ${check_text(primed.stdout).trim()}"
     } catch {
         DriverError.CompilerNotFound { detail } | DriverError.Execution { detail } | DriverError.Configuration { detail, .. } => detail.clone(),
         StoreError.Io { .. } | StoreError.Missing { .. } | StoreError.Corrupt { .. } | StoreError.BadRecord { .. } | StoreError.Lock { .. } => "store error",
@@ -220,7 +220,7 @@ priv fn check_priming_line(on: Rig, cwd: str) -> str needs { std.os.Libc, std.sy
     }
 }
 
-priv fn check_overlapping(on: Rig, first: str, second: str) -> (str, str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, std.Malformed, std.os.Errno, CheckFailed } {
+priv fn check_overlapping(on: Rig, first: str, second: str) -> (str, str) needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, std.Malformed, CheckFailed } {
     let hold = std.path.join(on.tools, "hold")
     let started = std.path.join(on.tools, "started")
     let said = std.path.join(on.root, "leader-said")
@@ -238,7 +238,7 @@ priv fn check_overlapping(on: Rig, first: str, second: str) -> (str, str) needs 
     (check_read(said)?, following)
 }
 
-priv fn check_hold_unsealed(lock_path: str, started: str, hold: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn check_hold_unsealed(lock_path: str, started: str, hold: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
     try {
         let lock = vein_sys.FileLock.acquire(lock_path, 30_000)?
         defer vein_sys.FileLock.release(move lock)
@@ -253,7 +253,7 @@ priv fn check_hold_unsealed(lock_path: str, started: str, hold: str) -> bool nee
     }
 }
 
-priv fn check_after_silent_holder(on: Rig) -> str needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, std.Malformed, std.os.Errno, CheckFailed } {
+priv fn check_after_silent_holder(on: Rig) -> str needs { std.os.Libc, std.sys.Host } fails { std.sys.IoError, CheckFailed } {
     let hold = std.path.join(on.tools, "hold")
     let started = std.path.join(on.tools, "started")
     let lock_path = priming_work(on.store, Compiler { path: on.driver.clone() }, on.ws)?

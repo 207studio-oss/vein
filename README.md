@@ -11,7 +11,7 @@
 [![CI](https://github.com/207studio-oss/vein/actions/workflows/ci.yml/badge.svg)](https://github.com/207studio-oss/vein/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/badge/version-v0.2.1-c62a2f.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Blood 0.0.28](https://img.shields.io/badge/Blood-0.0.28-informational.svg)](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
+[![Blood 0.0.30](https://img.shields.io/badge/Blood-0.0.30-informational.svg)](https://github.com/anomalyco/blood/releases/tag/v0.0.30)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-informational.svg)](#requirements)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-178%20runs%2C%20byte--identical-brightgreen.svg)](docs/BENCHMARKS.md)
 
@@ -24,7 +24,7 @@
   <a href="#honest-caveats">Caveats</a>
 </p>
 
-**VEIN v0.2.1: a worktree, multi-agent and Warp Remote CAS build accelerator for Blood 0.0.28.**<br/>
+**VEIN v0.2.1: a worktree, multi-agent and Warp Remote CAS build accelerator for Blood 0.0.30.**<br/>
 *One compile per machine, or per team. Verified replay in milliseconds in every worktree, agent and CI runner.*
 
 </div>
@@ -101,14 +101,14 @@ vein bench
 
 ### Requirements
 
-- [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) on a host Blood supports: Linux x86-64 or arm64 (glibc 2.27+, Clang 16+), macOS on Apple Silicon with the Xcode Command Line Tools, or Windows x86-64 (MSVC + LLVM/LLD). Only targets for the host OS are cacheable. Every other target (iOS, Android, WASM/WASI or another desktop OS) bypasses the cache and runs the compiler uncached.
+- [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) on a host Blood supports: Linux x86-64 (glibc 2.27+, Clang 16+), Linux arm64 (glibc 2.27+, Clang 18+ such as `clang-19`/`lld-19`), macOS on Apple Silicon with the Xcode Command Line Tools (Apple Clang 17+), or Windows x86-64 (MSVC + LLVM/LLD). Blood `0.0.30` enforces the non-Windows AArch64 Clang 18+ / Apple Clang 17+ floor. Only targets for the host OS are cacheable. Every other target (iOS, Android, WASM/WASI or another desktop OS) bypasses the cache and runs the compiler uncached.
 - `git` and `bash` to build `vein-blood-driver`.
 
 ### 1. Install Blood and build `vein`
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.28
+sh install.sh --version 0.0.30
 export PATH="$HOME/.blood/bin:$PATH"
 
 git clone https://github.com/207studio-oss/vein && cd vein

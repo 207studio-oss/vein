@@ -38,11 +38,11 @@ git grep -n -i -F -f .leak-words -- . ':!.leak-words' && echo "private words fou
 
 ## Development setup
 
-Install Blood 0.0.28 and an LLVM toolchain (Clang 16+ and LLD on Linux, the Xcode Command Line Tools on macOS, or MSVC + LLVM/LLD on Windows):
+Install Blood 0.0.30 and an LLVM toolchain (Clang 16+ and LLD on Linux x86-64, Clang 18+ such as `clang-19`/`lld-19` on Linux arm64, the Xcode Command Line Tools with Apple Clang 17+ on macOS, or MSVC + LLVM/LLD on Windows):
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.28
+sh install.sh --version 0.0.30
 export PATH="$HOME/.blood/bin:$PATH"
 blood pkg fetch
 ```

@@ -69,7 +69,10 @@ priv fn cached_digest(record: str, key: str, path: str) -> Option<vein_core.Dige
 priv fn store_record(record: str, key: str, digest: vein_core.Digest, path: str) needs { std.sys.Fs } {
     let body = record_body(key, digest, path)
     let sealed = "$body${digest_of_text(body).to_hex()}\n"
-    let _: Result<(), std.sys.IoError> = try vein_sys.atomic_write(record, std.bytes.of_str(sealed).view_of())
+    match (try vein_sys.atomic_write(record, std.bytes.of_str(sealed).view_of())) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }
 
 pub fn DigestCache.digest(cache: DigestCache, path: str) -> Option<vein_core.Digest> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {

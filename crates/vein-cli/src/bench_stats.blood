@@ -1,5 +1,6 @@
 namespace vein_cli
 
+@derive(Copy)
 pub struct Summary {
     pub median: u64
     pub low: u64

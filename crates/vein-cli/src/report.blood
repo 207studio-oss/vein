@@ -28,7 +28,10 @@ pub fn Report.text(r: Report) -> str {
 }
 
 pub fn say(text: str) needs { std.sys.Stdio } {
-    let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())
+    match (try std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }
 
 pub fn complain(text: str) needs { std.sys.Stdio } {

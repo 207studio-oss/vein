@@ -90,7 +90,7 @@ test "vein_runtime driver replays a build byte for byte and from a second worktr
         check_that(cold.disposition == .Miss && cold.exit_code == 0, "cold.disposition == .Miss && cold.exit_code == 0")?
         check_that(cold.note == "", "cold.note == ")?
         let built = check_file(binary)
-        check_that(check_text(cold.stdout.clone()) == "ok: built tiny.main -> ${check_exe_name("tiny")}\n", "check_text(cold.stdout.clone()) == ok: built tiny.main -> tinyn")?
+        check_that(check_text(cold.stdout) == "ok: built tiny.main -> ${check_exe_name("tiny")}\n", "check_text(cold.stdout.clone()) == ok: built tiny.main -> tinyn")?
 
         let warm = check_run(store, ws, "build")?
         check_that(warm.disposition == .Hit, "warm.disposition == .Hit")?
@@ -159,7 +159,7 @@ test "vein_runtime driver never caches a compile error and bypasses unsafe reque
         let second = check_run(store, ws, "check")?
         check_that(first.disposition == .Miss && second.disposition == .Miss, "first.disposition == .Miss && second.disposition == .Miss")?
         check_that(first.exit_code != 0 && second.exit_code == first.exit_code, "first.exit_code != 0 && second.exit_code == first.exit_code")?
-        check_that("${check_text(first.stdout.clone())}${check_text(first.stderr.clone())}".contains("type_mismatch"), "check_text(first.stdout.clone())check_text(first.stderr.clone()).contains(type_mismatch)")?
+        check_that("${check_text(first.stdout)}${check_text(first.stderr)}".contains("type_mismatch"), "check_text(first.stdout.clone())check_text(first.stderr.clone()).contains(type_mismatch)")?
         check_that(measured(store, .Generations)?.count == 0, "measured(store, .Generations)?.count == 0")?
         check_fixture(ws)?
         let ran = check_run(store, ws, "run")?
@@ -210,12 +210,12 @@ test "vein_runtime driver replays a pure suite from its second run and in a seco
         check_fixture(ws)?
         let cold = check_run(store, ws, "test")?
         check_that(cold.disposition == .Miss && cold.exit_code == 0, "cold.disposition == .Miss && cold.exit_code == 0")?
-        check_that(check_text(cold.stdout.clone()).contains("executed=1"), "check_text(cold.stdout.clone()).contains(executed=1)")?
+        check_that(check_text(cold.stdout).contains("executed=1"), "check_text(cold.stdout.clone()).contains(executed=1)")?
         check_that(cold.note.contains("not every test verdict was reused"), "cold.note.contains(not every test verdict was reused)")?
         check_that(measured(store, .Generations)?.count == 0, "measured(store, .Generations)?.count == 0")?
         let second = check_run(store, ws, "test")?
         check_that(second.disposition == .Miss && second.note == "", "second.disposition == .Miss && second.note == ")?
-        check_that(check_text(second.stdout.clone()).contains("executed=0"), "check_text(second.stdout.clone()).contains(executed=0)")?
+        check_that(check_text(second.stdout).contains("executed=0"), "check_text(second.stdout.clone()).contains(executed=0)")?
         let third = check_run(store, ws, "test")?
         check_that(third.disposition == .Hit && third.stdout == second.stdout && third.stderr == second.stderr, "third.disposition == .Hit && third.stdout == second.stdout && third.stderr == second.stderr")?
         let other = std.path.join(t.path(), "b")
@@ -240,8 +240,8 @@ test "vein_runtime driver never replays a suite whose test reads outside the wor
         check_that(first.disposition == .Miss && first.exit_code == 0, "first.disposition == .Miss && first.exit_code == 0")?
         let second = check_run(store, ws, "test")?
         check_that(second.disposition == .Miss && second.exit_code == 0, "second.disposition == .Miss && second.exit_code == 0")?
-        check_that(check_text(second.stdout.clone()).contains("executed=1"), "check_text(second.stdout.clone()).contains(executed=1)")?
-        check_that(check_text(second.stdout.clone()).contains("cached=1"), "check_text(second.stdout.clone()).contains(cached=1)")?
+        check_that(check_text(second.stdout).contains("executed=1"), "check_text(second.stdout.clone()).contains(executed=1)")?
+        check_that(check_text(second.stdout).contains("cached=1"), "check_text(second.stdout.clone()).contains(cached=1)")?
         check_that(measured(store, .Generations)?.count == 0, "measured(store, .Generations)?.count == 0")?
         check_write(outside, "bad")?
         let broken = check_run(store, ws, "test")?
@@ -267,7 +267,7 @@ test "vein_runtime driver replays the first run of a worktree hydrated with verd
         check_that(reused.forked && reused.disposition == .Miss && reused.note == "", "reused.forked && reused.disposition == .Miss && reused.note == ")?
         check_that(has_live_store_in(store, commented), "has_live_store_in(store, commented)")?
         check_that(reused.timings.snapshot_ms == 0 && measured(store, .Sessions)?.count == 1, "a cheap forked run does not snapshot again")?
-        check_that(check_text(reused.stdout.clone()).contains("cached=1"), "check_text(reused.stdout.clone()).contains(cached=1)")?
+        check_that(check_text(reused.stdout).contains("cached=1"), "check_text(reused.stdout.clone()).contains(cached=1)")?
         check_that(check_run(store, commented, "test")?.disposition == .Hit, "check_run(store, commented, test)?.disposition == .Hit")?
     }
 }
@@ -430,7 +430,7 @@ priv fn check_reap_child(move child: std.sys.IoChild) needs { std.sys.Process } 
     std.sys.IoChild.abort(move child)
 }
 
-priv fn check_redirect(store: CasStore, redirected: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+priv fn check_redirect(store: CasStore, redirected: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let probe_files = store.path("probes")
     let names = try {
         std.sys.Fs.list(probe_files)?

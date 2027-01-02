@@ -18,7 +18,7 @@ priv fn flight_path(store: CasStore, probe: vein_core.ProbeId) -> str {
     store.path("locks/flight-${probe.digest.to_hex()}")
 }
 
-pub fn CasStore.join_flight(store: CasStore, probe: vein_core.ProbeId, timeout_ms: u64) -> Flight needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+pub fn CasStore.join_flight(store: CasStore, probe: vein_core.ProbeId, timeout_ms: u64) -> Flight needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let path = flight_path(store, probe)
     try {
         match vein_sys.FileLock.try_acquire(path)? {

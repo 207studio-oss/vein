@@ -6,6 +6,10 @@ All notable changes to VEIN are documented here. The format follows [Keep a Chan
 
 ### Changed
 
+- **Upgraded baseline to Blood `0.0.30`.** Updated CI workflows, `package.lock`, documentation, and Blood `0.0.30` safe CLI flags (`--frozen`, `--offline`, `--symbols`, `--export-rt`, `--wasm-stack-size`). Untraced `BLOOD_TOOLCHAIN_REPO` and `BLOOD_PKG_*` environment overrides bypass the cache.
+- **Non-Windows AArch64 Clang 18+ / Apple Clang 17+ floor.** Updated host toolchain requirements and probing docs for Blood `0.0.30` (Linux arm64 Clang 18+ such as `clang-19`/`lld-19`, macOS Apple Clang 17+).
+- **`Ffi.links` target selector manifest support.** Modeled Blood's `Ffi.links` (`Link { target: ..., ... }`) entries alongside the OS `Link` blocks so non-host target entries are ignored while matching or unscoped native link inputs still bypass.
+- **Crate-wide hot-path I/O, memory, and allocation optimizations.** Converged `origin/main` and `oss/main` async snapshot/publish paths, moved blob staging/ingest to single-pass streaming, added a fast-path store open, replaced byte-by-byte buffer growth in `vein-fixture` with pre-sized `Bytes` appends, and cleaned up `vein-cli` lint findings (`unmarked_copy`, `bool_param_flag`, `shadowed_param`, `unused_fails`, `silent_catch`, and `needless_clone` calls).
 - **Upgraded baseline to Blood `0.0.28`.** Updated `workspace.blood` (`Grant.source`), crate `package.blood` workspace dependencies and `allow_ffi`, `package.lock`, `tls.Unaudited` provider wiring for `http.ClientFetch`, and CI workflows.
 - **Session forking works with Blood 0.0.28's out-of-checkout store rule.** When `VEIN_FORK` is enabled (`1` or `auto`), VEIN manages per-worktree compiler DBs under `$VEIN_HOME/worktrees/<hash>/store-main` via `BLOOD_DB` while staying compatible with legacy `.blood/store-main` stores.
 - **Manifest soundness for Blood 0.0.28.** `Ffi.archives` and Windows `windows: Windows { icon: … }` now bypass the cache cleanly (ignoring `windows: Windows` on Linux and macOS).

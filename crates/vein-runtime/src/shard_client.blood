@@ -69,13 +69,15 @@ priv fn worker_auth_token() -> str needs { std.sys.Env } {
     std.sys.Env.var("VEIN_REMOTE_TOKEN") ?? ""
 }
 
-priv fn post_remote_shard(base: str, token: str, payload: [u8]) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
-    try {
-        let request = http.ClientRequest.new(.Post, "$base/v1/compile-shard").with_bytes_body([b for b in payload])
+priv fn post_remote_shard(base: str, token: str, move payload: Vec<u8>) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let result: Option<Option<Vec<u8>>> = try {
+        let request = http.ClientRequest.new(.Post, "$base/v1/compile-shard").with_bytes_body(move payload)
         let res = exchange(authorised(move request, token)?)?
-        if res.status == 200 && !res.body.is_empty() { .Some(res.body) } else { .None }
-    } catch {
-        _ => .None,
+        if res.status == 200 && !res.body.is_empty() { Option.Some(res.body) } else { Option<Vec<u8>>.None }
+    }
+    match result {
+        .Some(found) => found,
+        .None => .None,
     }
 }
 
@@ -115,7 +117,7 @@ pub fn probe_matching_workers() -> Option<MatchedWorkerPool> needs { std.sys.Pro
     let matched: Vec<str> = []
     let remote_slots: u64 = 0
     for base in urls {
-        let info = try {
+        let info_res = try {
             let req = http.ClientRequest.new(.Get, "$base/v1/worker-info")
             let res = exchange(authorised(move req, token)?)?
             if res.status == 200 {
@@ -123,8 +125,10 @@ pub fn probe_matching_workers() -> Option<MatchedWorkerPool> needs { std.sys.Pro
             } else {
                 Option<str>.None
             }
-        } catch {
-            _ => Option<str>.None,
+        }
+        let info = match info_res {
+            .Ok(found) => found,
+            .Err(_) => Option<str>.None,
         }
         if info is .Some(text) {
             if parse_worker_info(text) is .Some((cpus, version)) && version == local_version {
@@ -164,7 +168,7 @@ priv fn try_remote_shard(call: ParsedShardCall, workers: Vec<str>, token: str, l
     if bucket < local_weight { return false }
     let pick: u64 = ((bucket - local_weight) / 4) % workers.len()
     let payload = encode_shard_request(call.ll_path, call.flags.view_of(), ir.view_of())
-    let .Some(obj) = post_remote_shard(workers[pick], token, payload.view_of()) else { return false }
+    let .Some(obj) = post_remote_shard(workers[pick], token, move payload) else { return false }
     try {
         vein_sys.atomic_write(call.out_path, obj.view_of())?
         true
@@ -212,7 +216,10 @@ priv fn sibling_lld(compiler: str) -> Option<str> needs { std.sys.Fs } {
 priv fn pin_shim_linker(shim: str, compiler: str) -> bool needs { std.sys.Fs } {
     let .Some(dir) = vein_sys.parent_dir(shim) else { return false }
     let pinned = std.path.join(dir, "ld.lld")
-    let _: Result<(), std.sys.IoError> = try std.sys.Fs.remove(pinned)
+    match (try std.sys.Fs.remove(pinned)) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
     let .Some(linker) = sibling_lld(compiler) else { return true }
     try {
         std.sys.Fs.symlink(linker, pinned)?

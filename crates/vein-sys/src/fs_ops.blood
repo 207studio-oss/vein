@@ -69,8 +69,17 @@ priv fn make_parent_dirs(path: str) needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 pub fn atomic_write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    make_parent_dirs(path)?
-    std.sys.Fs.write_atomic(path, bytes)?
+    try {
+        std.sys.Fs.write_atomic(path, bytes)?
+    } catch {
+        std.sys.IoError { kind, path: at } => {
+            if !(kind is .NotFound) {
+                fail std.sys.io(kind, at)
+            }
+            make_parent_dirs(path)?
+            std.sys.Fs.write_atomic(path, bytes)?
+        },
+    }
 }
 
 pub fn unique_staging_path(dir: str, prefix: str) -> str needs { std.sys.Fs, std.sys.Clock } {
@@ -99,12 +108,18 @@ pub fn is_executable_file(path: str) -> bool needs { std.sys.Fs } fails { std.sy
     }
 }
 
-priv fn without_trailing_slashes(path: str) -> str {
-    let min_len: u64 = if is_windows_drive_abs(path) { 3 } else { 1 }
-    let end = path.len()
-    while end > min_len && (path.byte(end - 1) == '/' || (is_windows() && path.byte(end - 1) == '\\')) {
+priv fn without_trailing_slashes_bytes(bytes: [u8], min_len: u64) -> u64 {
+    let win = is_windows()
+    let end = bytes.len()
+    while end > min_len && (bytes[end - 1] == '/' || (win && bytes[end - 1] == '\\')) {
         end -= 1
     }
+    end
+}
+
+priv fn without_trailing_slashes(path: str) -> str {
+    let min_len: u64 = if is_windows_drive_abs(path) { 3 } else { 1 }
+    let end = without_trailing_slashes_bytes(path, min_len)
     path[0..end].clone()
 }
 
